@@ -22,12 +22,14 @@ static const char *TAG = "ui_core";
 #define UI_HOR_RES          UI_CORE_HOR_RES
 #define UI_VER_RES          UI_CORE_VER_RES
 #define UI_FB_BYTES_PER_PIXEL 3 /* DPI frame buffer is always RGB888 */
-/* Two RGB565 draw buffers of 32 lines (46 KB each) fit into internal SRAM.
+/* Two RGB565 draw buffers of 24 lines (34 KB each) live in internal SRAM.
  * Rendering into the internal SRAM is far faster than into PSRAM (measured
  * ~1 GB/s vs ~60 MB/s for a memset), and it keeps the PSRAM bus free for the
- * PPA and the DPI scanout. The chunk is flushed into the PPI/DSI frame buffer
- * by the PPA right after it was rendered. */
-#define UI_DRAW_BUF_LINES   32
+ * PPA and the DPI scanout. The chunk is flushed into the DSI frame buffer by
+ * the PPA right after it was rendered. Every 8 lines cost 2 x 720 x 8 x 2 =
+ * 23 KB of internal SRAM; 24 lines is the sweet spot between the chunk count
+ * (flushes per frame) and the internal RAM left for the rest of the system. */
+#define UI_DRAW_BUF_LINES   24
 #define UI_DRAW_BUF_CAPS    (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 #define UI_DMA_ALIGN        64 /* cache line size */
 /* Render in RGB565 (2 bytes/px) and let the PPA rotate + convert to RGB888 on its

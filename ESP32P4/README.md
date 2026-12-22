@@ -36,7 +36,7 @@
 | 路径 | 作用 |
 | :--- | :--- |
 | `main/app_main.c` | 启动流程（见第 3 节）、`radio_restore_task`（开机恢复 Wi-Fi/蓝牙）、KNX/设备模型自检、堆统计日志 |
-| `components/ui_core` | LVGL 任务（栈在 PSRAM）、MIPI-DSI + PPA 刷新、触摸输入、背光、无触控熄屏、深浅主题（`ui_theme`）、跨任务事件队列（`ui_event`）、`firmware_version.h` |
+| `components/ui_core` | LVGL 任务（栈在 PSRAM）、`lv_mem_psram.c`（LVGL 堆放 PSRAM 的自定义分配器）、MIPI-DSI + PPA 刷新（draw buffer 在内部 SRAM）、触摸输入、背光、无触控熄屏、深浅主题（`ui_theme`）、跨任务事件队列（`ui_event`）、`firmware_version.h` |
 | `components/ui_nav` | 页面注册表、前进/返回栈、标题栏状态（时间/日期、KNX 在线、Wi-Fi/蓝牙图标） |
 | `components/ui_pages` | `home`（XML 首页环境项 + 功能入口，主页下拉打开设置面板）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 网络 / KNX / 系统信息）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗、软键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
 | `components/ui_widgets` | 自绘控件库：`ui_switch`、`ui_button`、`ui_card`、`ui_device_card`、`ui_slider`、`ui_gauge`、`ui_chart`、`ui_temperature`、`ui_air_quality`、`ui_icon`、`ui_dialog`、`ui_popup`、`ui_navigation`、`ui_status_bar` |
@@ -130,26 +130,32 @@
 
 | 时刻 | 内部 RAM 空闲 | PSRAM 空闲 |
 | :--- | ---: | ---: |
-| `Phase 3 boot complete` | ≈ 268 KB（最大连续块 225 KB） | 31.07 MB（29.6 MiB） |
-| `heap after radios`（Wi-Fi + Bluedroid 起来后） | ≈ 193 KB（最大连续块 151 KB） | 31.00 MB |
+| `Phase 3 boot complete` | ≈ 363 KB（最大连续块 312 KB） | 30.99 MB（29.6 MiB） |
+| `heap after radios`（Wi-Fi + Bluedroid 起来后） | ≈ 288 KB（最大连续块 240 KB） | 30.93 MB |
 
-PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、提示音 64 KB、两个任务栈 20 KB、字形位图缓存，
-其余为 PPA / LVGL 大块分配。小于 16 KB 的普通 `malloc`（LVGL 控件等）受
-`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384` 影响仍落在内部 RAM。
+PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆（控件/样式/绘制层，`lv_mem_psram.c`）、
+提示音 64 KB、两个任务栈 20 KB、字形位图缓存。LVGL 的内存走自定义分配器（PSRAM），
+内部 RAM 只留 DMA 用的小块（如 2 × 24 行 draw buffer 共 69 KB）。
+普通 `malloc` 仍受 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384` 影响小于 16 KB 的落在内部 RAM。
 
 ### 渲染性能（滚动流畅度）
 
-设置页上下滑动时每一帧都要重画整个可视区域，最初只有 **5 fps**。三处优化后达到 **46 fps**
-（720×546 视口连续滚动，实测）：
+设置页上下滑动时每一帧都要重画整个可视区域，最初只有 **5 fps**（720×546 视口连续滚动，实测）：
 
 | 优化 | 说明 |
 | :--- | :--- |
 | 字形位图缓存（`font_manager.c`） | LVGL 的 binfont 每次绘制都从 W25Q64 读压缩位图再解压。加 512 项/字体的 LRU 缓存（解码后的 A8 mask 放 PSRAM）后，滚动时不再有 flash 读取：5 → 16 fps |
-| draw buffer 放内部 SRAM（`ui_core.c`） | CPU 写 PSRAM 实测只有约 60 MB/s，写内部 SRAM 约 1 GB/s。两份 32 行 RGB565 缓冲区（各 46 KB）放内部 SRAM 渲染，再由 PPA 旋转/转 RGB888 写入 PSRAM 帧缓冲：16 → 46 fps；同时 PPA 读内部 SRAM 也比读 PSRAM 快 3 倍（单块 720×120：3.7 ms → 0.31 ms/23k px） |
+| draw buffer 放内部 SRAM（`ui_core.c`，`UI_DRAW_BUF_LINES 24`） | CPU 写 PSRAM 实测只有约 60 MB/s，写内部 SRAM 约 1 GB/s。两份 24 行 RGB565 缓冲区（各 34.5 KB）放内部 SRAM 渲染，再由 PPA 旋转/转 RGB888 写入 PSRAM 帧缓冲：16 → 35 fps；同时 PPA 读内部 SRAM 也比读 PSRAM 快 3 倍（单块 720×120：3.7 ms → 0.31 ms/23k px） |
 | 设置面板只更新变化的标签 | `label_set_if_changed()`：每秒刷新的 10 个标签文本不变时不 `lv_label_set_text`，避免无谓的整块重绘 |
+| LVGL 堆放 PSRAM（`components/ui_core/lv_mem_psram.c`） | `CONFIG_LV_USE_CUSTOM_MALLOC=y`，`lv_malloc_core/realloc/free` 用 `heap_caps_*` 从 PSRAM 分配：内部 RAM 回收约 71 KB（控件、样式、绘制层都不再占用内部 RAM）。滚动的软件渲染因此略慢约 10%（46 → 40 fps @32 行 / 35 fps @24 行），换来内部 RAM 余量回到优化前的水平 |
+
+`UI_DRAW_BUF_LINES` 的取舍：每多 8 行 = 2 × 720 × 8 × 2 = 23 KB 内部 RAM，帧率约 +5 fps
+（24 行 35 fps / 288 KB 空闲；32 行 40 fps / 264 KB 空闲）。
 
 其它相关调整：DPI 时钟 50 → 60 MHz（帧率 65 → 78 Hz，且不再被 HAL 修正为 48 MHz）；
 `CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT` 保持 1（试过 2，无收益）；卡片阴影保持 12 px（去掉只多 ~15%）。
+`lv_mem_psram.c` 的符号在 `components/ui_core/CMakeLists.txt` 里用
+`-Wl,--undefined=lv_mem_init` 锚定——LVGL 的静态库排在 ui_core 之前，否则该目标文件不会被链接进来。
 
 ## 8. 编译、资源镜像与烧录
 

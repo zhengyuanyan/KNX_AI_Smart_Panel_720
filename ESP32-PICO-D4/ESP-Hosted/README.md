@@ -185,17 +185,17 @@ I (13336) knx_platform: KNX EEPROM image /littlefs/knx_eeprom.bin loaded (32768 
 `knx_service_stack_in_psram()`，值来自两个任务里对局部变量取地址后的 `esp_ptr_external_ram()`），
 正常显示 `LVGL PSRAM · KNX PSRAM`。
 
-**内部 RAM 余量的构成**（读设置页"内部 RAM 只有 1xx/2xx KB"时的解释）：
+**内部 RAM 余量的构成**（读设置页"内部 RAM 有多少"时的解释）：
 
 | 时刻 | 内部 RAM 空闲 | PSRAM 空闲 |
 | --- | --- | --- |
-| 开机完成（`Phase 3 boot complete`） | ≈ 268 KB（最大连续块 225 KB） | 31.07 MB（29.6 MiB） |
-| Wi-Fi + 蓝牙恢复后（`heap after radios`） | ≈ 193 KB（最大连续块 151 KB） | 31.00 MB |
+| 开机完成（`Phase 3 boot complete`） | ≈ 363 KB（最大连续块 312 KB） | 30.99 MB（29.6 MiB） |
+| Wi-Fi + 蓝牙恢复后（`heap after radios`） | ≈ 288 KB（最大连续块 240 KB） | 30.93 MB |
 
 * 掉的那 ~75 KB 是 Bluedroid 主机栈 + esp_wifi_remote/netif/lwip 的缓冲（这些只能放内部 RAM）。
-* PSRAM 只少了 ~64 KB，就是提示音 `tone.wav` 那段缓冲（> 16 KB 的 malloc 走 PSRAM）。
 * 两个任务栈在 PSRAM，合计给内部 RAM 省了 12 KB + 8 KB = 20 KB。
-* 另有 2 × 46 KB 的 LVGL draw buffer 放在内部 SRAM（渲染比 PSRAM 快十几倍，见
-  `ESP32P4/README.md` 的"渲染性能"一节），这是内部 RAM 余量比早期版本少 ~95 KB 的原因。
-* `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384`：小于 16 KB 的普通 `malloc`（LVGL 控件、样式等）
-  仍然落在内部 RAM，所以内部 RAM 的空闲值不会很大，但 151 KB 的最大连续块足够用。
+* LVGL 的控件/样式/绘制层走自定义分配器放 PSRAM（`ESP32P4/components/ui_core/lv_mem_psram.c`），
+  内部 RAM 里只剩 DMA 需要的小块：2 × 24 行 RGB565 draw buffer = 69 KB（渲染比放 PSRAM 快十几倍，
+  见 `ESP32P4/README.md` 的"渲染性能"一节）。
+* `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384`：小于 16 KB 的普通 `malloc` 仍然落在内部 RAM，
+  但 240 KB 的最大连续块足够用。
