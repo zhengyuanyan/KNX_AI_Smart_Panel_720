@@ -78,10 +78,12 @@ ui_slider_t *ui_slider_create(lv_obj_t *parent, const char *icon, const char *la
     lv_obj_set_style_shadow_width(s->root, 0, 0);
     lv_obj_set_style_radius(s->root, 0, 0);
     lv_obj_set_style_pad_all(s->root, 0, 0);
-    /* The knob is taller than the 12 px track, so keep room for it above and
-     * below the track, otherwise it overlaps the label / the next widget. */
-    lv_obj_set_style_pad_row(s->root, 12, 0);
-    lv_obj_set_style_pad_bottom(s->root, 8, 0);
+    /* The knob (UI_SLIDER_KNOB_D) and its shadow are much taller than the
+     * UI_SLIDER_TRACK_H track: keep the knob radius plus the shadow room free
+     * above the track (row gap to the label row) and below it, so neither the
+     * knob nor its shadow is clipped by the card / the widget itself. */
+    lv_obj_set_style_pad_row(s->root, UI_SLIDER_KNOB_PAD + UI_SLIDER_KNOB_SHADOW + 2, 0);
+    lv_obj_set_style_pad_bottom(s->root, UI_SLIDER_KNOB_PAD + UI_SLIDER_KNOB_SHADOW + 2, 0);
     lv_obj_set_flex_flow(s->root, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scrollable(s->root, false);
 
@@ -135,8 +137,11 @@ ui_slider_t *ui_slider_create(lv_obj_t *parent, const char *icon, const char *la
         lv_obj_add_style(s->slider, &th->slider_track, LV_PART_MAIN);
         lv_obj_add_style(s->slider, &th->slider_indicator, LV_PART_INDICATOR);
         lv_obj_add_style(s->slider, &th->slider_knob, LV_PART_KNOB);
-        lv_obj_set_size(s->slider, LV_PCT(100), 12);
-        lv_obj_set_ext_click_area(s->slider, 16);
+        /* The slider spans the card content width, so its bounds follow the card
+         * automatically; the track style shrinks the track by
+         * UI_SLIDER_TRACK_PAD at both ends for the knob (and its shadow). */
+        lv_obj_set_size(s->slider, LV_PCT(100), UI_SLIDER_TRACK_H);
+        lv_obj_set_ext_click_area(s->slider, UI_SLIDER_KNOB_R);
         lv_slider_set_range(s->slider, min, max);
         lv_slider_set_value(s->slider, value, LV_ANIM_OFF);
         lv_obj_add_event_cb(s->slider, slider_event_cb, LV_EVENT_VALUE_CHANGED, s);

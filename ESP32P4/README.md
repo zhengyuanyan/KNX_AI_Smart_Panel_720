@@ -84,6 +84,12 @@
   * 网络：Wi-Fi / 蓝牙开关、AP 列表 + 密码软键盘、蓝牙「已配对设备 / 附近设备」列表（可取消配对）。
   * KNX：总线状态、物理地址、编程模式按钮（按钮中央 LED 反馈，绿色 = 编程模式，同步硬件按钮 GPIO49）。
   * 系统信息：固件、固件版本、芯片、协处理器（`ESP32-PICO-D4 · ESP32`）、协处理器固件（`ESP-Hosted 3.1.0`）、运行时间、内部 RAM、PSRAM、LVGL/KNX 任务栈位置、字库存储、KNX 总线、复位原因、显示、LVGL 版本。
+* 滑块（`ui_slider.c` + `ui_theme.c` 的 `slider_*` 样式，几何常数在 `ui_theme.h`）：
+  10 px 圆角轨道（已填充部分为主色）、直径 40 px 的白色圆形旋钮（上下渐变 + 细边框 + 下方柔和投影，
+  立体感），滑块宽度 = 卡片内容宽度（`LV_PCT(100)`，卡片尺寸变化时自动跟随）。
+  轨道两端各内缩 `UI_SLIDER_TRACK_PAD`（`transform_width`），旋钮中心只在这段范围内移动，
+  因此拉到最小/最大值时旋钮仍是完整圆形（旧实现旋钮会超出滑块边界被父容器裁成半圆）；
+  `ui_slider` 根部再预留旋钮半径 + 投影的高度，旋钮与投影都落在卡片内、不会压到上面的标签行。
 * 跨任务通信统一走 `ui_event_post()` → UI 任务内 `ui_event_dispatch()`，事件类型见 `ui_core/include/ui_event.h`
   （`UI_EVENT_KNX_STATUS`、`UI_EVENT_WIFI_STATUS`、`UI_EVENT_BT_STATUS`、`UI_EVENT_DEVICE_VALUE` …）。
 

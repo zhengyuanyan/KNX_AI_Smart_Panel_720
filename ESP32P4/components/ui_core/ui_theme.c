@@ -228,23 +228,42 @@ static void styles_apply(void)
 
     lv_style_set_opa(&s_theme.button_disabled, LV_OPA_40);
 
-    /* Slider */
+    /* Slider: thin rounded track, filled part in the primary colour and a
+     * raised knob (geometry in ui_theme.h). */
     lv_style_set_bg_color(&s_theme.slider_track, c->track);
     lv_style_set_bg_opa(&s_theme.slider_track, LV_OPA_COVER);
     lv_style_set_radius(&s_theme.slider_track, LV_RADIUS_CIRCLE);
     lv_style_set_border_width(&s_theme.slider_track, 0);
+    lv_style_set_shadow_width(&s_theme.slider_track, 0);
+    /* Shrink the track (and the indicator area LVGL derives from it) by
+     * UI_SLIDER_TRACK_PAD at both ends: the track background and the filled
+     * part start / end at the same x, and the knob centre stops UI_SLIDER_KNOB_R
+     * before the track end, so the knob stays a full circle at the minimum and
+     * maximum value instead of being clipped to a half circle. */
+    lv_style_set_transform_width(&s_theme.slider_track, -UI_SLIDER_TRACK_PAD);
 
     lv_style_set_bg_color(&s_theme.slider_indicator, c->primary);
     lv_style_set_bg_opa(&s_theme.slider_indicator, LV_OPA_COVER);
     lv_style_set_radius(&s_theme.slider_indicator, LV_RADIUS_CIRCLE);
+    lv_style_set_border_width(&s_theme.slider_indicator, 0);
+    lv_style_set_shadow_width(&s_theme.slider_indicator, 0);
 
-    lv_style_set_bg_color(&s_theme.slider_knob, c->on_primary);
+    /* Knob: white disc, slightly shaded towards the bottom, a hairline edge and
+     * a soft shadow below it so it looks like a raised button on the track. */
+    lv_style_set_bg_color(&s_theme.slider_knob, lv_color_hex(0xFFFFFF));
+    lv_style_set_bg_grad_color(&s_theme.slider_knob, lv_color_hex(0xE8ECF3));
+    lv_style_set_bg_grad_dir(&s_theme.slider_knob, LV_GRAD_DIR_VER);
     lv_style_set_bg_opa(&s_theme.slider_knob, LV_OPA_COVER);
     lv_style_set_radius(&s_theme.slider_knob, LV_RADIUS_CIRCLE);
-    lv_style_set_pad_all(&s_theme.slider_knob, 8);
-    lv_style_set_shadow_width(&s_theme.slider_knob, 8);
+    lv_style_set_border_width(&s_theme.slider_knob, 1);
+    lv_style_set_border_color(&s_theme.slider_knob, c->outline);
+    lv_style_set_border_opa(&s_theme.slider_knob, dark ? LV_OPA_60 : LV_OPA_50);
+    lv_style_set_pad_all(&s_theme.slider_knob, UI_SLIDER_KNOB_PAD);
+    lv_style_set_shadow_width(&s_theme.slider_knob, UI_SLIDER_KNOB_SHADOW_W);
     lv_style_set_shadow_color(&s_theme.slider_knob, c->shadow);
-    lv_style_set_shadow_opa(&s_theme.slider_knob, LV_OPA_30);
+    lv_style_set_shadow_opa(&s_theme.slider_knob, dark ? LV_OPA_60 : LV_OPA_40);
+    lv_style_set_shadow_offset_x(&s_theme.slider_knob, 0);
+    lv_style_set_shadow_offset_y(&s_theme.slider_knob, UI_SLIDER_KNOB_SHADOW_Y);
 
     /* Arc / gauge */
     lv_style_set_bg_opa(&s_theme.arc_track, LV_OPA_TRANSP);

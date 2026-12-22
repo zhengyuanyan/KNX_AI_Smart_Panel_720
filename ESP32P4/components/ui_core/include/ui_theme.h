@@ -109,6 +109,27 @@ typedef struct {
 #define UI_SWITCH_WIDTH (UI_SWITCH_TRACK_W + 2 * UI_SWITCH_PAD)
 #define UI_SWITCH_HEIGHT (UI_SWITCH_TRACK_H + 2 * UI_SWITCH_PAD)
 
+/* Slider look (styles in ui_theme.c, layout in ui_slider.c): a thin rounded
+ * track, the filled part in the primary colour, and a raised knob (white disc
+ * with a soft drop shadow) several times thicker than the track.
+ * The track is shrunk by UI_SLIDER_TRACK_PAD at both ends (transform_width of
+ * the track style), so the knob centre travels between the track ends and the
+ * knob stays a full circle at the minimum and maximum value instead of being
+ * clipped to a half circle at the widget border. The widget keeps
+ * UI_SLIDER_KNOB_PAD + UI_SLIDER_KNOB_SHADOW free above and below the track so
+ * the knob and its shadow stay inside the card. */
+#define UI_SLIDER_TRACK_H 10
+#define UI_SLIDER_KNOB_PAD 15                            /* knob = track + 2 * pad */
+#define UI_SLIDER_KNOB_D (UI_SLIDER_TRACK_H + 2 * UI_SLIDER_KNOB_PAD)
+#define UI_SLIDER_KNOB_R (UI_SLIDER_KNOB_D / 2)
+#define UI_SLIDER_KNOB_SHADOW_W 16
+#define UI_SLIDER_KNOB_SHADOW_Y 4
+/* Room the drop shadow needs around the knob (the blur adds half its width). */
+#define UI_SLIDER_KNOB_SHADOW (UI_SLIDER_KNOB_SHADOW_W / 2 + 1 + UI_SLIDER_KNOB_SHADOW_Y)
+/* Free space at both ends of the track: the knob edge stops 1 px inside the
+ * track end, the shadow stays inside the slider (and so inside the card). */
+#define UI_SLIDER_TRACK_PAD (UI_SLIDER_KNOB_R + UI_SLIDER_KNOB_SHADOW + 1)
+
 typedef void (*ui_theme_change_cb_t)(ui_theme_mode_t mode, void *user_data);
 
 esp_err_t ui_theme_init(void);
