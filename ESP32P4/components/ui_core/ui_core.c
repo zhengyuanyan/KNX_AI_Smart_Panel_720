@@ -22,7 +22,13 @@ static const char *TAG = "ui_core";
 #define UI_HOR_RES          UI_CORE_HOR_RES
 #define UI_VER_RES          UI_CORE_VER_RES
 #define UI_FB_BYTES_PER_PIXEL 3 /* DPI frame buffer is always RGB888 */
-#define UI_DRAW_BUF_LINES   120
+/* Two RGB565 draw buffers of 32 lines (46 KB each) fit into internal SRAM.
+ * Rendering into the internal SRAM is far faster than into PSRAM (measured
+ * ~1 GB/s vs ~60 MB/s for a memset), and it keeps the PSRAM bus free for the
+ * PPA and the DPI scanout. The chunk is flushed into the PPI/DSI frame buffer
+ * by the PPA right after it was rendered. */
+#define UI_DRAW_BUF_LINES   32
+#define UI_DRAW_BUF_CAPS    (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 #define UI_DMA_ALIGN        64 /* cache line size */
 /* Render in RGB565 (2 bytes/px) and let the PPA rotate + convert to RGB888 on its
  * way into the DPI frame buffer. Set to 0 to render in RGB888 for full colour depth. */
@@ -472,9 +478,18 @@ esp_err_t ui_core_init(const board_fl7702ni_t *board)
 
     uint32_t draw_buf_lines = UI_DRAW_BUF_LINES;
     size_t draw_buf_size = (size_t)UI_HOR_RES * draw_buf_lines * s_draw_bpp;
-    /* Draw buffers live in PSRAM; keep internal SRAM free for the rest of the system. */
-    s_draw_buf1 = heap_caps_aligned_alloc(UI_DMA_ALIGN, draw_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_draw_buf2 = heap_caps_aligned_alloc(UI_DMA_ALIGN, draw_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    const char *draw_buf_where = "internal SRAM";
+    s_draw_buf1 = heap_caps_aligned_alloc(UI_DMA_ALIGN, draw_buf_size, UI_DRAW_BUF_CAPS);
+    s_draw_buf2 = heap_caps_aligned_alloc(UI_DMA_ALIGN, draw_buf_size, UI_DRAW_BUF_CAPS);
+    if (s_draw_buf1 == NULL || s_draw_buf2 == NULL) {
+        ESP_LOGW(TAG, "no internal SRAM for the draw buffers (%u bytes each), using PSRAM",
+                 (unsigned)draw_buf_size);
+        free(s_draw_buf1);
+        free(s_draw_buf2);
+        draw_buf_where = "PSRAM";
+        s_draw_buf1 = heap_caps_aligned_alloc(UI_DMA_ALIGN, draw_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_draw_buf2 = heap_caps_aligned_alloc(UI_DMA_ALIGN, draw_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
     if (s_draw_buf1 == NULL || s_draw_buf2 == NULL) {
         ESP_LOGE(TAG, "allocate LVGL draw buffers failed (%u bytes each)", (unsigned)draw_buf_size);
         free(s_draw_buf1);
@@ -483,7 +498,7 @@ esp_err_t ui_core_init(const board_fl7702ni_t *board)
         s_draw_buf2 = NULL;
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "draw buffers at %p/%p (PSRAM, %u bytes each)", s_draw_buf1, s_draw_buf2,
+    ESP_LOGI(TAG, "draw buffers at %p/%p (%s, %u bytes each)", s_draw_buf1, s_draw_buf2, draw_buf_where,
              (unsigned)draw_buf_size);
     lv_display_set_buffers(s_display, s_draw_buf1, s_draw_buf2, (uint32_t)draw_buf_size, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(s_display, lvgl_flush_cb);

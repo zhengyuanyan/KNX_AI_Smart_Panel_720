@@ -307,6 +307,20 @@ static void refresh_system(void)
     pg_busy_set(false);
 }
 
+/* The sheet refreshes once per second; setting the text unconditionally would
+ * invalidate the label (and redraw it) even when nothing changed. */
+static void label_set_if_changed(lv_obj_t *label, const char *text)
+{
+    if (label == NULL) {
+        return;
+    }
+    const char *cur = lv_label_get_text(label);
+    if (cur != NULL && strcmp(cur, text) == 0) {
+        return;
+    }
+    lv_label_set_text(label, text);
+}
+
 static void refresh_knx(void)
 {
     if (s_ctx.root == NULL) {
@@ -321,17 +335,17 @@ static void refresh_knx(void)
         knx_phys_addr_format(st.own_addr, addr, sizeof(addr));
     }
     if (s_ctx.knx_state != NULL) {
-        lv_label_set_text(s_ctx.knx_state, st.online ? "在线" : "离线");
+        label_set_if_changed(s_ctx.knx_state, st.online ? "在线" : "离线");
     }
     if (s_ctx.knx_addr != NULL) {
-        lv_label_set_text(s_ctx.knx_addr, st.own_addr == KNX_ADDR_UNBOUND ? "未编程" : addr);
+        label_set_if_changed(s_ctx.knx_addr, st.own_addr == KNX_ADDR_UNBOUND ? "未编程" : addr);
     }
     prog_state_apply(st.prog_mode);
     if (s_ctx.sys_knx != NULL) {
         snprintf(buf, sizeof(buf), "%s · %s · PA %s · RX %u / TX %u", st.configured ? "已配置" : "未配置",
                  st.online ? "在线" : "离线", st.own_addr == KNX_ADDR_UNBOUND ? "未编程" : addr,
                  (unsigned)st.rx_frames, (unsigned)st.tx_frames);
-        lv_label_set_text(s_ctx.sys_knx, buf);
+        label_set_if_changed(s_ctx.sys_knx, buf);
     }
 }
 
@@ -345,7 +359,7 @@ static void refresh_system_info(void)
         uint32_t sec = (uint32_t)(esp_timer_get_time() / 1000000LL);
         snprintf(buf, sizeof(buf), "%u:%02u:%02u", (unsigned)(sec / 3600), (unsigned)((sec % 3600) / 60),
                  (unsigned)(sec % 60));
-        lv_label_set_text(s_ctx.sys_uptime, buf);
+        label_set_if_changed(s_ctx.sys_uptime, buf);
     }
     if (s_ctx.sys_ram != NULL) {
         size_t free_b = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -353,7 +367,7 @@ static void refresh_system_info(void)
         size_t min_b = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
         snprintf(buf, sizeof(buf), "%.0f / %.0f KB（最低 %.0f KB）", (double)free_b / 1024.0,
                  (double)total_b / 1024.0, (double)min_b / 1024.0);
-        lv_label_set_text(s_ctx.sys_ram, buf);
+        label_set_if_changed(s_ctx.sys_ram, buf);
     }
     if (s_ctx.sys_psram != NULL) {
         if (esp_psram_is_initialized()) {
@@ -364,7 +378,7 @@ static void refresh_system_info(void)
         } else {
             snprintf(buf, sizeof(buf), "未检测到");
         }
-        lv_label_set_text(s_ctx.sys_psram, buf);
+        label_set_if_changed(s_ctx.sys_psram, buf);
     }
     if (s_ctx.sys_cp_chip != NULL) {
         wifi_hosted_cp_info_t cp;
@@ -374,7 +388,7 @@ static void refresh_system_info(void)
         } else {
             snprintf(buf, sizeof(buf), "ESP32-PICO-D4（未读取）");
         }
-        lv_label_set_text(s_ctx.sys_cp_chip, buf);
+        label_set_if_changed(s_ctx.sys_cp_chip, buf);
     }
     if (s_ctx.sys_cp_fw != NULL) {
         wifi_hosted_cp_info_t cp;
@@ -388,12 +402,12 @@ static void refresh_system_info(void)
         } else {
             snprintf(buf, sizeof(buf), "未读取（协处理器上电后获取）");
         }
-        lv_label_set_text(s_ctx.sys_cp_fw, buf);
+        label_set_if_changed(s_ctx.sys_cp_fw, buf);
     }
     if (s_ctx.sys_stacks != NULL) {
         snprintf(buf, sizeof(buf), "LVGL %s · KNX %s", ui_core_lvgl_stack_in_psram() ? "PSRAM" : "内部 RAM",
                  knx_service_stack_in_psram() ? "PSRAM" : "内部 RAM");
-        lv_label_set_text(s_ctx.sys_stacks, buf);
+        label_set_if_changed(s_ctx.sys_stacks, buf);
     }
     if (s_ctx.sys_flash != NULL) {
         if (font_storage_is_ready()) {
@@ -403,7 +417,7 @@ static void refresh_system_info(void)
         } else {
             snprintf(buf, sizeof(buf), "未就绪");
         }
-        lv_label_set_text(s_ctx.sys_flash, buf);
+        label_set_if_changed(s_ctx.sys_flash, buf);
     }
 }
 

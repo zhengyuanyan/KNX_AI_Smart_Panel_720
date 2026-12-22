@@ -24,7 +24,7 @@
 
 | 模块 | 引脚 / 参数 |
 | :--- | :--- |
-| 屏 FL7702NI 720×720 MIPI-DSI | 电源 GPIO22（低有效）、复位 GPIO47、背光 PWM GPIO21（高有效，20 kHz）；DSI 750 Mbps/lane，DPI 50 MHz（实测 48 MHz），LVGL 渲染 RGB565、PPA 硬件 180° 旋转写入 RGB888 帧缓冲 |
+| 屏 FL7702NI 720×720 MIPI-DSI | 电源 GPIO22（低有效）、复位 GPIO47、背光 PWM GPIO21（高有效，20 kHz）；DSI 750 Mbps/lane，DPI 60 MHz（240 MHz 时钟源 4 分频，正好 60 MHz，帧率 ≈ 78 Hz），LVGL 渲染 RGB565、PPA 硬件 180° 旋转写入 PSRAM 里的 RGB888 帧缓冲 |
 | 触摸 FT6336U | 软件 I2C：SDA GPIO35 / SCL GPIO36，400 kHz；INT GPIO26、RST GPIO23、地址 0x38；轮询 6 ms |
 | W25Q64 字库盘（SPI2） | /CS GPIO7、DI GPIO8、CLK GPIO9、DO GPIO10、/WP GPIO11、/HOLD GPIO6，20 MHz，0x0B 快速读 |
 | KNX TPUart（NCN5120） | UART1 TX GPIO50 / RX GPIO51（19200 → 38400 8E1）；SAVE 输入 GPIO52（低有效）；编程按钮 GPIO49（低有效）；编程 LED 由界面自绘（`CONFIG_KNX_PROG_LED_GPIO=-1`） |
@@ -46,7 +46,7 @@
 | `components/wifi_hosted` | 协处理器电源管理（EN）、Wi-Fi STA（扫描/连接/重连/凭据 NVS）、协处理器芯片与固件信息（`wifi_hosted_cp_info`） |
 | `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q64 `/audio/tone.wav`，缺失时回退 `melody.c`） |
 | `components/font_storage` | W25Q64 上的 LittleFS 卷（原始 lfs API + `esp_flash`），开机把内部 `/littlefs/fonts` 同步到 W25Q64（大小 + CRC32 校验），提供按需读字形与 `font_storage_write_file()` |
-| `components/resource_manager` | `font_manager.c`：把 W25Q64 注册成 LVGL 文件驱动 `L:`（按需读取字形） |
+| `components/resource_manager` | `font_manager.c`：把 W25Q64 注册成 LVGL 文件驱动 `L:`（按需读取字形），并给每个字体内置字形位图缓存（512 项 LRU，A8 mask 存 PSRAM） |
 | `components/system_service` | `sys_storage.c`：挂载内部 `littlefs` 分区到 `/littlefs` |
 | `components/board_fl7702ni` / `board_w25q64` | 屏 + 触摸驱动 / 外部 SPI flash 驱动（引脚均来自 Kconfig） |
 | `KNX_Smart_Panel_720.xml` `.h` `.knxprod` | ETS 产品数据库（OpenKNXproducer 输入 / 生成物） |
@@ -130,12 +130,26 @@
 
 | 时刻 | 内部 RAM 空闲 | PSRAM 空闲 |
 | :--- | ---: | ---: |
-| `Phase 3 boot complete` | ≈ 361 KB（最大连续块 312 KB） | 30.75 MB（29.3 MiB） |
-| `heap after radios`（Wi-Fi + Bluedroid 起来后） | ≈ 287 KB（最大连续块 236 KB） | 30.68 MB |
+| `Phase 3 boot complete` | ≈ 268 KB（最大连续块 225 KB） | 31.07 MB（29.6 MiB） |
+| `heap after radios`（Wi-Fi + Bluedroid 起来后） | ≈ 193 KB（最大连续块 151 KB） | 31.00 MB |
 
-PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、两份 LVGL draw buffer 各 169 KB、提示音 64 KB、
-两个任务栈 20 KB，其余为 PPA SRM / LVGL 大块分配。小于 16 KB 的普通 `malloc`（LVGL 控件等）
-受 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384` 影响仍落在内部 RAM。
+PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、提示音 64 KB、两个任务栈 20 KB、字形位图缓存，
+其余为 PPA / LVGL 大块分配。小于 16 KB 的普通 `malloc`（LVGL 控件等）受
+`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384` 影响仍落在内部 RAM。
+
+### 渲染性能（滚动流畅度）
+
+设置页上下滑动时每一帧都要重画整个可视区域，最初只有 **5 fps**。三处优化后达到 **46 fps**
+（720×546 视口连续滚动，实测）：
+
+| 优化 | 说明 |
+| :--- | :--- |
+| 字形位图缓存（`font_manager.c`） | LVGL 的 binfont 每次绘制都从 W25Q64 读压缩位图再解压。加 512 项/字体的 LRU 缓存（解码后的 A8 mask 放 PSRAM）后，滚动时不再有 flash 读取：5 → 16 fps |
+| draw buffer 放内部 SRAM（`ui_core.c`） | CPU 写 PSRAM 实测只有约 60 MB/s，写内部 SRAM 约 1 GB/s。两份 32 行 RGB565 缓冲区（各 46 KB）放内部 SRAM 渲染，再由 PPA 旋转/转 RGB888 写入 PSRAM 帧缓冲：16 → 46 fps；同时 PPA 读内部 SRAM 也比读 PSRAM 快 3 倍（单块 720×120：3.7 ms → 0.31 ms/23k px） |
+| 设置面板只更新变化的标签 | `label_set_if_changed()`：每秒刷新的 10 个标签文本不变时不 `lv_label_set_text`，避免无谓的整块重绘 |
+
+其它相关调整：DPI 时钟 50 → 60 MHz（帧率 65 → 78 Hz，且不再被 HAL 修正为 48 MHz）；
+`CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT` 保持 1（试过 2，无收益）；卡片阴影保持 12 px（去掉只多 ~15%）。
 
 ## 8. 编译、资源镜像与烧录
 
@@ -175,7 +189,7 @@ ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `
 
 | 分类 | 选项 |
 | :--- | :--- |
-| Board: FL7702NI | `BOARD_LCD_PWR_GPIO`/`_ON_LEVEL`、`BOARD_LCD_RST_GPIO`、`BOARD_LCD_BL_GPIO`/`_ON_LEVEL`/`_PWM_FREQ_HZ`、`BOARD_DSI_LANE_BITRATE_MBPS`、`BOARD_DPI_CLK_MHZ`、`BOARD_TOUCH_I2C_SDA/SCL/FREQ`、`BOARD_TOUCH_ADDR/INT/RST`、`BOARD_TOUCH_POLL_MS`、`BOARD_TOUCH_SWAP_XY/MIRROR_X/MIRROR_Y` |
+| Board: FL7702NI | `BOARD_LCD_PWR_GPIO`/`_ON_LEVEL`、`BOARD_LCD_RST_GPIO`、`BOARD_LCD_BL_GPIO`/`_ON_LEVEL`/`_PWM_FREQ_HZ`、`BOARD_DSI_LANE_BITRATE_MBPS`（750 Mbps）、`BOARD_DPI_CLK_MHZ`（60 MHz，帧率 ≈ 78 Hz）、`BOARD_TOUCH_I2C_SDA/SCL/FREQ`、`BOARD_TOUCH_ADDR/INT/RST`、`BOARD_TOUCH_POLL_MS`、`BOARD_TOUCH_SWAP_XY/MIRROR_X/MIRROR_Y` |
 | Board: W25Q64 | `BOARD_W25Q64_CS/MOSI/CLK/MISO/WP/HOLD_GPIO`、`BOARD_W25Q64_SPI_FREQ_MHZ`、`BOARD_W25Q64_FAST_READ` |
 | KNX Service | `KNX_TPUART_CHIP_NCN5120` / `KNX_TPUART_CHIP_TPUART2`、`KNX_TPUART_UART_PORT`、`KNX_TPUART_TX/RX/SAVE_GPIO`、`KNX_PROG_BUTTON_GPIO`、`KNX_PROG_LED_GPIO`、`KNX_EEPROM_PATH` |
 | UI Core | `UI_DISPLAY_ROTATION_0/90/180/270`（默认 180） |
