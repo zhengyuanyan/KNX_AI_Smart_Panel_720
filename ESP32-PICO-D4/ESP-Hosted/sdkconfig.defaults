@@ -1,0 +1,33 @@
+# ESP32-PICO-D4 co-processor for the ESP32-P4 panel.
+#
+#  * Wi-Fi is exposed to the ESP32-P4 through ESP-Hosted over SDIO.
+#  * The Bluetooth controller (Classic + BLE) is exposed the same way (HCI over
+#    VHCI); the Bluetooth host stack (Bluedroid, A2DP source) runs on the P4.
+#
+# Role: ESP-Hosted co-processor
+CONFIG_ESP_HOSTED=y
+CONFIG_ESP_HOSTED_CP=y
+CONFIG_ESP_HOSTED_CP_FOR_MCU=y
+CONFIG_ESP_HOSTED_CP_RPC_V2=y
+CONFIG_ESP_HOSTED_CP_FEAT_WIFI=y
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+CONFIG_ESP_WIFI_NVS_ENABLED=y
+
+# Bluetooth controller only: handed to the ESP32-P4 over ESP-Hosted (VHCI).
+# The co-processor does NOT build Bluedroid/NimBLE itself.
+CONFIG_ESP_HOSTED_CP_FEAT_BT=y
+CONFIG_ESP_HOSTED_CP_BT_ENABLED=y
+CONFIG_ESP_HOSTED_CP_FEAT_BT_HCI_VHCI=y
+CONFIG_ESP_HOSTED_CP_FEAT_BT_AUTO_INIT=y
+CONFIG_BT_ENABLED=y
+CONFIG_BT_CONTROLLER_ONLY=y
+
+# Coexistence: Wi-Fi and Bluetooth share the radio.
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+
+# Flash, partitions, OS
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_FREERTOS_HZ=1000
+CONFIG_COMPILER_OPTIMIZATION_PERF=y

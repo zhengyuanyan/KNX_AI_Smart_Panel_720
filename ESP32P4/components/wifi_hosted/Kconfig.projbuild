@@ -1,0 +1,20 @@
+menu "Panel Wi-Fi (ESP-Hosted over SDIO)"
+
+    config WIFI_HOSTED_SSID
+        string "Default Wi-Fi SSID"
+        default ""
+        help
+            Access point used until one is chosen on the panel (the SSID and
+            password entered on the panel are stored in NVS and take priority).
+            The radio is the ESP32-PICO-D4 co-processor (ESP-Hosted, SDIO).
+            Leave empty to only scan and list nearby access points.
+
+    config WIFI_HOSTED_PASSWORD
+        string "Default Wi-Fi password"
+        default ""
+
+    config WIFI_HOSTED_MAX_RETRY
+        int "Connect retries before pausing"
+        default 5
+
+endmenu

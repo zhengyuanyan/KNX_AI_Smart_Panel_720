@@ -1,0 +1,11 @@
+dependencies:
+  idf: ">=5.4"
+  # Wi-Fi on the ESP32-P4 is provided by the ESP32-PICO-D4 co-processor through
+  # ESP-Hosted over SDIO (see components/wifi_hosted and sdkconfig.defaults).
+  espressif/esp_hosted:
+    version: '>=3.1.0'
+  espressif/esp_wifi_remote:
+    rules:
+    - if: target in [esp32p4, esp32h2]
+    - if: idf_version <6.1
+    version: '>=1.3.1'

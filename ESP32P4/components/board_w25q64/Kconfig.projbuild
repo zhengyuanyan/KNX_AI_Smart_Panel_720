@@ -1,0 +1,36 @@
+menu "Board: W25Q64 external SPI flash (font storage)"
+
+    config BOARD_W25Q64_CS_GPIO
+        int "W25Q64 /CS GPIO (pin 1, external 10K pull-up)"
+        default 7
+
+    config BOARD_W25Q64_MOSI_GPIO
+        int "W25Q64 DI / MOSI GPIO (pin 5)"
+        default 8
+
+    config BOARD_W25Q64_CLK_GPIO
+        int "W25Q64 CLK GPIO (pin 6)"
+        default 9
+
+    config BOARD_W25Q64_MISO_GPIO
+        int "W25Q64 DO / MISO GPIO (pin 2)"
+        default 10
+
+    config BOARD_W25Q64_WP_GPIO
+        int "W25Q64 /WP GPIO (pin 3, driven high in single-SPI mode, -1 if wired to VCC)"
+        default 11
+
+    config BOARD_W25Q64_HOLD_GPIO
+        int "W25Q64 /HOLD GPIO (pin 7, driven high in single-SPI mode, -1 if wired to VCC)"
+        default 6
+
+    config BOARD_W25Q64_SPI_FREQ_MHZ
+        int "W25Q64 SPI clock (MHz)"
+        range 1 80
+        default 20
+
+    config BOARD_W25Q64_FAST_READ
+        bool "Use 0x0B fast read (single I/O); disable to use 0x03 slow read"
+        default y
+
+endmenu

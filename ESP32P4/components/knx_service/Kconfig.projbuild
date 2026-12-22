@@ -1,0 +1,72 @@
+menu "KNX Service (OpenKNX/knx V2.4.0 + OpenKNX/tpuart 1.1.0)"
+
+    choice KNX_TPUART_CHIP
+        prompt "KNX TPUart transceiver chip"
+        default KNX_TPUART_CHIP_NCN5120
+        help
+            Selects the host protocol of the KNX transceiver.
+            NCN5120, NCN5121 and NCN5130 (Onsemi) are protocol identical and
+            use BCU_NCN5120 (19200/38400 baud autodetect, extended CRC).
+            TP-UART-2 / TP-UART 2+ (Siemens) use BCU_TPUART2 (19200 baud only).
+
+        config KNX_TPUART_CHIP_NCN5120
+            bool "NCN5120 / NCN5121 / NCN5130 (Onsemi, BCU_NCN5120)"
+
+        config KNX_TPUART_CHIP_TPUART2
+            bool "TP-UART-2 / TP-UART 2+ (Siemens, BCU_TPUART2)"
+    endchoice
+
+    config KNX_TPUART_UART_PORT
+        int "TPUart UART port (0=UART0, 1=UART1, ...)"
+        range 0 3
+        default 1
+        help
+            ESP-IDF UART connected to the KNX TPUart transceiver
+            at 19200 baud, 8E1.
+
+    config KNX_TPUART_TX_GPIO
+        int "TPUart UART TX GPIO (-1 = not connected)"
+        default 50
+        help
+            GPIO used for UART TX towards the TPUart RXD pin.
+
+    config KNX_TPUART_RX_GPIO
+        int "TPUart UART RX GPIO (-1 = not connected)"
+        default 51
+        help
+            GPIO used for UART RX from the TPUart TXD pin.
+
+    config KNX_TPUART_SAVE_GPIO
+        int "TPUart SAVE GPIO (-1 = not connected)"
+        default 52
+        help
+            GPIO connected to the SAVE pin of the KNX transceiver (input,
+            active low). The transceiver pulls SAVE low when the KNX bus
+            voltage drops (power failure); the firmware then stops the TPUart
+            and writes the KNX configuration memory. When SAVE is released
+            the TPUart is resumed.
+
+    config KNX_PROG_BUTTON_GPIO
+        int "KNX programming (Prog) button GPIO (-1 = not connected)"
+        default 49
+        help
+            GPIO connected to the KNX programming button (input, active low:
+            button switches to GND, internal pull-up). A short press
+            (debounced 30 ms) toggles the KNX programming mode (progMode).
+
+    config KNX_PROG_LED_GPIO
+        int "KNX programming LED GPIO (-1 = not connected)"
+        default -1
+        help
+            Optional GPIO driving a physical KNX programming LED. The LED is
+            switched on (active low) while programming mode is active.
+            Set to -1 when the indication is done only on the touch screen.
+
+    config KNX_EEPROM_PATH
+        string "KNX configuration memory file (EEPROM emulation)"
+        default "/littlefs/knx_eeprom.bin"
+        help
+            File storing the ETS configuration memory (KNX_FLASH_SIZE bytes,
+            32 KB). Must be on a mounted filesystem (LittleFS).
+
+endmenu

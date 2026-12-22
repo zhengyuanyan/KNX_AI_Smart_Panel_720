@@ -1,0 +1,10 @@
+menu "ESP32-PICO-D4 co-processor"
+
+    config CP_CONSOLE_HELP_ONLY
+        bool "Serial console on this co-processor"
+        default y
+        help
+            Keeps the small UART console (status / poweroff / help) used for
+            bring-up and for dropping the chip into deep sleep by hand.
+
+endmenu

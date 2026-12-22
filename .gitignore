@@ -1,0 +1,20 @@
+# ESP-IDF build output
+build/
+sdkconfig.old
+
+# Components fetched by the ESP-IDF component manager (re-created by `idf.py build`)
+managed_components/
+
+# Generated images and packages
+ESP32P4/resources/littlefs.bin
+ESP32P4/resources/littlefs_flashed.bin
+ESP32P4/dist/
+
+# Python / tooling caches
+__pycache__/
+*.pyc
+
+# Logs and OS noise
+*.log
+.DS_Store
+Thumbs.db

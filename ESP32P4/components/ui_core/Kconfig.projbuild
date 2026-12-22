@@ -1,0 +1,23 @@
+menu "UI Core"
+
+    choice UI_DISPLAY_ROTATION
+        prompt "Display rotation"
+        default UI_DISPLAY_ROTATION_0
+        help
+            Rotate the LVGL UI in software. Touch coordinates are rotated by
+            LVGL to match. For 180 degrees the panel can be mounted upside down.
+
+        config UI_DISPLAY_ROTATION_0
+            bool "0 degrees"
+
+        config UI_DISPLAY_ROTATION_90
+            bool "90 degrees"
+
+        config UI_DISPLAY_ROTATION_180
+            bool "180 degrees"
+
+        config UI_DISPLAY_ROTATION_270
+            bool "270 degrees"
+    endchoice
+
+endmenu

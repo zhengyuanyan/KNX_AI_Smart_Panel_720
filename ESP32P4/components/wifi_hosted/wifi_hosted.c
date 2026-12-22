@@ -1,0 +1,587 @@
+/*
+ * ESP32-PICO-D4 co-processor power control + Wi-Fi through ESP-Hosted (SDIO).
+ *
+ * The standard esp_wifi / esp_netif API is used here: esp_wifi_remote routes
+ * it over the SDIO transport to the co-processor. The co-processor is only
+ * powered (EN high, hosted link up) while Wi-Fi or Bluetooth is switched on.
+ */
+#include <stdio.h>
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/event_groups.h"
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "esp_netif_ip_addr.h"
+#include "esp_wifi.h"
+#include "esp_hosted.h"
+#include "driver/gpio.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "sdkconfig.h"
+
+#include "ui_event.h"
+#include "wifi_hosted.h"
+
+#define TAG "wifi_hosted"
+
+#define WIFI_CONNECTED_BIT BIT0
+#define WIFI_RETRY_PAUSE_MS 8000
+#define WIFI_NVS_NAMESPACE "wifi_cfg"
+#define WIFI_NVS_KEY_SSID "ssid"
+#define WIFI_NVS_KEY_PASS "pass"
+#define WIFI_NVS_KEY_ENABLED "enabled"
+
+static uint32_t s_users; /* WIFI_HOSTED_USER_* claims keeping the co-processor on */
+static bool s_cp_on;
+
+static bool s_wifi_on;
+static esp_netif_t *s_sta_netif;
+static EventGroupHandle_t s_events;
+static bool s_connected;
+static bool s_handlers_registered;
+static char s_ip[16];
+static char s_ssid[WIFI_HOSTED_SSID_MAX];
+static char s_pass[65];
+static int s_retry;
+
+static wifi_hosted_ap_t s_aps[WIFI_HOSTED_AP_MAX];
+static uint16_t s_ap_count;
+static bool s_scanning;
+
+static wifi_hosted_cp_info_t s_cp_info;
+
+static void copy_bounded(char *dst, size_t dst_size, const char *src)
+{
+    size_t n = strlen(src);
+    if (n >= dst_size) {
+        n = dst_size - 1;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+/* UI_EVENT_WIFI_STATUS: bit0 = Wi-Fi switched on, bit1 = station connected.
+ * The status bar shows its Wi-Fi icon while bit0 is set. */
+static void post_status(bool connected)
+{
+    ui_event_t evt;
+    memset(&evt, 0, sizeof(evt));
+    evt.type = UI_EVENT_WIFI_STATUS;
+    evt.value = (s_wifi_on ? 1 : 0) | (connected ? 2 : 0);
+    snprintf(evt.text, sizeof(evt.text), "%s", s_ssid[0] != '\0' ? s_ssid : "");
+    ui_event_post(&evt);
+}
+
+/* ---------------- co-processor power ---------------- */
+
+static void cp_pin_off(void)
+{
+    static const int pins[] = {
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK, CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD,
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0,  CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1,
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2,  CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3,
+    };
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
+        if (pins[i] >= 0) {
+            gpio_reset_pin((gpio_num_t)pins[i]);
+        }
+    }
+    const gpio_num_t rst = (gpio_num_t)CONFIG_ESP_HOSTED_HOST_RESET_GPIO;
+    if (rst >= 0) {
+        gpio_reset_pin(rst);
+        gpio_set_direction(rst, GPIO_MODE_OUTPUT);
+        gpio_set_level(rst, 0); /* EN low: co-processor held off */
+    }
+}
+
+#define CP_NVS_NAMESPACE "cp_info"
+
+/* The co-processor answers the ESP-Hosted system RPCs while the link is up;
+ * the answer is cached in NVS so the settings page still shows the chip and
+ * firmware version after the chip was powered off again. */
+static void cp_info_query(void)
+{
+    wifi_hosted_cp_info_t info;
+    memset(&info, 0, sizeof(info));
+
+    uint32_t chip_id = 0;
+    char target[16] = {0};
+    if (esp_hosted_get_cp_info(&chip_id, target, sizeof(target)) != 0) {
+        ESP_LOGW(TAG, "co-processor did not report its chip info");
+        return;
+    }
+    info.chip_id = chip_id;
+    /* idf_target is lower case ("esp32"); show it upper case like a chip name. */
+    for (size_t i = 0; i < sizeof(info.chip) - 1 && target[i] != '\0'; i++) {
+        info.chip[i] = (char)toupper((unsigned char)target[i]);
+    }
+
+    esp_hosted_coprocessor_fwver_t fw;
+    memset(&fw, 0, sizeof(fw));
+    if (esp_hosted_get_coprocessor_fwversion(&fw) == 0) {
+        snprintf(info.hosted, sizeof(info.hosted), "%u.%u.%u", (unsigned)fw.major1, (unsigned)fw.minor1,
+                 (unsigned)fw.patch1);
+    }
+
+    info.valid = true;
+    s_cp_info = info;
+
+    nvs_handle_t h;
+    if (nvs_open(CP_NVS_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u32(h, "chip_id", info.chip_id);
+        nvs_set_str(h, "chip", info.chip);
+        nvs_set_str(h, "hosted", info.hosted);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "co-processor: %s (chip id 0x%04x), ESP-Hosted %s", info.chip, (unsigned)info.chip_id,
+             info.hosted);
+}
+
+static void cp_info_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(CP_NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    wifi_hosted_cp_info_t info;
+    memset(&info, 0, sizeof(info));
+    size_t len = sizeof(info.chip);
+    bool ok = nvs_get_str(h, "chip", info.chip, &len) == ESP_OK;
+    if (ok) {
+        len = sizeof(info.hosted);
+        if (nvs_get_str(h, "hosted", info.hosted, &len) != ESP_OK) {
+            info.hosted[0] = '\0';
+        }
+        nvs_get_u32(h, "chip_id", &info.chip_id);
+        info.valid = true;
+        s_cp_info = info;
+    }
+    nvs_close(h);
+}
+
+bool wifi_hosted_cp_info(wifi_hosted_cp_info_t *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+    *out = s_cp_info;
+    return s_cp_info.valid;
+}
+
+static esp_err_t cp_power_up(void)
+{
+    if (s_cp_on) {
+        return ESP_OK;
+    }
+    const gpio_num_t rst = (gpio_num_t)CONFIG_ESP_HOSTED_HOST_RESET_GPIO;
+    if (rst >= 0) {
+        gpio_reset_pin(rst);
+        gpio_set_direction(rst, GPIO_MODE_OUTPUT);
+        gpio_set_level(rst, 1);
+    }
+    ESP_LOGI(TAG, "powering up the ESP32-PICO-D4 co-processor (EN=GPIO%d)", CONFIG_ESP_HOSTED_HOST_RESET_GPIO);
+    vTaskDelay(pdMS_TO_TICKS(50));
+
+    int rc = esp_hosted_init();
+    if (rc != 0) {
+        ESP_LOGE(TAG, "esp_hosted_init failed (%d)", rc);
+        cp_pin_off();
+        return ESP_FAIL;
+    }
+    rc = esp_hosted_connect_to_slave();
+    if (rc != 0) {
+        ESP_LOGE(TAG, "ESP32-PICO-D4 co-processor did not respond (%d)", rc);
+        esp_hosted_deinit();
+        cp_pin_off();
+        return ESP_FAIL;
+    }
+    s_cp_on = true;
+    ESP_LOGI(TAG, "co-processor link up");
+    cp_info_query();
+    return ESP_OK;
+}
+
+static void cp_power_down(void)
+{
+    if (!s_cp_on) {
+        return;
+    }
+    esp_hosted_deinit();
+    s_cp_on = false;
+    cp_pin_off();
+    ESP_LOGI(TAG, "co-processor powered off (EN=GPIO%d low)", CONFIG_ESP_HOSTED_HOST_RESET_GPIO);
+}
+
+bool wifi_hosted_cp_is_on(void)
+{
+    return s_cp_on;
+}
+
+esp_err_t wifi_hosted_cp_acquire(uint32_t user_bit)
+{
+    s_users |= user_bit;
+    return cp_power_up();
+}
+
+void wifi_hosted_cp_release(uint32_t user_bit)
+{
+    s_users &= ~user_bit;
+    if (s_users == 0) {
+        cp_power_down();
+    }
+}
+
+/* ---------------- Wi-Fi credentials (NVS) ---------------- */
+
+static void credentials_load(void)
+{
+    s_ssid[0] = '\0';
+    s_pass[0] = '\0';
+    nvs_handle_t h;
+    if (nvs_open(WIFI_NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
+        size_t len = sizeof(s_ssid);
+        if (nvs_get_str(h, WIFI_NVS_KEY_SSID, s_ssid, &len) != ESP_OK) {
+            s_ssid[0] = '\0';
+        }
+        len = sizeof(s_pass);
+        if (nvs_get_str(h, WIFI_NVS_KEY_PASS, s_pass, &len) != ESP_OK) {
+            s_pass[0] = '\0';
+        }
+        nvs_close(h);
+    }
+    if (s_ssid[0] == '\0' && strlen(CONFIG_WIFI_HOSTED_SSID) > 0) {
+        snprintf(s_ssid, sizeof(s_ssid), "%s", CONFIG_WIFI_HOSTED_SSID);
+        snprintf(s_pass, sizeof(s_pass), "%s", CONFIG_WIFI_HOSTED_PASSWORD);
+    }
+}
+
+static esp_err_t credentials_save(const char *ssid, const char *password)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(WIFI_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_str(h, WIFI_NVS_KEY_SSID, ssid);
+    if (err == ESP_OK) {
+        err = nvs_set_str(h, WIFI_NVS_KEY_PASS, password);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return err;
+}
+
+/* The Wi-Fi switch is remembered so the panel comes back with Wi-Fi on (and
+ * reconnects to the stored access point) after a reboot or power cycle. */
+static void wifi_enabled_save(bool on)
+{
+    nvs_handle_t h;
+    if (nvs_open(WIFI_NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    nvs_set_u8(h, WIFI_NVS_KEY_ENABLED, on ? 1 : 0);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+bool wifi_hosted_wifi_saved_enabled(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open(WIFI_NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    nvs_get_u8(h, WIFI_NVS_KEY_ENABLED, &v);
+    nvs_close(h);
+    return v != 0;
+}
+
+/* ---------------- Wi-Fi ---------------- */
+
+static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        if (s_ssid[0] != '\0') {
+            s_retry = 0;
+            esp_wifi_connect();
+        }
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        if (s_connected) {
+            ESP_LOGW(TAG, "disconnected from \"%s\"", s_ssid);
+            s_connected = false;
+            s_ip[0] = '\0';
+            post_status(false);
+        }
+        if (s_ssid[0] == '\0') {
+            return;
+        }
+        if (s_retry < CONFIG_WIFI_HOSTED_MAX_RETRY) {
+            s_retry++;
+            ESP_LOGI(TAG, "retry to connect (%d/%d)", s_retry, CONFIG_WIFI_HOSTED_MAX_RETRY);
+            esp_wifi_connect();
+        } else {
+            s_retry = 0;
+            ESP_LOGW(TAG, "giving up on \"%s\" for now", s_ssid);
+        }
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *ev = (const ip_event_got_ip_t *)data;
+        if (ev != NULL) {
+            snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&ev->ip_info.ip));
+        }
+        s_connected = true;
+        s_retry = 0;
+        ESP_LOGI(TAG, "connected to \"%s\", got IP %s", s_ssid, s_ip);
+        post_status(true);
+        if (s_events != NULL) {
+            xEventGroupSetBits(s_events, WIFI_CONNECTED_BIT);
+        }
+    }
+}
+
+static void wifi_scan_task(void *arg)
+{
+    (void)arg;
+    wifi_scan_config_t scan_cfg;
+    memset(&scan_cfg, 0, sizeof(scan_cfg));
+
+    s_ap_count = 0;
+    esp_err_t ret = esp_wifi_scan_start(&scan_cfg, true);
+    if (ret == ESP_OK) {
+        uint16_t count = 0;
+        esp_wifi_scan_get_ap_num(&count);
+        if (count > WIFI_HOSTED_AP_MAX) {
+            count = WIFI_HOSTED_AP_MAX;
+        }
+        wifi_ap_record_t *records = calloc(count > 0 ? count : 1, sizeof(*records));
+        if (records != NULL) {
+            if (esp_wifi_scan_get_ap_records(&count, records) == ESP_OK) {
+                for (uint16_t i = 0; i < count; i++) {
+                    snprintf(s_aps[i].ssid, sizeof(s_aps[i].ssid), "%s", (const char *)records[i].ssid);
+                    s_aps[i].rssi = records[i].rssi;
+                    s_aps[i].authmode = (uint8_t)records[i].authmode;
+                }
+                s_ap_count = count;
+            }
+            free(records);
+        }
+        ESP_LOGI(TAG, "scan finished: %u access point(s)", (unsigned)s_ap_count);
+    } else {
+        ESP_LOGW(TAG, "scan failed: %s", esp_err_to_name(ret));
+    }
+    s_scanning = false;
+
+    ui_event_t evt;
+    memset(&evt, 0, sizeof(evt));
+    evt.type = UI_EVENT_WIFI_SCAN_DONE;
+    evt.value = s_ap_count;
+    ui_event_post(&evt);
+    vTaskDelete(NULL);
+}
+
+esp_err_t wifi_hosted_init(void)
+{
+    credentials_load();
+    cp_info_load();
+    cp_pin_off(); /* co-processor stays powered off until Wi-Fi/BT is used */
+    ESP_LOGI(TAG, "co-processor parked (EN=GPIO%d low); Wi-Fi and Bluetooth off until enabled",
+             CONFIG_ESP_HOSTED_HOST_RESET_GPIO);
+    return ESP_OK;
+}
+
+esp_err_t wifi_hosted_wifi_start(void)
+{
+    esp_err_t ret;
+
+    if (s_wifi_on) {
+        return ESP_OK;
+    }
+    ret = wifi_hosted_cp_acquire(WIFI_HOSTED_USER_WIFI);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    ret = esp_netif_init();
+    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "esp_netif_init: %s", esp_err_to_name(ret));
+        goto fail;
+    }
+    ret = esp_event_loop_create_default();
+    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "event loop: %s", esp_err_to_name(ret));
+        goto fail;
+    }
+    if (s_events == NULL) {
+        s_events = xEventGroupCreate();
+    }
+    if (s_sta_netif == NULL) {
+        s_sta_netif = esp_netif_create_default_wifi_sta();
+        if (s_sta_netif == NULL) {
+            ESP_LOGE(TAG, "cannot create the default Wi-Fi station netif");
+            ret = ESP_FAIL;
+            goto fail;
+        }
+    }
+
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ret = esp_wifi_init(&cfg);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_init failed: %s", esp_err_to_name(ret));
+        goto fail;
+    }
+
+    if (!s_handlers_registered) {
+        esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL, NULL);
+        esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL, NULL);
+        s_handlers_registered = true;
+    }
+
+    wifi_config_t wcfg;
+    memset(&wcfg, 0, sizeof(wcfg));
+    bool has_ssid = s_ssid[0] != '\0';
+    if (has_ssid) {
+        copy_bounded((char *)wcfg.sta.ssid, sizeof(wcfg.sta.ssid), s_ssid);
+        copy_bounded((char *)wcfg.sta.password, sizeof(wcfg.sta.password), s_pass);
+        wcfg.sta.threshold.authmode = s_pass[0] != '\0' ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    }
+
+    ret = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (ret == ESP_OK) {
+        ret = esp_wifi_set_config(WIFI_IF_STA, &wcfg);
+    }
+    if (ret == ESP_OK) {
+        ret = esp_wifi_start();
+    }
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Wi-Fi start failed: %s", esp_err_to_name(ret));
+        goto fail;
+    }
+
+    s_wifi_on = true;
+    s_connected = false;
+    s_ip[0] = '\0';
+    s_retry = 0;
+    wifi_enabled_save(true);
+    post_status(false);
+    ESP_LOGI(TAG, "Wi-Fi station started%s%s", has_ssid ? ", connecting to \"" : "", has_ssid ? s_ssid : "");
+    return ESP_OK;
+
+fail:
+    wifi_hosted_cp_release(WIFI_HOSTED_USER_WIFI);
+    return ret;
+}
+
+esp_err_t wifi_hosted_wifi_stop(void)
+{
+    if (!s_wifi_on) {
+        return ESP_OK;
+    }
+    s_wifi_on = false;
+    s_connected = false;
+    s_ip[0] = '\0';
+    wifi_enabled_save(false);
+    esp_wifi_stop();
+    esp_wifi_deinit();
+    if (s_sta_netif != NULL) {
+        esp_netif_destroy_default_wifi(s_sta_netif);
+        s_sta_netif = NULL;
+    }
+    post_status(false);
+    ESP_LOGI(TAG, "Wi-Fi station stopped");
+    wifi_hosted_cp_release(WIFI_HOSTED_USER_WIFI);
+    return ESP_OK;
+}
+
+bool wifi_hosted_wifi_is_on(void)
+{
+    return s_wifi_on;
+}
+
+esp_err_t wifi_hosted_wifi_scan(void)
+{
+    if (!s_wifi_on) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_scanning) {
+        return ESP_OK;
+    }
+    s_scanning = true;
+    if (xTaskCreate(wifi_scan_task, "wifi_scan", 4096, NULL, 4, NULL) != pdPASS) {
+        s_scanning = false;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+uint16_t wifi_hosted_ap_count(void)
+{
+    return s_ap_count;
+}
+
+const wifi_hosted_ap_t *wifi_hosted_ap(uint16_t index)
+{
+    if (index >= s_ap_count) {
+        return NULL;
+    }
+    return &s_aps[index];
+}
+
+esp_err_t wifi_hosted_wifi_connect(const char *ssid, const char *password)
+{
+    if (ssid == NULL || ssid[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (password == NULL) {
+        password = "";
+    }
+    snprintf(s_ssid, sizeof(s_ssid), "%s", ssid);
+    snprintf(s_pass, sizeof(s_pass), "%s", password);
+    esp_err_t err = credentials_save(s_ssid, s_pass);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "could not store Wi-Fi credentials: %s", esp_err_to_name(err));
+    }
+    if (!s_wifi_on) {
+        return wifi_hosted_wifi_start();
+    }
+
+    wifi_config_t wcfg;
+    memset(&wcfg, 0, sizeof(wcfg));
+    copy_bounded((char *)wcfg.sta.ssid, sizeof(wcfg.sta.ssid), s_ssid);
+    copy_bounded((char *)wcfg.sta.password, sizeof(wcfg.sta.password), s_pass);
+    wcfg.sta.threshold.authmode = s_pass[0] != '\0' ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+
+    esp_wifi_disconnect();
+    err = esp_wifi_set_config(WIFI_IF_STA, &wcfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_set_config: %s", esp_err_to_name(err));
+        return err;
+    }
+    s_retry = 0;
+    ESP_LOGI(TAG, "connecting to \"%s\"", s_ssid);
+    return esp_wifi_connect();
+}
+
+bool wifi_hosted_is_connected(void)
+{
+    return s_connected;
+}
+
+const char *wifi_hosted_ip(void)
+{
+    return s_ip;
+}
+
+const char *wifi_hosted_ssid(void)
+{
+    return s_ssid;
+}

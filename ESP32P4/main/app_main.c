@@ -1,0 +1,156 @@
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_err.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_psram.h"
+#include "nvs_flash.h"
+#include "board_fl7702ni.h"
+#include "board_touch_ft5x06.h"
+#include "sys_storage.h"
+#include "font_storage.h"
+#include "ui_core.h"
+#include "ui_nav.h"
+#include "ui_pages.h"
+#include "knx_service.h"
+#include "firmware_version.h"
+#include "device_model.h"
+#include "wifi_hosted.h"
+#include "bt_audio.h"
+
+static const char *TAG = "app_main";
+
+/* The Wi-Fi and Bluetooth switches are stored in NVS, so after a reboot or
+ * power cycle the panel comes back in the state it was left in: Wi-Fi
+ * reconnects to the stored access point and Bluetooth connects automatically
+ * to a paired device that is online. Runs in the background (the co-processor
+ * bring-up blocks for a couple of seconds). */
+static void radio_restore_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    if (wifi_hosted_wifi_saved_enabled()) {
+        esp_err_t err = wifi_hosted_wifi_start();
+        ESP_LOGI(TAG, "Wi-Fi restored from the last session: %s", esp_err_to_name(err));
+    }
+    if (bt_audio_saved_enabled()) {
+        esp_err_t err = bt_audio_restore();
+        ESP_LOGI(TAG, "Bluetooth restored from the last session: %s", esp_err_to_name(err));
+    }
+    /* Let Bluedroid and the Wi-Fi host finish their allocations first. */
+    vTaskDelay(pdMS_TO_TICKS(3000));
+    ESP_LOGI(TAG, "heap after radios: internal %u B free (largest %u B), PSRAM %u B free",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    vTaskDelete(NULL);
+}
+
+/* Runs after the UI is up so boot logs stay readable; reports the KNX service
+ * state and exercises the device model. */
+static void knx_selftest_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(500));
+    bool ok = knx_service_selftest();
+    knx_service_status_t st;
+    knx_service_get_status(&st);
+    ESP_LOGI(TAG, "KNX self-test %s: %s, configured=%d online=%d PA=%u.%u.%u KOs=%d rx=%u tx=%u", ok ? "PASSED" : "FAILED",
+             st.stack, st.configured ? 1 : 0, st.online ? 1 : 0, (unsigned)((st.own_addr >> 12) & 0x0F),
+             (unsigned)((st.own_addr >> 8) & 0x0F), (unsigned)(st.own_addr & 0xFF), st.group_object_count,
+             (unsigned)st.rx_frames, (unsigned)st.tx_frames);
+    bool dm_ok = device_model_selftest();
+    ESP_LOGI(TAG, "Device model self-test %s", dm_ok ? "PASSED" : "FAILED");
+    vTaskDelete(NULL);
+}
+
+void app_main(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+
+    ESP_LOGI(TAG, "PSRAM initialized=%d size=%u bytes", (int)esp_psram_is_initialized(),
+             (unsigned)esp_psram_get_size());
+
+    err = sys_storage_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "LittleFS unavailable, UI will use fallback font: %s", esp_err_to_name(err));
+    }
+
+    /* Font files live on the external W25Q64 (LittleFS); on first boot they are
+     * provisioned from the internal resource partition mounted above. */
+    err = font_storage_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "W25Q64 font storage unavailable, UI will use fallback font: %s", esp_err_to_name(err));
+    }
+
+    static board_fl7702ni_t board;
+    err = board_fl7702ni_init(&board);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "board init failed: %s", esp_err_to_name(err));
+        ESP_ERROR_CHECK(err);
+    }
+
+    err = board_touch_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "FT6336U touch init failed: %s", esp_err_to_name(err));
+    }
+
+    /* The KNX service and the device model generated from KNX_Smart_Panel_720.xml
+     * are needed before the pages are built: every page renders the model. */
+    bool knx_ok = false;
+    err = knx_service_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "KNX service init failed: %s", esp_err_to_name(err));
+    } else {
+        knx_ok = true;
+        err = device_model_load_xml();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "device model load failed: %s", esp_err_to_name(err));
+        }
+    }
+
+    ESP_ERROR_CHECK(ui_core_init(&board));
+    ESP_ERROR_CHECK(ui_nav_init());
+    ESP_ERROR_CHECK(ui_pages_init());
+    ESP_ERROR_CHECK(ui_nav_goto("home", NULL));
+    ui_nav_set_knx_online(false);
+    ui_nav_set_wifi(false);
+
+    if (knx_ok) {
+        err = knx_service_start();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "KNX service start failed: %s", esp_err_to_name(err));
+        }
+        ui_nav_set_knx_online(knx_service_online());
+        xTaskCreate(knx_selftest_task, "knx_selftest", 4096, NULL, 3, NULL);
+    }
+
+    /* Wi-Fi and Bluetooth come from the ESP32-PICO-D4 co-processor (ESP-Hosted
+     * over SDIO). It stays powered off (EN low) until the panel settings switch
+     * Wi-Fi or Bluetooth on; wifi_hosted_init() only parks its EN line. */
+    err = wifi_hosted_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "co-processor power control not initialised: %s", esp_err_to_name(err));
+    }
+    if (xTaskCreate(radio_restore_task, "radio_restore", 6144, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "radio restore task not started");
+    }
+
+    // Give the LVGL task time to render the first frame before turning on the panel backlight.
+    vTaskDelay(pdMS_TO_TICKS(100));
+    ui_core_backlight_set(80);
+
+    ESP_LOGI(TAG, "Phase 3 boot complete, fw=%s touch=%s knx=%s", FIRMWARE_VERSION,
+             board_touch_is_available() ? "ready" : "unavailable",
+             knx_service_online() ? "online" : "offline");
+    ESP_LOGI(TAG, "heap: internal %u B free (largest block %u B), PSRAM %u B free (largest block %u B)",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+}

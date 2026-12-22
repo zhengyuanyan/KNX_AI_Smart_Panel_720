@@ -1,0 +1,81 @@
+menu "Board: FL7702NI 720x720 MIPI DSI panel"
+
+    config BOARD_LCD_PWR_GPIO
+        int "LCD power enable GPIO (-1 if not connected)"
+        default 22
+
+    config BOARD_LCD_PWR_ON_LEVEL
+        int "LCD power enable active level (0 or 1)"
+        range 0 1
+        default 0
+
+    config BOARD_LCD_RST_GPIO
+        int "LCD reset GPIO (-1 if not connected)"
+        default 47
+
+    config BOARD_LCD_BL_GPIO
+        int "LCD backlight PWM GPIO (-1 if not connected)"
+        default 21
+
+    config BOARD_LCD_BL_ON_LEVEL
+        int "Backlight active level (0 or 1)"
+        range 0 1
+        default 1
+
+    config BOARD_LCD_BL_PWM_FREQ_HZ
+        int "Backlight PWM frequency (Hz)"
+        default 20000
+
+    config BOARD_DSI_LANE_BITRATE_MBPS
+        int "MIPI DSI lane bit rate (Mbps)"
+        default 750
+
+    config BOARD_DPI_CLK_MHZ
+        int "MIPI DPI pixel clock (MHz)"
+        default 46
+
+    config BOARD_TOUCH_I2C_SDA
+        int "Touch I2C SDA GPIO"
+        default 35
+
+    config BOARD_TOUCH_I2C_SCL
+        int "Touch I2C SCL GPIO"
+        default 36
+
+    config BOARD_TOUCH_I2C_FREQ_HZ
+        int "Touch software I2C clock frequency (Hz)"
+        default 100000
+
+    config BOARD_TOUCH_REG_DELAY_MS
+        int "Delay between register write and read (ms)"
+        default 2
+
+    config BOARD_TOUCH_ADDR
+        hex "FT6336U I2C address"
+        default 0x48
+
+    config BOARD_TOUCH_INT_GPIO
+        int "Touch interrupt GPIO (-1 if not connected)"
+        default 26
+
+    config BOARD_TOUCH_RST_GPIO
+        int "Touch reset GPIO (-1 if not connected)"
+        default 23
+
+    config BOARD_TOUCH_SWAP_XY
+        bool "Swap touch X and Y"
+        default n
+
+    config BOARD_TOUCH_MIRROR_X
+        bool "Mirror touch X"
+        default n
+
+    config BOARD_TOUCH_MIRROR_Y
+        bool "Mirror touch Y"
+        default n
+
+    config BOARD_TOUCH_POLL_MS
+        int "Touch polling period (ms)"
+        default 10
+
+endmenu

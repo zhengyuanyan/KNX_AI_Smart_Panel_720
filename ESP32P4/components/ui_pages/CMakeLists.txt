@@ -1,0 +1,29 @@
+idf_component_register(
+    SRCS
+        "ui_pages.c"
+        "ui_pages_common.c"
+        "ui_channel.c"
+        "ui_page_home.c"
+        "ui_page_function.c"
+        "ui_page_channel.c"
+        "ui_settings_sheet.c"
+        "ui_network.c"
+    INCLUDE_DIRS "include"
+    REQUIRES
+        lvgl
+        ui_core
+        ui_widgets
+        ui_nav
+        device_model
+        knx_service
+        board_fl7702ni
+        font_storage
+        esp_app_format
+        esp_timer
+        esp_psram
+        heap
+        esp_hw_support
+        esp_system
+        wifi_hosted
+        bt_audio
+)

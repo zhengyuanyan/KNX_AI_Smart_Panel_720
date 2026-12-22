@@ -1,0 +1,16 @@
+menu "Panel Bluetooth audio (A2DP source)"
+
+    config BT_AUDIO_DEVICE_NAME
+        string "Bluetooth device name"
+        default "KNX_Panel_720"
+        help
+            Name advertised by the Bluetooth Classic A2DP source.
+
+    config BT_AUDIO_SCAN_ON_BOOT
+        bool "Start a Bluetooth device scan right after start-up"
+        default n
+        help
+            Scan for Bluetooth speakers as soon as the A2DP source is up.
+            Further scans can be started from the panel UI.
+
+endmenu
