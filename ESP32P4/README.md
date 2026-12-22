@@ -1,0 +1,209 @@
+# ESP32-P4 主控固件（KNX AI Smart Panel 720）
+
+720×720 KNX 触摸面板的主控固件：**ESP32-P4**（ESP-IDF v6.1.1，目标 `esp32p4`，32 MB flash +
+32 MB PSRAM）跑 LVGL 9 界面和 OpenKNX/knx 协议栈，Wi-Fi 与蓝牙控制器由 **ESP32-PICO-D4**
+协处理器通过 4 位 SDIO 以 ESP-Hosted 3.1.0 提供（详见
+[../ESP32-PICO-D4/ESP-Hosted/README.md](../ESP32-PICO-D4/ESP-Hosted/README.md)）。
+
+```
+┌──────────────────────────── ESP32-P4 ─────────────────────────────┐
+│ ui_core  LVGL 任务 / 显示 / 触摸 / 背光 / 熄屏 / 主题 / 事件队列      │
+│ ui_nav   页面注册与切换     ui_pages  home / page<n> / channel /     │
+│ ui_widgets 控件库                         settings（下拉设置面板）    │
+│ device_model  room→device→field（由 ETS XML 生成）→ knx_service 绑定  │
+│ knx_service   OpenKNX/knx 2.4.0 + tpuart 1.1.0（Bau07B0，TP1）      │
+│ wifi_hosted   协处理器 EN 电源 + Wi-Fi STA + 协处理器信息             │
+│ bt_audio      hosted BT + Bluedroid + A2DP Source + 提示音           │
+│ font_storage  W25Q64 (LittleFS) 字库；sys_storage 内部 littlefs 资源   │
+└──────┬──────────────────────┬─────────────────────┬──────────────┘
+   MIPI-DSI / I2C            UART1 TPUart         SDIO + EN
+   FL7702NI + FT6336U      NCN5120 → KNX TP     ESP32-PICO-D4（Wi-Fi/BT）
+```
+
+## 1. 硬件与引脚（`sdkconfig.defaults`）
+
+| 模块 | 引脚 / 参数 |
+| :--- | :--- |
+| 屏 FL7702NI 720×720 MIPI-DSI | 电源 GPIO22（低有效）、复位 GPIO47、背光 PWM GPIO21（高有效，20 kHz）；DSI 750 Mbps/lane，DPI 50 MHz（实测 48 MHz），LVGL 渲染 RGB565、PPA 硬件 180° 旋转写入 RGB888 帧缓冲 |
+| 触摸 FT6336U | 软件 I2C：SDA GPIO35 / SCL GPIO36，400 kHz；INT GPIO26、RST GPIO23、地址 0x38；轮询 6 ms |
+| W25Q64 字库盘（SPI2） | /CS GPIO7、DI GPIO8、CLK GPIO9、DO GPIO10、/WP GPIO11、/HOLD GPIO6，20 MHz，0x0B 快速读 |
+| KNX TPUart（NCN5120） | UART1 TX GPIO50 / RX GPIO51（19200 → 38400 8E1）；SAVE 输入 GPIO52（低有效）；编程按钮 GPIO49（低有效）；编程 LED 由界面自绘（`CONFIG_KNX_PROG_LED_GPIO=-1`） |
+| 协处理器 SDIO（slot 1） | CLK GPIO33、CMD GPIO30、D0 GPIO29、D1 GPIO28、D2 GPIO32、D3 GPIO31；EN GPIO27（低 = 断电）；4 位，20 MHz |
+| 日志 / 烧录 | USB-Serial/JTAG（USB1，GPIO24/25），115200 8N1 |
+
+## 2. 目录结构
+
+| 路径 | 作用 |
+| :--- | :--- |
+| `main/app_main.c` | 启动流程（见第 3 节）、`radio_restore_task`（开机恢复 Wi-Fi/蓝牙）、KNX/设备模型自检、堆统计日志 |
+| `components/ui_core` | LVGL 任务（栈在 PSRAM）、MIPI-DSI + PPA 刷新、触摸输入、背光、无触控熄屏、深浅主题（`ui_theme`）、跨任务事件队列（`ui_event`）、`firmware_version.h` |
+| `components/ui_nav` | 页面注册表、前进/返回栈、标题栏状态（时间/日期、KNX 在线、Wi-Fi/蓝牙图标） |
+| `components/ui_pages` | `home`（XML 首页环境项 + 功能入口，主页下拉打开设置面板）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 网络 / KNX / 系统信息）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗、软键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
+| `components/ui_widgets` | 自绘控件库：`ui_switch`、`ui_button`、`ui_card`、`ui_device_card`、`ui_slider`、`ui_gauge`、`ui_chart`、`ui_temperature`、`ui_air_quality`、`ui_icon`、`ui_dialog`、`ui_popup`、`ui_navigation`、`ui_status_bar` |
+| `components/device_model` | 由 `KNX_Smart_Panel_720.xml` 生成的房间/设备/字段模型（`device_model_xml.c`）、分组对象绑定与面板级对象（时间/日期/屏幕/接近感应等 `dm_system_*`）、`device_model_ui.c` 把模型映射成控件 |
+| `components/knx_service` | KNX 协议栈封装（C API）、EEPROM 仿真、分组对象读写与 DPT 编解码（`knx_dpt.c`）、`third_party/` 内为 OpenKNX/knx V2.4.0 与 OpenKNX/tpuart 1.1.0（GPLv3） |
+| `components/knx_app` | 应用侧参数访问：`knxprod.h`（由 `tools/make_knxprod.py` 从 `KNX_Smart_Panel_720.h` 生成）、未编程时使用 XML 默认参数镜像 |
+| `components/wifi_hosted` | 协处理器电源管理（EN）、Wi-Fi STA（扫描/连接/重连/凭据 NVS）、协处理器芯片与固件信息（`wifi_hosted_cp_info`） |
+| `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q64 `/audio/tone.wav`，缺失时回退 `melody.c`） |
+| `components/font_storage` | W25Q64 上的 LittleFS 卷（原始 lfs API + `esp_flash`），开机把内部 `/littlefs/fonts` 同步到 W25Q64（大小 + CRC32 校验），提供按需读字形与 `font_storage_write_file()` |
+| `components/resource_manager` | `font_manager.c`：把 W25Q64 注册成 LVGL 文件驱动 `L:`（按需读取字形） |
+| `components/system_service` | `sys_storage.c`：挂载内部 `littlefs` 分区到 `/littlefs` |
+| `components/board_fl7702ni` / `board_w25q64` | 屏 + 触摸驱动 / 外部 SPI flash 驱动（引脚均来自 Kconfig） |
+| `KNX_Smart_Panel_720.xml` `.h` `.knxprod` | ETS 产品数据库（OpenKNXproducer 输入 / 生成物） |
+| `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
+| `resources/` | `fs/`（字库 + 提示音，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
+| `tools/` | `build_littlefs.py`（资源镜像）、`gen_device_model.py`（XML → 设备模型）、`make_knxprod.py`（.h → knxprod.h）、`gen_fonts.ps1`（从 Noto Sans SC 生成 LVGL 字库） |
+| `partitions.csv` | nvs 0x9000/24K、phy_init 0xf000/4K、factory 0x10000/4M、littlefs 0x410000/8M |
+
+## 3. 启动流程（`app_main`）
+
+1. `nvs_flash_init()` → 打印 PSRAM 容量
+2. `sys_storage_init()` 挂载内部 littlefs（`/littlefs`）→ `font_storage_init()` 同步/校验 W25Q64 字库
+3. `board_fl7702ni_init()`（MIPI-DSI + 背光）→ `board_touch_init()`（FT6336U）
+4. `knx_service_init()`（建 EEPROM 镜像、加载 `/littlefs/knx_eeprom.bin`）→ `device_model_load_xml()`
+5. `ui_core_init()` → `ui_nav_init()` → `ui_pages_init()` → `ui_nav_goto("home")`
+6. `knx_service_start()` 创建 `knx_stack` 任务（PSRAM 栈），并跑 `knx_selftest_task`（KNX / 设备模型自检）
+7. `wifi_hosted_init()` 只把协处理器 EN 拉低（断电）；`radio_restore_task` 2 s 后按 NVS 里保存的开关状态启动 Wi-Fi / 蓝牙
+8. 等首帧渲染后打开背光（80%），打印 `Phase 3 boot complete, fw=..., heap: internal ... / PSRAM ...`
+
+## 4. 界面
+
+* 页面由 `KNX_Smart_Panel_720.xml` 决定：`home`（首页环境项 + 4 个功能入口）、`page1..n`
+  （每个 XML 功能页一个，单通道或 Icon 宫格）、`channel`（从功能页 `ui_nav_push` 进入的设备控制页）。
+* 设置面板（`ui_settings_sheet.c`）：主页向下拉动或点击顶部把手呼出，向上滑或点「收起」关闭；
+  分「外观 / 屏幕 / 网络 / KNX / 系统信息」。
+  * 外观：深色/浅色主题（默认深色，不写 NVS）；浅色主题背光按 55% 驱动。
+  * 屏幕：亮度滑块（默认 80%）、屏幕开关、无触控熄屏时间（默认 60 s，最大 3600 s，存 NVS `panel/scr_off`）、接近感应开关（ETS 参数）。
+  * 网络：Wi-Fi / 蓝牙开关、AP 列表 + 密码软键盘、蓝牙「已配对设备 / 附近设备」列表（可取消配对）。
+  * KNX：总线状态、物理地址、编程模式按钮（按钮中央 LED 反馈，绿色 = 编程模式，同步硬件按钮 GPIO49）。
+  * 系统信息：固件、固件版本、芯片、协处理器（`ESP32-PICO-D4 · ESP32`）、协处理器固件（`ESP-Hosted 3.1.0`）、运行时间、内部 RAM、PSRAM、LVGL/KNX 任务栈位置、字库存储、KNX 总线、复位原因、显示、LVGL 版本。
+* 跨任务通信统一走 `ui_event_post()` → UI 任务内 `ui_event_dispatch()`，事件类型见 `ui_core/include/ui_event.h`
+  （`UI_EVENT_KNX_STATUS`、`UI_EVENT_WIFI_STATUS`、`UI_EVENT_BT_STATUS`、`UI_EVENT_DEVICE_VALUE` …）。
+
+## 5. KNX
+
+* 栈：OpenKNX/knx V2.4.0（`Bau07B0`，TP1）+ OpenKNX/tpuart 1.1.0，掩码版本 0x07B0，应用号 44292（`M-00FA_A-AD04-04-0000`）。
+* EEPROM 仿真：`CONFIG_KNX_EEPROM_PATH="/littlefs/knx_eeprom.bin"`，32 KB，镜像常驻 PSRAM；
+  读写由内部 RAM 栈的临时任务 `knx_flash` 按 4 KB 分块执行（原因见第 7 节）。
+* 编程模式：界面按钮或 GPIO49 按钮翻转 `progMode`；LED 由界面自绘。`SAVE`（GPIO52）拉低时
+  `writeMemory()` 保存配置内存，抬高后恢复 TPUart。
+* 参数访问：`knx_param_read()` / `knx_param_data()` 读 ETS 参数段；未编程时使用 `knx_app` 的 XML 默认参数镜像。
+* ETS 产品库：修改 `KNX_Smart_Panel_720.xml`（及 `Baggages/`）后运行 `.\build.ps1`，自动递增
+  `ApplicationVersion`、更新 `ReplacesVersions`、重签名并重新生成 `.knxprod` / `.h` / 设备模型。
+
+## 6. Wi-Fi / 蓝牙（ESP32-PICO-D4 协处理器）
+
+* 协处理器默认断电（EN GPIO27 低）。打开 Wi-Fi 或蓝牙开关时 `wifi_hosted_cp_acquire()` 拉高 EN +
+  `esp_hosted_init()/connect_to_slave()`；两个开关都关闭后释放并断电。
+* Wi-Fi：`esp_wifi` / `esp_netif`（经 `esp_wifi_remote` 走 SDIO），扫描列表 `wifi_hosted_ap()`，
+  连接失败按 `CONFIG_WIFI_HOSTED_MAX_RETRY` 重试后暂停。
+* 蓝牙：hosted BT（`CONFIG_BT_CONTROLLER_DISABLED=y`，控制器在协处理器上），P4 上跑 Bluedroid +
+  A2DP Source + AVRCP；`A2DP profile ready` 之后才发起连接；已配对设备直接 paging，连不上才扫描；
+  连接成功播放提示音（W25Q64 `/audio/tone.wav`，一次后静音）。
+* 持久化（NVS）：
+
+| 命名空间 / key | 内容 |
+| :--- | :--- |
+| `wifi_cfg/ssid`、`pass` | 上次连接成功的 AP |
+| `wifi_cfg/enabled` | Wi-Fi 开关状态（开机恢复） |
+| `bt_cfg/enabled` | 蓝牙开关状态（开机恢复） |
+| `bt_names/<12 位 hex 地址>` | 已配对设备名字（Bluedroid 只保存链路密钥） |
+| `cp_info/chip`、`hosted`、`chip_id` | 协处理器芯片与 ESP-Hosted 固件版本（断电时仍可显示） |
+| `panel/scr_off` | 无触控熄屏时间（秒） |
+
+## 7. 内存与任务
+
+| 任务 | 栈 | 说明 |
+| :--- | :--- | :--- |
+| `lvgl`（core 1，优先级 5） | 12 KB，**PSRAM** | `xTaskCreatePinnedToCoreWithCaps()`；失败回退内部 RAM |
+| `knx_stack`（优先级 5） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`，自删用 `vTaskDeleteWithCaps()` |
+| `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off` 的 NVS 写入（`xTaskNotifyGive` 唤醒） |
+| `knx_flash` | 4 KB，内部 RAM | 代理 `/littlefs/knx_eeprom.bin` 读写，4 KB 内部缓冲分块拷贝 |
+| `net_job` / `wifi_scan` / `radio_restore` | 内部 RAM | Wi-Fi / 蓝牙开关动作与开机恢复 |
+
+**PSRAM 栈任务不能触发主 flash 访问**：NVS / 内部 littlefs 读写时 flash cache 被关闭，整片 PSRAM
+不可访问，IDF 会在 `spi_flash_disable_interrupts_caches_and_other_cpu()` 中断言失败 panic。
+所以 UI 与 KNX 任务里的主 flash 操作都交给内部 RAM 栈的小任务；外部 W25Q64 在 SPI2 上，
+`esp_flash_*` 只取总线锁、不关 cache，LVGL 直接读字形是安全的。
+
+实测（一次典型开机日志）：
+
+| 时刻 | 内部 RAM 空闲 | PSRAM 空闲 |
+| :--- | ---: | ---: |
+| `Phase 3 boot complete` | ≈ 361 KB（最大连续块 312 KB） | 30.75 MB（29.3 MiB） |
+| `heap after radios`（Wi-Fi + Bluedroid 起来后） | ≈ 287 KB（最大连续块 236 KB） | 30.68 MB |
+
+PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、两份 LVGL draw buffer 各 169 KB、提示音 64 KB、
+两个任务栈 20 KB，其余为 PPA SRM / LVGL 大块分配。小于 16 KB 的普通 `malloc`（LVGL 控件等）
+受 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384` 影响仍落在内部 RAM。
+
+## 8. 编译、资源镜像与烧录
+
+需要 ESP-IDF **v6.1.1**（`idf_env.ps1` 默认 `E:\Espressif\esp-idf-v6.1.1`，可用 `KNX_PANEL_IDF_PATH` /
+`KNX_PANEL_IDF_TOOLS_PATH` 覆盖）。
+
+```powershell
+cd ESP32P4
+. .\idf_env.ps1
+idf.py build
+
+# 内部资源镜像（fonts + audio；需要系统 python 且装有 littlefs 包）
+python tools\build_littlefs.py --src resources\fs --output resources\littlefs.bin --size 8M
+```
+
+首次构建会由 `main/idf_component.yml` 拉取 `lvgl/lvgl` 9.6.1、`joltwallet/littlefs` 1.23.4、
+`espressif/esp_hosted` 3.1.0 到 `managed_components/`（已在 `.gitignore` 中）。
+
+烧录（ESP32-P4 USB-Serial/JTAG，示例 COM6，`sdkconfig.defaults` 已把 flash 设为 32 MB）：
+
+```powershell
+python -m esptool --chip esp32p4 -p COM6 -b 460800 --before default-reset --after hard-reset `
+  write-flash --flash-mode dio --flash-size 32MB --flash-freq 80m `
+  0x2000 build\bootloader\bootloader.bin `
+  0x8000 build\partition_table\partition-table.bin `
+  0x10000 build\knx_smart_panel_720.bin `
+  0x410000 resources\littlefs.bin
+```
+
+只改了应用代码时只烧 `0x10000` 即可；换了字库/提示音要重烧 `0x410000`（W25Q64 上的副本会在下次
+开机按大小 + CRC32 自动更新）。
+
+ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `%USERPROFILE%\bin\OpenKNXproducer.exe`）
+与 ETS 的 XmlSigning 程序集）；`pack_baggages.ps1` 单独打包 Baggages。
+
+## 9. 常用 Kconfig（`idf.py menuconfig`）
+
+| 分类 | 选项 |
+| :--- | :--- |
+| Board: FL7702NI | `BOARD_LCD_PWR_GPIO`/`_ON_LEVEL`、`BOARD_LCD_RST_GPIO`、`BOARD_LCD_BL_GPIO`/`_ON_LEVEL`/`_PWM_FREQ_HZ`、`BOARD_DSI_LANE_BITRATE_MBPS`、`BOARD_DPI_CLK_MHZ`、`BOARD_TOUCH_I2C_SDA/SCL/FREQ`、`BOARD_TOUCH_ADDR/INT/RST`、`BOARD_TOUCH_POLL_MS`、`BOARD_TOUCH_SWAP_XY/MIRROR_X/MIRROR_Y` |
+| Board: W25Q64 | `BOARD_W25Q64_CS/MOSI/CLK/MISO/WP/HOLD_GPIO`、`BOARD_W25Q64_SPI_FREQ_MHZ`、`BOARD_W25Q64_FAST_READ` |
+| KNX Service | `KNX_TPUART_CHIP_NCN5120` / `KNX_TPUART_CHIP_TPUART2`、`KNX_TPUART_UART_PORT`、`KNX_TPUART_TX/RX/SAVE_GPIO`、`KNX_PROG_BUTTON_GPIO`、`KNX_PROG_LED_GPIO`、`KNX_EEPROM_PATH` |
+| UI Core | `UI_DISPLAY_ROTATION_0/90/180/270`（默认 180） |
+| Wi-Fi | `WIFI_HOSTED_SSID`/`PASSWORD`（默认空，通过界面设置）、`WIFI_HOSTED_MAX_RETRY` |
+| Bluetooth audio | `BT_AUDIO_DEVICE_NAME`（默认 `KNX_Panel_720`）、`BT_AUDIO_SCAN_ON_BOOT` |
+| Font storage | `FONT_STORAGE_VERIFY_ON_BOOT`（开机会校验 W25Q64 字库 CRC32） |
+
+## 10. 日志与自检
+
+串口（USB-Serial/JTAG，115200）开机日志示例：
+
+```
+I (12804) ui_core: LVGL task started, stack in PSRAM RAM
+I (13444) knx_service: started: ... UART1 TX=50 RX=51 SAVE=52 online=0, task stack in PSRAM RAM
+I (13547) app_main: Phase 3 boot complete, fw=1.0.0 touch=ready knx=offline
+I (13547) app_main: heap: internal 361859 B free (largest block 319488 B), PSRAM 30745904 B free
+I (13945) knx_service: self-test PASSED: ... PA=15.15.255 configured=0 online=0 KOs=0 EEPROM=32768 bytes
+I (17360) wifi_hosted: co-processor: ESP32 (chip id 0x0000), ESP-Hosted 3.1.0
+I (21011) app_main: heap after radios: internal 286903 B free (largest 241664 B), PSRAM 30679788 B free
+```
+
+* `knx_service: self-test`：DPT 编解码往返 + 栈/平台状态；`device_model: ... self-test`：XML 模型与 ETS 参数自检。
+* `heap ...`：内部 RAM / PSRAM 余量与最大连续块（判断是否有人把大块内存放在内部 RAM）。
+* 常见日志含义：`no KNX EEPROM image ... starting with blank memory`（首次运行，ETS 需编程）；
+  `co-processor parked (EN=GPIO27 low)`（协处理器关断，正常）；`A2DP profile ready`（蓝牙可连接）。
+
+## 11. 相关文档
+
+* 仓库总览与硬件架构：[../README.md](../README.md)
+* 协处理器固件、接线、烧录与联调记录：[../ESP32-PICO-D4/ESP-Hosted/README.md](../ESP32-PICO-D4/ESP-Hosted/README.md)
+* 字库与提示音资源说明：[resources/fs/README.txt](resources/fs/README.txt)
