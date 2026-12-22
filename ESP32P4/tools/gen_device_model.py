@@ -697,9 +697,11 @@ def build_pages(model: XmlModel) -> tuple[list[dict], dict[int, int]]:
 
     Page module parameters (MD-8): Assign_Function_page_number, Description,
     Display_mode_of_function_page (0 = single function, 1 = multiple
-    functions), Number_of_function_icons_Max_6, Icon_1..Icon_6 (1..80 = KNX
-    channel, 81..95 = linked function page) and Function_4 (the channel shown
-    in single function mode; shares its byte with Icon_1).
+    functions), Show_in_bottom_menu (0 = page is not listed in the bottom
+    navigation bar and is opened as a sub-page with a back button),
+    Number_of_function_icons_Max_6, Icon_1..Icon_6 (1..80 = KNX channel,
+    81..95 = linked function page) and Function_4 (the channel shown in single
+    function mode; shares its byte with Icon_1).
     """
     pages: list[dict] = []
     page_channel_map: dict[int, int] = {}
@@ -735,6 +737,7 @@ def build_pages(model: XmlModel) -> tuple[list[dict], dict[int, int]]:
                 "single_channel": single_channel,
                 "icon_slots": slots,
                 "icons": icons,
+                "show_in_menu": num("Show_in_bottom_menu", 1) != 0,
             }
         )
         index = len(pages) - 1
@@ -897,12 +900,15 @@ def build_ets_layout(model: XmlModel) -> dict:
 
     desc = module_offset(page_md, "Description_max_18_char")
     mode = module_offset(page_md, "Display_mode_of_function_page")
+    show_menu = module_offset(page_md, "Show_in_bottom_menu")
     icons = module_offset(page_md, "Number_of_function_icons_Max_6")
     icon1 = module_offset(page_md, "Icon_1")
     icon2 = module_offset(page_md, "Icon_2")
     layout["page_off_desc"] = desc.get("mem_offset") or 0
     layout["page_off_mode"] = mode.get("mem_offset") or 0
     layout["page_mode_shift"] = mode.get("mem_bit") or 0
+    layout["page_off_show_menu"] = show_menu.get("mem_offset") or 0
+    layout["page_show_menu_shift"] = show_menu.get("mem_bit") or 0
     layout["page_off_icon_count"] = icons.get("mem_offset") or 0
     layout["page_off_icon1"] = icon1.get("mem_offset") or 0
     layout["page_off_icon2"] = icon2.get("mem_offset") or 0
@@ -1362,7 +1368,7 @@ def build_param_defaults(model: XmlModel) -> dict:
             # the display mode is written.
             mode = str(mi["params"].get("Display_mode_of_function_page") or "0").strip()
             wanted = ["Description_max_18_char", "Display_mode_of_function_page",
-                      "Number_of_function_icons_Max_6"]
+                      "Show_in_bottom_menu", "Number_of_function_icons_Max_6"]
             if mode == "1":
                 wanted += [f"Icon_{i}" for i in range(1, 7)]
             else:
@@ -1468,6 +1474,8 @@ def emit_header(model: XmlModel, out: dict) -> str:
         f"#define DM_XML_PAGE_OFF_DESC {ets['page_off_desc']}",
         f"#define DM_XML_PAGE_OFF_MODE {ets['page_off_mode']}",
         f"#define DM_XML_PAGE_MODE_SHIFT {ets['page_mode_shift']}",
+        f"#define DM_XML_PAGE_OFF_SHOW_MENU {ets['page_off_show_menu']}",
+        f"#define DM_XML_PAGE_SHOW_MENU_SHIFT {ets['page_show_menu_shift']}",
         f"#define DM_XML_PAGE_OFF_ICON_COUNT {ets['page_off_icon_count']}",
         f"#define DM_XML_PAGE_OFF_ICON1 {ets['page_off_icon1']}",
         f"#define DM_XML_PAGE_OFF_ICON2 {ets['page_off_icon2']}",
@@ -1620,7 +1628,8 @@ def print_model(model: XmlModel, out: dict) -> None:
         mode = "single" if page["display_mode"] == 0 else "multi"
         print(
             f"  page {page['number']} {page['name']!r} mode={mode} single_channel={page['single_channel']} "
-            f"icon_slots={page['icon_slots']} icons={page['icons']}"
+            f"icon_slots={page['icon_slots']} icons={page['icons']} "
+            f"show_in_menu={page['show_in_menu']}"
         )
     print(f"home page items: {len(out['home_items'])}")
     for item in out["home_items"]:

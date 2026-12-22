@@ -19,6 +19,9 @@ esp_err_t ui_nav_register_page(const ui_page_desc_t *desc);
 esp_err_t ui_nav_goto(const char *page_id, void *arg);
 /* Open a sub-page and remember the current page for ui_nav_back(). */
 esp_err_t ui_nav_push(const char *page_id, void *arg);
+/* Open the target of a page / function link: pages of the bottom navigation bar
+ * are switched to as a root page, all other pages are pushed as a sub-page. */
+esp_err_t ui_nav_open_link(const char *page_id, void *arg);
 esp_err_t ui_nav_back(void);
 bool ui_nav_can_back(void);
 

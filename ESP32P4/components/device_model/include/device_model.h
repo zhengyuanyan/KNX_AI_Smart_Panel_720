@@ -198,6 +198,8 @@ typedef struct {
 typedef struct {
     uint8_t number;         /* function page number (1..15) */
     uint8_t display_mode;   /* 0 = single function, 1 = multiple functions */
+    uint8_t show_in_menu;   /* Show_in_bottom_menu: 1 = entry in the bottom navigation
+                             * bar, 0 = opened as a sub-page (back button, no bar) */
     uint8_t single_channel; /* Function_4, used when display_mode == 0 */
     uint8_t icon_slots;     /* Number_of_function_icons (max 6) */
     uint8_t icons[6];       /* 0 = none, 1..80 channel, 81..95 linked page */

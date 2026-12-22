@@ -18,6 +18,7 @@ typedef struct {
     const char *title;    /* page title shown in the status bar / bottom nav */
     const char *icon;     /* LV_SYMBOL_xxx shown in the bottom nav (optional) */
     bool show_in_nav;     /* add a quick-switch entry to the bottom navigation bar */
+    bool hide_nav_bar;    /* page fills the screen: the bottom bar is hidden */
 
     /* Build the page UI inside parent and return its root object (or NULL). */
     lv_obj_t *(*create)(ui_page_t *page, lv_obj_t *parent);

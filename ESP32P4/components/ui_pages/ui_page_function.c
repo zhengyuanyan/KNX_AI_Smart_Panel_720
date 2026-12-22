@@ -5,7 +5,11 @@
  * (display_mode = 1): up to six icons (Icon_1..Icon_6), each pointing at a KNX
  * channel (1..80) or at another function page (81..95). Pages without any
  * configured function / icon show what the XML says instead of inventing
- * controls. */
+ * controls.
+ *
+ * Show_in_bottom_menu = 0 removes the page from the bottom navigation bar: the
+ * page is opened by a link and then fills the screen (bottom bar hidden) with a
+ * "返回上一页" button at the top. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -91,8 +95,14 @@ static void page_tile_click_cb(lv_event_t *e)
 {
     const char *page_id = (const char *)lv_event_get_user_data(e);
     if (page_id != NULL) {
-        ui_nav_goto(page_id, NULL);
+        ui_nav_open_link(page_id, NULL);
     }
+}
+
+static void back_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_nav_back();
 }
 
 static void device_tile_create(lv_obj_t *grid, const dm_device_t *dev)
@@ -275,6 +285,15 @@ lv_obj_t *ui_page_function_create(ui_page_t *page, lv_obj_t *parent)
     if (ui_page == NULL) {
         pg_empty(root, "页", "未知功能页", "该页面不在当前生效的功能页表中。");
         return root;
+    }
+    /* Pages that are not part of the bottom navigation bar are opened by a link
+     * as a sub-page: they fill the screen (no bottom bar) and get their own
+     * back button. */
+    if (ui_page->show_in_menu == 0 && ui_nav_can_back()) {
+        lv_obj_t *row = pg_row(root);
+        if (row != NULL) {
+            pg_pill(row, "返回上一页", false, back_cb, NULL);
+        }
     }
     if (ui_page->display_mode == 0) {
         build_single(root, ui_page);

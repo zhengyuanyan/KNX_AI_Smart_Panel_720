@@ -138,7 +138,7 @@ static void page_tile_click_cb(lv_event_t *e)
 {
     const char *page_id = (const char *)lv_event_get_user_data(e);
     if (page_id != NULL) {
-        ui_nav_goto(page_id, NULL);
+        ui_nav_open_link(page_id, NULL);
     }
 }
 

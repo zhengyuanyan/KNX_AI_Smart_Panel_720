@@ -1000,9 +1000,11 @@ static bool ets_ui_selftest(void)
     image[page0 + DM_XML_PAGE_OFF_ICON_COUNT] = 2;
     image[page0 + DM_XML_PAGE_OFF_ICON1] = 1;
     image[page0 + DM_XML_PAGE_OFF_ICON2] = 2;
+    image[page0 + DM_XML_PAGE_OFF_SHOW_MENU] = (uint8_t)(1 << DM_XML_PAGE_SHOW_MENU_SHIFT);
     image_put_string(image, (uint16_t)(page1 + DM_XML_PAGE_OFF_DESC), "餐厅");
     image[page1 + DM_XML_PAGE_OFF_ICON_COUNT] = 2;
     image[page1 + DM_XML_PAGE_OFF_ICON1] = 2; /* Function_4 = channel 2 */
+    /* page 1 keeps Show_in_bottom_menu = 0 (opened by a link as a sub-page) */
     /* KNX channels */
     image[Number_of_channels] = 2;
     uint16_t ch1 = DM_XML_CHANNEL_PARAM_BASE;
@@ -1026,6 +1028,7 @@ static bool ets_ui_selftest(void)
     ok = ok && p0->name[0] != '\0' && strcmp(p0->name, "客厅") == 0 && p0->display_mode == 1 &&
          p0->icon_slots == 2 && p0->icons[0] == 1 && p0->icons[1] == 2;
     ok = ok && strcmp(p1->name, "餐厅") == 0 && p1->display_mode == 0 && p1->single_channel == 2;
+    ok = ok && p0->show_in_menu == 1 && p1->show_in_menu == 0;
     ok = ok && dm_ui_home_item_count() == 2 && h0 != NULL && h1 != NULL;
     ok = ok && h0->kind == 1 && strcmp(h0->name, "室内温度") == 0 && strcmp(h0->unit, "°F") == 0;
     ok = ok && h1->kind == 2 && strcmp(h1->name, "室内湿度") == 0 && strcmp(h1->unit, "%") == 0;
@@ -1056,6 +1059,9 @@ static bool ets_ui_selftest(void)
     knx_param_set_override(NULL, 0);
     dm_ui_refresh();
     ok = ok && !dm_ui_uses_ets() && dm_ui_page_count() == DM_XML_PAGE_COUNT;
+    /* XML default of Show_in_bottom_menu is 1: the configured pages are listed
+     * in the bottom navigation bar. */
+    ok = ok && dm_ui_page(0) != NULL && dm_ui_page(0)->show_in_menu == 1;
     free(image);
     ESP_LOGI(TAG, "ETS parameter self-test %s (pages=%d, home items=%d, channel templates=%d)",
              ok ? "PASSED" : "FAILED", dm_ui_page_count(), dm_ui_home_item_count(),

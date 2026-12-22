@@ -140,6 +140,10 @@ static void page_load(const ui_page_desc_t *desc, void *arg)
     }
     s_current.visible = true;
     s_has_current = true;
+    if (s_navbar != NULL) {
+        /* Pages without a bottom bar entry use the whole screen instead. */
+        ui_navigation_set_visible(s_navbar, !desc->hide_nav_bar);
+    }
     if (desc->on_show != NULL) {
         desc->on_show(&s_current);
     }
@@ -347,6 +351,19 @@ esp_err_t ui_nav_push(const char *page_id, void *arg)
         return ESP_ERR_INVALID_STATE;
     }
     return do_goto(page_id, arg, true);
+}
+
+esp_err_t ui_nav_open_link(const char *page_id, void *arg)
+{
+    if (!s_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const ui_page_desc_t *desc = find_page(page_id);
+    if (desc == NULL) {
+        ESP_LOGW(TAG, "page \"%s\" not registered", page_id != NULL ? page_id : "(null)");
+        return ESP_ERR_NOT_FOUND;
+    }
+    return do_goto(page_id, arg, !desc->show_in_nav);
 }
 
 esp_err_t ui_nav_back(void)

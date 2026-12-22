@@ -167,6 +167,9 @@ static void load_pages(void)
         uint8_t mode = (uint8_t)((knx.paramByte((uint16_t)(base + DM_XML_PAGE_OFF_MODE)) >>
                                   DM_XML_PAGE_MODE_SHIFT) & 0x0F);
         page->display_mode = mode != 0 ? 1 : 0;
+        uint8_t show_menu = (uint8_t)((knx.paramByte((uint16_t)(base + DM_XML_PAGE_OFF_SHOW_MENU)) >>
+                                       DM_XML_PAGE_SHOW_MENU_SHIFT) & 0x0F);
+        page->show_in_menu = show_menu != 0 ? 1 : 0;
         uint8_t slots = knx.paramByte((uint16_t)(base + DM_XML_PAGE_OFF_ICON_COUNT));
         page->icon_slots = slots > 6 ? 6 : slots;
         uint8_t first = knx.paramByte((uint16_t)(base + DM_XML_PAGE_OFF_ICON1));

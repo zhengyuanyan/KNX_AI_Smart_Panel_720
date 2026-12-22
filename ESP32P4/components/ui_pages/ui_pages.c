@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "lvgl.h"
 #include "ui_nav.h"
+#include "ui_navigation.h"
 #include "ui_event.h"
 #include "device_model.h"
 #include "knx_service.h"
@@ -22,9 +23,11 @@ static const char *TAG = "ui_pages";
 extern const ui_page_desc_t ui_page_home_desc;
 extern const ui_page_desc_t ui_page_channel_desc;
 
-/* The bottom navigation bar holds 8 entries, so at most 6 function pages can
- * be listed there (首页 + 6 页。设置不在导航栏，由首页下滑呼出). */
-#define UI_PAGES_NAV_PAGE_MAX 6
+/* The bottom navigation bar holds 8 entries, one of them is 首页, so at most 7
+ * function pages can be listed there (设置不在导航栏，由首页下滑呼出). A function
+ * page with Show_in_bottom_menu = 0 is not listed: it is opened by a link as a
+ * sub-page (with a back button) and fills the screen without the bottom bar. */
+#define UI_PAGES_NAV_PAGE_MAX (UI_NAVIGATION_MAX_ITEMS - 1)
 #define UI_PAGES_DYNAMIC_MAX 15
 
 static ui_page_desc_t s_function_pages[UI_PAGES_DYNAMIC_MAX];
@@ -86,9 +89,10 @@ static void knx_link_task(void *arg)
     }
 }
 
-static size_t register_function_pages(void)
+static size_t register_function_pages(size_t *nav_pages_out)
 {
     size_t count = 0;
+    size_t nav_pages = 0;
     for (int i = 0; i < dm_ui_page_count() && i < UI_PAGES_DYNAMIC_MAX; i++) {
         const dm_ui_page_t *page = dm_ui_page(i);
         if (page == NULL || page->number == 0) {
@@ -102,7 +106,17 @@ static size_t register_function_pages(void)
         desc->id = s_function_page_ids[count];
         desc->title = s_function_page_titles[count];
         desc->icon = LV_SYMBOL_LIST;
-        desc->show_in_nav = count < UI_PAGES_NAV_PAGE_MAX;
+        bool in_menu = page->show_in_menu != 0;
+        if (in_menu && nav_pages >= UI_PAGES_NAV_PAGE_MAX) {
+            ESP_LOGW(TAG, "page %u: bottom bar is full (%d entries), shown as a sub-page only",
+                     (unsigned)page->number, UI_PAGES_NAV_PAGE_MAX);
+            in_menu = false;
+        }
+        if (in_menu) {
+            nav_pages++;
+        }
+        desc->show_in_nav = in_menu;
+        desc->hide_nav_bar = !in_menu;
         desc->create = ui_page_function_create;
         desc->destroy = ui_page_function_destroy;
         desc->on_show = ui_page_function_on_show;
@@ -110,9 +124,15 @@ static size_t register_function_pages(void)
         esp_err_t err = ui_nav_register_page(desc);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "register page %s failed: %s", desc->id, esp_err_to_name(err));
+            if (nav_pages_out != NULL) {
+                *nav_pages_out = nav_pages;
+            }
             return count;
         }
         count++;
+    }
+    if (nav_pages_out != NULL) {
+        *nav_pages_out = nav_pages;
     }
     return count;
 }
@@ -124,7 +144,8 @@ esp_err_t ui_pages_init(void)
         ESP_LOGE(TAG, "register page %s failed: %s", ui_page_home_desc.id, esp_err_to_name(err));
         return err;
     }
-    size_t function_pages = register_function_pages();
+    size_t nav_pages = 0;
+    size_t function_pages = register_function_pages(&nav_pages);
     err = ui_nav_register_page(&ui_page_channel_desc);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "register page %s failed: %s", ui_page_channel_desc.id, esp_err_to_name(err));
@@ -138,9 +159,10 @@ esp_err_t ui_pages_init(void)
         xTaskCreate(knx_link_task, "knx_link", 3072, NULL, 2, NULL);
     }
     ESP_LOGI(TAG,
-             "registered pages from %s: 首页, %u function page(s) (%d device(s), %d field(s), "
-             "%d home item(s))",
+             "registered pages from %s: 首页, %u function page(s) (%u in the bottom bar, %u as "
+             "sub-page) (%d device(s), %d field(s), %d home item(s))",
              dm_ui_uses_ets() ? "ETS parameters" : "XML defaults", (unsigned)function_pages,
-             dm_device_count(), dm_field_count(), dm_ui_home_item_count());
+             (unsigned)nav_pages, (unsigned)(function_pages - nav_pages), dm_device_count(),
+             dm_field_count(), dm_ui_home_item_count());
     return ESP_OK;
 }

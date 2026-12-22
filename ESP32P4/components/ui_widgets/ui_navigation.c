@@ -145,6 +145,14 @@ void ui_navigation_set_item_label(ui_navigation_t *nav, int index, const char *l
     }
 }
 
+void ui_navigation_set_visible(ui_navigation_t *nav, bool visible)
+{
+    if (nav == NULL || nav->bar == NULL) {
+        return;
+    }
+    lv_obj_set_hidden(nav->bar, !visible);
+}
+
 void ui_navigation_destroy(ui_navigation_t *nav)
 {
     if (nav == NULL) {
