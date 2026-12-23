@@ -37,8 +37,11 @@ menu "Board: ES8389 audio codec + TC8002D amplifier"
         default 20
 
     config BOARD_ES8389_PA_SHUTDOWN_LEVEL
-        int "TC8002D SHUTDOWN level that enables the amplifier (1 = high, 0 = low)"
+        int "TC8002D SHUTDOWN level that enables the amplifier (0 = low, 1 = high)"
         range 0 1
-        default 1
+        default 0
+        help
+            On this panel TC8002D /SHUTDOWN is active low: low = amplifier on,
+            high = amplifier shut down (default 0).
 
 endmenu

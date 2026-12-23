@@ -20,6 +20,7 @@
 #include "weather_service.h"
 #include "audio_manager.h"
 #include "mp3_player.h"
+#include "touch_sound.h"
 
 static const char *TAG = "app_main";
 
@@ -156,6 +157,10 @@ void app_main(void)
     err = audio_manager_init();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "audio manager not ready: %s", esp_err_to_name(err));
+    }
+    err = touch_sound_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "touch sound not ready: %s", esp_err_to_name(err));
     }
     err = mp3_player_start();
     if (err != ESP_OK) {

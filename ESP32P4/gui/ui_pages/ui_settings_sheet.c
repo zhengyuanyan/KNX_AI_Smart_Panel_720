@@ -27,6 +27,7 @@
 #include "board_touch_ft5x06.h"
 #include "ui_pages_common.h"
 #include "wifi_hosted.h"
+#include "touch_sound.h"
 #include "ui_network.h"
 #include "ui_settings_sheet.h"
 
@@ -47,6 +48,8 @@ typedef struct {
     ui_button_t *close_btn;
     lv_obj_t *theme_value;
     ui_slider_t *brightness;
+    ui_slider_t *touch_volume;
+    lv_obj_t *touch_sound_sw;
     lv_obj_t *screen_on_sw;
     lv_obj_t *lock_sw;
     lv_obj_t *prox_sw;
@@ -178,6 +181,32 @@ static void screen_timeout_cb(ui_slider_t *slider, int32_t value, void *user_dat
     ui_core_screen_timeout_set((uint16_t)value);
 }
 
+static void touch_sound_switch_cb(lv_event_t *e)
+{
+    if (pg_busy() || lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) {
+        return;
+    }
+    lv_obj_t *sw = lv_event_get_current_target(e);
+    touch_sound_set_enabled(lv_obj_has_state(sw, LV_STATE_CHECKED));
+}
+
+static void touch_volume_cb(ui_slider_t *slider, int32_t value, void *user_data)
+{
+    (void)slider;
+    (void)user_data;
+    if (pg_busy()) {
+        return;
+    }
+    if (value < 0) {
+        value = 0;
+    } else if (value > 100) {
+        value = 100;
+    }
+    touch_sound_set_volume((uint8_t)value);
+    /* Let the user hear the level they just picked. */
+    touch_sound_play();
+}
+
 static void system_bool_cb(lv_event_t *e)
 {
     if (pg_busy() || lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) {
@@ -297,6 +326,12 @@ static void refresh_system(void)
     }
     if (s_ctx.screen_on_sw != NULL && dm_system_value(DM_SYS_SCREEN_ON, &v)) {
         pg_switch_set_on(s_ctx.screen_on_sw, v.v.boolean);
+    }
+    if (s_ctx.touch_sound_sw != NULL) {
+        pg_switch_set_on(s_ctx.touch_sound_sw, touch_sound_enabled());
+    }
+    if (s_ctx.touch_volume != NULL) {
+        ui_slider_set_value(s_ctx.touch_volume, (int32_t)touch_sound_volume());
     }
     if (s_ctx.lock_sw != NULL && dm_system_value(DM_SYS_SCREEN_LOCK, &v)) {
         pg_switch_set_on(s_ctx.lock_sw, v.v.boolean);
@@ -464,9 +499,6 @@ static void build_screen(lv_obj_t *root)
     bool has_on = dm_system_get_by_id(DM_SYS_SCREEN_ON) != NULL;
     bool has_lock = dm_system_get_by_id(DM_SYS_SCREEN_LOCK) != NULL;
     bool has_prox = dm_system_get_by_id(DM_SYS_PROXIMITY_ENABLE) != NULL;
-    if (!has_brightness && !has_on && !has_lock && !has_prox) {
-        return;
-    }
     pg_section(root, "屏幕", NULL);
     lv_obj_t *card = pg_card(root);
     if (card == NULL) {
@@ -484,6 +516,12 @@ static void build_screen(lv_obj_t *root)
     /* 屏幕未触控熄屏时间 (0 = 常亮), unit seconds. */
     ui_slider_create(card, NULL, "无触控熄屏", 0, SETTINGS_SCREEN_TIMEOUT_MAX, (int32_t)ui_core_screen_timeout(),
                      "s", screen_timeout_cb, NULL);
+    /* 触控声音: a click from the panel speaker (TC8002D is keyed on only while
+     * the click plays) and its volume. */
+    s_ctx.touch_sound_sw =
+        switch_row(card, "触控声音", touch_sound_enabled(), touch_sound_switch_cb, NULL);
+    s_ctx.touch_volume = ui_slider_create(card, NULL, "触控音量", 0, 100, (int32_t)touch_sound_volume(), "%",
+                                          touch_volume_cb, NULL);
     if (has_on) {
         const dm_system_field_t *f = dm_system_get_by_id(DM_SYS_SCREEN_ON);
         bool on = true;

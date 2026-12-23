@@ -206,12 +206,13 @@ static uint8_t resolve_field(const dm_ui_home_item_t *item)
     return field_id >= 0 ? (uint8_t)field_id : 0xFF;
 }
 
-/* Weather card on the left, music player card on the right, same height. */
+/* Weather card on the left, music player card on the right, split in half and
+ * stretched to the same height. */
 static void build_media_row(lv_obj_t *root)
 {
     lv_coord_t row_w = pg_content_width();
     lv_coord_t gap = PG_GRID_GAP;
-    lv_coord_t weather_w = ((row_w - gap) * 3) / 5;
+    lv_coord_t weather_w = (row_w - gap) / 2;
     lv_coord_t music_w = row_w - gap - weather_w;
 
     lv_obj_t *row = pg_flat(root);

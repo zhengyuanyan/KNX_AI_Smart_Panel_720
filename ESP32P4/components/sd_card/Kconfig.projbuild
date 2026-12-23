@@ -37,6 +37,14 @@ menu "Board: SD card (SPI mode)"
         int "SD card SCLK GPIO (SD CLK)"
         default 43
 
+    config SD_CARD_DAT1_GPIO
+        int "SD DAT1 GPIO (unused by SPI, kept pulled up), -1 = not wired"
+        default 40
+
+    config SD_CARD_DAT2_GPIO
+        int "SD DAT2 GPIO (unused by SPI, kept pulled up), -1 = not wired"
+        default 41
+
     config SD_CARD_CD_GPIO
         int "SD card CD (card detect) GPIO, -1 = none"
         default 45

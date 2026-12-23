@@ -1,7 +1,10 @@
+#include <math.h>
 #include <string.h>
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "board_es8389.h"
@@ -22,6 +25,39 @@ static bool s_ready;
 static bool s_opened;
 static uint32_t s_sample_rate;
 static uint8_t s_volume = 70;
+static bool s_pa_on;
+
+/* TC8002D /SHUTDOWN: low = amplifier on, high = shut down (Kconfig). */
+void board_es8389_pa_set(bool on)
+{
+#if CONFIG_BOARD_ES8389_PA_SHUTDOWN_GPIO >= 0
+    int level = (on == (CONFIG_BOARD_ES8389_PA_SHUTDOWN_LEVEL != 0)) ? 1 : 0;
+    gpio_set_level((gpio_num_t)CONFIG_BOARD_ES8389_PA_SHUTDOWN_GPIO, level);
+    s_pa_on = on;
+#else
+    (void)on;
+#endif
+}
+
+bool board_es8389_pa_is_on(void)
+{
+    return s_pa_on;
+}
+
+static void pa_init(void)
+{
+#if CONFIG_BOARD_ES8389_PA_SHUTDOWN_GPIO >= 0
+    gpio_config_t pa = {
+        .pin_bit_mask = 1ULL << CONFIG_BOARD_ES8389_PA_SHUTDOWN_GPIO,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&pa);
+    board_es8389_pa_set(false); /* amplifier off while nothing plays */
+#endif
+}
 
 static esp_err_t i2s_init(void)
 {
@@ -111,8 +147,10 @@ esp_err_t board_es8389_init(void)
         .ctrl_if = s_ctrl_if,
         .gpio_if = s_gpio_if,
         .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
-        .pa_pin = (int16_t)CONFIG_BOARD_ES8389_PA_SHUTDOWN_GPIO,
-        .pa_reverted = CONFIG_BOARD_ES8389_PA_SHUTDOWN_LEVEL == 0,
+        /* The amplifier pin is driven by this file (board_es8389_pa_set()), the
+         * codec driver leaves it alone. */
+        .pa_pin = -1,
+        .pa_reverted = false,
         .master_mode = false,
         .use_mclk = false, /* ES8389 runs from its own PLL fed by SCLK */
         .digital_mic = false,
@@ -152,8 +190,9 @@ esp_err_t board_es8389_init(void)
         goto fail;
     }
 
+    pa_init();
     s_ready = true;
-    ESP_LOGI(TAG, "ES8389 ready: I2C%d SDA=%d SCL=%d, I2S MCLK=%d SCLK=%d LRCK=%d DSDIN=%d, PA=GPIO%d (%s)",
+    ESP_LOGI(TAG, "ES8389 ready: I2C%d SDA=%d SCL=%d, I2S MCLK=%d SCLK=%d LRCK=%d DSDIN=%d, PA=GPIO%d (%s, off)",
              CONFIG_BOARD_ES8389_I2C_PORT, CONFIG_BOARD_ES8389_I2C_SDA_GPIO, CONFIG_BOARD_ES8389_I2C_SCL_GPIO,
              CONFIG_BOARD_ES8389_MCLK_GPIO, CONFIG_BOARD_ES8389_SCLK_GPIO, CONFIG_BOARD_ES8389_LRCK_GPIO,
              CONFIG_BOARD_ES8389_DSDIN_GPIO, CONFIG_BOARD_ES8389_PA_SHUTDOWN_GPIO,
@@ -220,10 +259,17 @@ esp_err_t board_es8389_open(uint32_t sample_rate)
         return ESP_FAIL;
     }
     esp_codec_dev_set_out_vol(s_codec_dev, s_volume);
+    board_es8389_pa_set(true); /* amplifier on while the DAC plays */
     s_opened = true;
     s_sample_rate = sample_rate;
-    ESP_LOGI(TAG, "DAC opened: %u Hz, 16 bit stereo, volume %u%%", (unsigned)sample_rate, (unsigned)s_volume);
+    ESP_LOGI(TAG, "DAC opened: %u Hz, 16 bit stereo, volume %u%%, TC8002D on", (unsigned)sample_rate,
+             (unsigned)s_volume);
     return ESP_OK;
+}
+
+bool board_es8389_is_open(void)
+{
+    return s_opened;
 }
 
 esp_err_t board_es8389_close(void)
@@ -232,6 +278,7 @@ esp_err_t board_es8389_close(void)
         return ESP_OK;
     }
     esp_codec_dev_close(s_codec_dev);
+    board_es8389_pa_set(false); /* amplifier off again */
     s_opened = false;
     return ESP_OK;
 }
@@ -271,4 +318,56 @@ esp_err_t board_es8389_set_mute(bool mute)
         return ESP_ERR_INVALID_STATE;
     }
     return esp_codec_dev_set_out_mute(s_codec_dev, mute) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
+}
+
+/* ---------------- touch click ---------------- */
+
+#define CLICK_RATE 44100
+#define CLICK_MS   35
+#define CLICK_HZ   2200.0f
+#define CLICK_FRAMES ((CLICK_RATE / 1000) * CLICK_MS)
+#define CLICK_DECAY 0.0025f /* exponential decay per sample */
+
+esp_err_t board_es8389_play_click(uint8_t volume_percent)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_opened) {
+        return ESP_ERR_INVALID_STATE; /* the MP3 player owns the DAC: no click */
+    }
+    if (volume_percent == 0) {
+        return ESP_OK;
+    }
+    /* Synthesized once: a short 2.2 kHz sine with an exponential decay (a
+     * soft "tick"), interleaved stereo. Kept in PSRAM, written in two halves
+     * so the I2S DMA never runs dry in the middle. */
+    static int16_t *click;
+    if (click == NULL) {
+        click = heap_caps_malloc(CLICK_FRAMES * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (click == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+        float env = 1.0f;
+        for (int i = 0; i < CLICK_FRAMES; i++) {
+            float v = sinf(2.0f * (float)M_PI * CLICK_HZ * (float)i / (float)CLICK_RATE) * env;
+            int16_t s = (int16_t)(v * 26000.0f);
+            click[i * 2] = s;
+            click[i * 2 + 1] = s;
+            env *= (1.0f - CLICK_DECAY);
+        }
+    }
+
+    uint8_t saved_volume = s_volume;
+    s_volume = volume_percent;
+    esp_err_t err = board_es8389_open(CLICK_RATE); /* also switches the PA on */
+    if (err != ESP_OK) {
+        s_volume = saved_volume;
+        return err;
+    }
+    board_es8389_write(click, CLICK_FRAMES * 2 * sizeof(int16_t));
+    board_es8389_close(); /* PA off again */
+    s_volume = saved_volume;
+    esp_codec_dev_set_out_vol(s_codec_dev, s_volume);
+    return ESP_OK;
 }

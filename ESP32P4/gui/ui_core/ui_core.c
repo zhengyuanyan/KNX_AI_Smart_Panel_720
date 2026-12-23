@@ -16,6 +16,7 @@
 #include "ui_theme.h"
 #include "board_touch_ft5x06.h"
 #include "font_manager.h"
+#include "touch_sound.h"
 
 static const char *TAG = "ui_core";
 
@@ -191,10 +192,16 @@ static void lvgl_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
     board_touch_state_t state;
+    static bool s_touch_down;
     board_touch_get_state(&state);
     data->point.x = state.x;
     data->point.y = state.y;
     data->state = state.pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    /* Touch sound on the press edge (touch_sound_play() only pokes a task). */
+    if (state.pressed && !s_touch_down) {
+        touch_sound_play();
+    }
+    s_touch_down = state.pressed;
 }
 
 /* The light theme fills the screen with bright surfaces, so it runs the panel

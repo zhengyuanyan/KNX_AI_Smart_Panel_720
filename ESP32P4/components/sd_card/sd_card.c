@@ -82,6 +82,25 @@ esp_err_t sd_card_init(void)
     }
     power_set(false);
 #endif
+    /* DAT1 / DAT2 are not used in SPI mode; keep them pulled up as the SD
+     * specification asks for the unused data lines. */
+#if CONFIG_SD_CARD_DAT1_GPIO >= 0 || CONFIG_SD_CARD_DAT2_GPIO >= 0
+    {
+        gpio_config_t unused = {
+            .pull_up_en = GPIO_PULLUP_ENABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .mode = GPIO_MODE_INPUT,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+#if CONFIG_SD_CARD_DAT1_GPIO >= 0
+        unused.pin_bit_mask |= 1ULL << CONFIG_SD_CARD_DAT1_GPIO;
+#endif
+#if CONFIG_SD_CARD_DAT2_GPIO >= 0
+        unused.pin_bit_mask |= 1ULL << CONFIG_SD_CARD_DAT2_GPIO;
+#endif
+        gpio_config(&unused);
+    }
+#endif
 #if CONFIG_SD_CARD_CD_GPIO >= 0
     gpio_config_t cd = {
         .pin_bit_mask = 1ULL << CONFIG_SD_CARD_CD_GPIO,

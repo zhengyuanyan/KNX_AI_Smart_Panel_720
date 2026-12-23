@@ -31,4 +31,5 @@ idf_component_register(
         weather_service
         audio_manager
         mp3_player
+        touch_sound
 )
