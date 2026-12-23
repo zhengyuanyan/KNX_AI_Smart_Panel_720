@@ -34,7 +34,16 @@ typedef enum {
     CMD_PREV,
     CMD_SEEK,
     CMD_RESCAN,
+    CMD_EJECT,
+    CMD_OPEN_DIR,
+    CMD_PLAY_PATH,
 } mp3_cmd_t;
+
+/* Queue item: the command plus an optional path (folder / file). */
+typedef struct {
+    mp3_cmd_t cmd;
+    char path[128];
+} mp3_msg_t;
 
 static TaskHandle_t s_task;
 static QueueHandle_t s_queue;
@@ -47,6 +56,8 @@ static volatile uint32_t s_duration_s;
 static volatile uint32_t s_seek_target_s;
 static volatile bool s_sd_ready;
 static uint8_t s_volume = 70;
+static char s_dir[128] = MP3_ROOT_DIR; /* folder the playlist was scanned from */
+static bool s_eject_blocked;           /* card ejected: wait for a re-insert */
 
 /* Player task private state */
 static FILE *s_fp;
@@ -319,6 +330,21 @@ static void track_probe(const char *path, mp3_track_info_t *info)
 
 /* ---------------- SD card scanning ---------------- */
 
+/* `dir` + "/" + `name` into `out`; false when it does not fit. */
+static bool join_path(char *out, size_t cap, const char *dir, const char *name)
+{
+    size_t dlen = strnlen(dir, cap);
+    size_t nlen = strnlen(name, cap);
+    if (dlen + 1 + nlen >= cap) {
+        return false;
+    }
+    memcpy(out, dir, dlen);
+    out[dlen] = '/';
+    memcpy(out + dlen + 1, name, nlen);
+    out[dlen + 1 + nlen] = '\0';
+    return true;
+}
+
 static void scan_dir(const char *dir, int *count)
 {
     DIR *d = opendir(dir);
@@ -336,7 +362,9 @@ static void scan_dir(const char *dir, int *count)
             continue;
         }
         char path[128];
-        snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
+        if (!join_path(path, sizeof(path), dir, ent->d_name)) {
+            continue;
+        }
         bool dup = false;
         for (int i = 0; i < *count; i++) {
             if (strcmp(s_tracks[i].path, path) == 0) {
@@ -353,19 +381,52 @@ static void scan_dir(const char *dir, int *count)
     closedir(d);
 }
 
+/* Default playlist folder: /sdcard/mp3 when the card has one, else the root. */
+static void close_stream(void);
+
+static void choose_default_dir(void)
+{
+    DIR *d = opendir(SD_CARD_MOUNT_POINT "/mp3");
+    if (d != NULL) {
+        closedir(d);
+        strlcpy(s_dir, SD_CARD_MOUNT_POINT "/mp3", sizeof(s_dir));
+    } else {
+        strlcpy(s_dir, MP3_ROOT_DIR, sizeof(s_dir));
+    }
+}
+
 static void scan_card(void)
 {
     s_count = 0;
     if (!s_sd_ready) {
         return;
     }
-    /* /sdcard/mp3 first (preferred), then the card root. */
-    scan_dir(SD_CARD_MOUNT_POINT "/mp3", &s_count);
-    scan_dir(SD_CARD_MOUNT_POINT, &s_count);
+    if (s_dir[0] == '\0') {
+        choose_default_dir();
+    }
+    scan_dir(s_dir, &s_count);
     if (s_index >= s_count) {
         s_index = s_count > 0 ? 0 : -1;
     }
-    ESP_LOGI(TAG, "%d MP3 file(s) on the card", s_count);
+    ESP_LOGI(TAG, "%d MP3 file(s) in %s", s_count, s_dir);
+}
+
+/* Stops playback, unmounts the card and switches its power rail off. */
+static void eject_card(void)
+{
+    close_stream();
+    s_state = MP3_STATE_STOPPED;
+    s_position_ms = 0;
+    s_duration_s = 0;
+    s_index = -1;
+    s_count = 0;
+    s_eject_blocked = true;
+    if (sd_card_is_mounted()) {
+        sd_card_unmount(); /* also cuts the card's power */
+    }
+    s_sd_ready = false;
+    ESP_LOGI(TAG, "SD card ejected (power off)");
+    post_event(1);
 }
 
 static void sd_check(void)
@@ -376,29 +437,31 @@ static void sd_check(void)
     }
     s_last_sd_check_ms = now;
     bool present = sd_card_is_present();
-    if (present && !sd_card_is_mounted()) {
+    if (!present) {
+        /* No card: a pending eject is forgotten, so the next insertion mounts
+         * the card again (and powers it). */
+        s_eject_blocked = false;
+        if (sd_card_is_mounted() || s_sd_ready) {
+            close_stream();
+            s_state = MP3_STATE_STOPPED;
+            sd_card_unmount();
+            s_sd_ready = false;
+            s_count = 0;
+            s_index = -1;
+            s_position_ms = 0;
+            s_duration_s = 0;
+            ESP_LOGW(TAG, "SD card removed");
+            post_event(1);
+        }
+    } else if (!s_sd_ready && !sd_card_is_mounted() && !s_eject_blocked) {
         if (sd_card_mount() == ESP_OK) {
             s_sd_ready = true;
             ESP_LOGI(TAG, "SD card mounted (%u MB, %u MB free)", (unsigned)sd_card_size_mb(),
                      (unsigned)sd_card_free_mb());
+            s_dir[0] = '\0';
             scan_card();
             post_event(1);
         }
-    } else if (!present && sd_card_is_mounted()) {
-        if (s_fp != NULL) {
-            fclose(s_fp);
-            s_fp = NULL;
-        }
-        s_state = MP3_STATE_STOPPED;
-        audio_manager_close();
-        sd_card_unmount();
-        s_sd_ready = false;
-        s_count = 0;
-        s_index = -1;
-        s_position_ms = 0;
-        s_duration_s = 0;
-        ESP_LOGW(TAG, "SD card removed");
-        post_event(1);
     }
 }
 
@@ -591,9 +654,42 @@ static void apply_seek(void)
     ESP_LOGI(TAG, "seek -> %u s (offset %u)", (unsigned)target, (unsigned)offset);
 }
 
-static void handle_cmd(mp3_cmd_t cmd)
+/* Makes the MP3 files of `dir` the playlist; when `file_to_play` is one of them
+ * playback starts there, otherwise at the first file. */
+static void open_dir(const char *dir, const char *file_to_play)
 {
-    switch (cmd) {
+    if (!s_sd_ready) {
+        post_event(1);
+        return;
+    }
+    close_stream();
+    strlcpy(s_dir, dir, sizeof(s_dir));
+    s_count = 0;
+    s_index = -1;
+    scan_dir(s_dir, &s_count);
+    if (s_count == 0) {
+        s_state = MP3_STATE_STOPPED;
+        s_position_ms = 0;
+        s_duration_s = 0;
+        ESP_LOGW(TAG, "no MP3 files in %s", s_dir);
+        post_event(1);
+        return;
+    }
+    int start = 0;
+    if (file_to_play != NULL) {
+        for (int i = 0; i < s_count; i++) {
+            if (strcmp(s_tracks[i].path, file_to_play) == 0) {
+                start = i;
+                break;
+            }
+        }
+    }
+    start_track(start, true);
+}
+
+static void handle_cmd(const mp3_msg_t *msg)
+{
+    switch (msg->cmd) {
     case CMD_TOGGLE:
         if (s_state == MP3_STATE_PLAYING) {
             s_state = MP3_STATE_PAUSED;
@@ -637,9 +733,31 @@ static void handle_cmd(mp3_cmd_t cmd)
         apply_seek();
         break;
     case CMD_RESCAN:
+        /* Explicit request (also from the 文件夹 button): forget a pending eject
+         * so the card is powered and mounted again. */
+        s_eject_blocked = false;
+        s_last_sd_check_ms = 0;
         scan_card();
         post_event(1);
         break;
+    case CMD_EJECT:
+        eject_card();
+        break;
+    case CMD_OPEN_DIR:
+        open_dir(msg->path[0] != '\0' ? msg->path : MP3_ROOT_DIR, NULL);
+        break;
+    case CMD_PLAY_PATH: {
+        char dir[128];
+        strlcpy(dir, msg->path, sizeof(dir));
+        char *slash = strrchr(dir, '/');
+        if (slash != NULL && slash != dir) {
+            *slash = '\0';
+        } else {
+            strlcpy(dir, MP3_ROOT_DIR, sizeof(dir));
+        }
+        open_dir(dir, msg->path);
+        break;
+    }
     default:
         break;
     }
@@ -648,15 +766,15 @@ static void handle_cmd(mp3_cmd_t cmd)
 static void player_task(void *arg)
 {
     while (1) {
-        mp3_cmd_t cmd;
-        if (xQueueReceive(s_queue, &cmd, 0) == pdTRUE) {
-            handle_cmd(cmd);
+        mp3_msg_t msg;
+        if (xQueueReceive(s_queue, &msg, 0) == pdTRUE) {
+            handle_cmd(&msg);
             continue;
         }
         sd_check();
         if (s_state != MP3_STATE_PLAYING || s_fp == NULL) {
-            if (xQueueReceive(s_queue, &cmd, pdMS_TO_TICKS(100)) == pdTRUE) {
-                handle_cmd(cmd);
+            if (xQueueReceive(s_queue, &msg, pdMS_TO_TICKS(100)) == pdTRUE) {
+                handle_cmd(&msg);
             }
             continue;
         }
@@ -698,7 +816,7 @@ esp_err_t mp3_player_start(void)
     s_in_buf = heap_caps_malloc(MP3_IN_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_pcm_cap = MP3_PCM_BYTES;
     s_pcm_buf = heap_caps_malloc(s_pcm_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_queue = xQueueCreate(8, sizeof(mp3_cmd_t));
+    s_queue = xQueueCreate(8, sizeof(mp3_msg_t));
     if (s_tracks == NULL || s_in_buf == NULL || s_pcm_buf == NULL || s_queue == NULL) {
         ESP_LOGE(TAG, "out of PSRAM");
         return ESP_ERR_NO_MEM;
@@ -721,69 +839,135 @@ esp_err_t mp3_player_start(void)
     return ESP_OK;
 }
 
+static void send_cmd(mp3_cmd_t cmd, const char *path)
+{
+    if (s_queue == NULL) {
+        return;
+    }
+    mp3_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.cmd = cmd;
+    if (path != NULL) {
+        strlcpy(msg.path, path, sizeof(msg.path));
+    }
+    xQueueSend(s_queue, &msg, 0);
+}
+
 void mp3_player_refresh(void)
 {
-    if (s_queue != NULL) {
-        mp3_cmd_t cmd = CMD_RESCAN;
-        xQueueSend(s_queue, &cmd, 0);
+    send_cmd(CMD_RESCAN, NULL);
+}
+
+void mp3_player_eject(void)
+{
+    send_cmd(CMD_EJECT, NULL);
+}
+
+void mp3_player_open_dir(const char *dir)
+{
+    send_cmd(CMD_OPEN_DIR, dir != NULL ? dir : MP3_ROOT_DIR);
+}
+
+void mp3_player_play_path(const char *path)
+{
+    if (path != NULL) {
+        send_cmd(CMD_PLAY_PATH, path);
     }
+}
+
+const char *mp3_player_current_dir(void)
+{
+    return s_dir;
+}
+
+/* Lists folders and *.mp3 files of `dir`: folders first, both sorted by name. */
+int mp3_player_list_dir(const char *dir, mp3_entry_t *out, int max)
+{
+    if (dir == NULL || out == NULL || max <= 0) {
+        return 0;
+    }
+    DIR *d = opendir(dir);
+    if (d == NULL) {
+        return 0;
+    }
+    int count = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL && count < max) {
+        if (ent->d_name[0] == '.') {
+            continue; /* ".", ".." and hidden entries */
+        }
+        char path[128];
+        if (!join_path(path, sizeof(path), dir, ent->d_name)) {
+            continue;
+        }
+        struct stat st;
+        if (stat(path, &st) != 0) {
+            continue;
+        }
+        bool is_dir = S_ISDIR(st.st_mode);
+        if (!is_dir) {
+            size_t len = strlen(ent->d_name);
+            if (len < 4 || strcasecmp(ent->d_name + len - 4, ".mp3") != 0) {
+                continue;
+            }
+        }
+        mp3_entry_t *e = &out[count++];
+        memset(e, 0, sizeof(*e));
+        strlcpy(e->name, ent->d_name, sizeof(e->name));
+        strlcpy(e->path, path, sizeof(e->path));
+        e->is_dir = is_dir;
+    }
+    closedir(d);
+
+    /* Folders first, then case-insensitive by name (insertion sort, the
+     * listing stays small). */
+    for (int i = 1; i < count; i++) {
+        mp3_entry_t key = out[i];
+        int j = i - 1;
+        while (j >= 0 && ((out[j].is_dir != key.is_dir) ? key.is_dir
+                                                      : (strcasecmp(out[j].name, key.name) > 0))) {
+            out[j + 1] = out[j];
+            j--;
+        }
+        out[j + 1] = key;
+    }
+    return count;
 }
 
 void mp3_player_toggle(void)
 {
-    if (s_queue != NULL) {
-        mp3_cmd_t cmd = CMD_TOGGLE;
-        xQueueSend(s_queue, &cmd, 0);
-    }
+    send_cmd(CMD_TOGGLE, NULL);
 }
 
 void mp3_player_play(void)
 {
-    if (s_queue != NULL) {
-        mp3_cmd_t cmd = CMD_PLAY;
-        xQueueSend(s_queue, &cmd, 0);
-    }
+    send_cmd(CMD_PLAY, NULL);
 }
 
 void mp3_player_pause(void)
 {
-    if (s_queue != NULL) {
-        mp3_cmd_t cmd = CMD_PAUSE;
-        xQueueSend(s_queue, &cmd, 0);
-    }
+    send_cmd(CMD_PAUSE, NULL);
 }
 
 void mp3_player_stop(void)
 {
-    if (s_queue != NULL) {
-        mp3_cmd_t cmd = CMD_STOP;
-        xQueueSend(s_queue, &cmd, 0);
-    }
+    send_cmd(CMD_STOP, NULL);
 }
 
 void mp3_player_next(void)
 {
-    if (s_queue != NULL) {
-        mp3_cmd_t cmd = CMD_NEXT;
-        xQueueSend(s_queue, &cmd, 0);
-    }
+    send_cmd(CMD_NEXT, NULL);
 }
 
 void mp3_player_prev(void)
 {
-    if (s_queue != NULL) {
-        mp3_cmd_t cmd = CMD_PREV;
-        xQueueSend(s_queue, &cmd, 0);
-    }
+    send_cmd(CMD_PREV, NULL);
 }
 
 void mp3_player_seek(uint32_t position_s)
 {
-    if (s_queue != NULL) {
-        s_seek_target_s = position_s;
-        mp3_cmd_t cmd = CMD_SEEK;
-        xQueueSend(s_queue, &cmd, 0);
-    }
+    s_seek_target_s = position_s;
+    send_cmd(CMD_SEEK, NULL);
 }
 
 void mp3_player_set_volume(uint8_t percent)
@@ -845,4 +1029,9 @@ int mp3_player_track_index(void)
 bool mp3_player_sd_ready(void)
 {
     return s_sd_ready;
+}
+
+bool mp3_player_sd_present(void)
+{
+    return sd_card_is_present();
 }

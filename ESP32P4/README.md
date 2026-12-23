@@ -43,7 +43,7 @@
 | :--- | :--- |
 | `main/app_main.c` | 启动流程（见第 3 节）、`radio_restore_task`（开机恢复 Wi-Fi/蓝牙）、`weather_service_start()`、KNX/设备模型自检、堆统计日志 |
 | `gui/ui_core` | LVGL 任务（栈在 PSRAM）、`lv_mem_psram.c`（LVGL 堆放 PSRAM 的自定义分配器）、MIPI-DSI + PPA 刷新（draw buffer 在内部 SRAM）、触摸输入、背光、无触控熄屏、深浅主题（`ui_theme`）、跨任务事件队列（`ui_event`）、`firmware_version.h` |
-| `gui/ui_nav` | 页面注册表、前进/返回栈、标题栏状态（时间/日期、KNX 在线、Wi-Fi/蓝牙图标） |
+| `gui/ui_nav` | 页面注册表、前进/返回栈、标题栏状态（时间/日期、KNX 在线、Wi-Fi/蓝牙图标；时间来自 KNX 时间对象，未配置时用 SNTP/NTP 系统时间，时区 CST-8 在 `app_main` 设置，`ui_pages.c` 每秒检查一次且只在变化时刷标签） |
 | `gui/ui_pages` | `home`（天气卡片 + 音乐播放卡片并排 + XML 首页环境项 + 功能入口，主页下拉打开设置面板）、`ui_weather_card.c`（首页天气卡片，Lottie 动画从 W25Q128 读）、`ui_music_card.c`（首页音乐播放卡片：曲目/进度/上一首/播放暂停/下一首/音量/输出切换）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 网络 / KNX / 系统信息）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗、软键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
 | `gui/ui_widgets` | 自绘控件库：`ui_switch`、`ui_button`、`ui_card`、`ui_device_card`、`ui_slider`、`ui_gauge`、`ui_chart`、`ui_temperature`、`ui_air_quality`、`ui_icon`、`ui_dialog`、`ui_popup`、`ui_navigation`、`ui_status_bar`、`ui_lottie`（ThorVG 矢量动画，固定帧率） |
 | `components/weather_service` | 用 ETS 经纬度（`地点经纬度设置`）请求 Open-Meteo：当前天气 + 今日/昨日最高最低温 + 今日紫外线 + PM2.5，15 分钟刷新一次，结果经 `UI_EVENT_WEATHER` 通知界面 |
@@ -53,7 +53,7 @@
 | `components/wifi_hosted` | 协处理器电源管理（EN）、Wi-Fi STA（扫描/连接/重连/凭据 NVS）、协处理器芯片与固件信息（`wifi_hosted_cp_info`） |
 | `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`）、PCM 源钩子（`bt_audio_set_pcm_source()`，音乐播放时由 audio_manager 供数据） |
 | `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放（SHUTDOWN 低 = 开）、音量、`board_es8389_play_click()` 触控提示音 |
-| `components/touch_sound` | 触控声音：按下时给 TC8002D 上电（SHUTDOWN 拉低）→ 播 35 ms 合成提示音 → 立刻拉高关断；开关与音量存 NVS（`panel/touch_snd`、`panel/touch_vol`），播放与 NVS 写入在内部 RAM 小任务里 |
+| `components/touch_sound` | 触控声音：按下时给 TC8002D 上电（SHUTDOWN 拉低）→ 播 `/audio/touch_click.wav`（W25Q128 上，源文件 `resources/fs/audio/touch_click.wav`，44.1 kHz/16 bit/立体声 100 ms；缺失时回退 35 ms 合成音）→ 立刻拉高关断；开关与音量存 NVS（`panel/touch_snd`、`panel/touch_vol`）。播放任务栈在 **PSRAM**，NVS 写入另起 2.5 KB 内部 RAM 小任务（写 flash 时 cache 关闭，PSRAM 栈不能碰） |
 | `components/sd_card` | SD 卡（SPI3 模式，`esp_driver_sdspi` + FATFS，UTF-8 文件名）：CD 检测、上电使能（两种极性都试）、挂载/卸载、容量查询；无卡时 5 s 重试并静音驱动日志 |
 | `components/audio_manager` | 输出路由（本机 ES8389 / 蓝牙 A2DP）：单声道↔立体声、重采样到 44.1 kHz（蓝牙）、PSRAM 64 KB 环形缓冲给 A2DP 数据回调、音量（本机 = 寄存器，蓝牙 = 软件增益） |
 | `components/mp3_player` | SD 卡 MP3 播放：扫描 `/sdcard/mp3` 与 `/sdcard`、ID3v2/ID3v1 标题与歌手、时长估算、`esp_audio_codec` 简单解码器逐帧解码播放、上一首/下一首/跳转/音量，状态经 `UI_EVENT_MUSIC` 通知界面；所有缓冲与任务栈在 PSRAM |
@@ -101,14 +101,25 @@
     ——8 ms 刷新周期下最多 125 次/秒——重画，太占 CPU 并拖慢滑动），不可见时不渲染；
     离开首页时卡片连同动画对象、帧缓冲、JSON 缓冲一起释放。
 * 首页音乐播放卡片（`gui/ui_pages/ui_music_card.c`）：
+  * 顶部一行两个按钮：左「⏏ 弹出SD卡」（未挂载时置灰）= `mp3_player_eject()` 停止播放 + 卸载文件系统 +
+    **断开 SD 卡电源**（`sd_card_unmount()` 断电）；右「📁 文件夹」= 打开 SD 卡文件夹浏览器
+    （`gui/ui_pages/ui_music_files.c`，弹在 `lv_layer_top()` 上）：列出当前目录的子文件夹与 `*.mp3`
+    （文件夹在前、按名称排序），点子文件夹进入、点「上一级」返回、点 mp3 文件就把该文件夹的 mp3 设为播放列表
+    并从该曲播放（`mp3_player_play_path()` → 播放器任务 `open_dir()`）；
+  * SD 卡**只在卡插入时上电挂载**：CD（GPIO45）检测到卡 → `sd_card_mount()` 上电 + 挂载；弹出后保持断电，
+    直到把卡拔出再插入（CD 由低变高再变低）或点「文件夹」重新挂载（`mp3_player_refresh()`）；
   * 标题（ID3 `TIT2`，无标签时用文件名）、歌手（`TPE1`，无则 `未知艺术家`）；
-  * 播放进度滑块（值 = 秒，拖动松手 `mp3_player_seek()`），下面左右两端是已播/总时长 `m:ss`；
+  * 播放进度条（**无旋钮**：滑块 `LV_PART_KNOB` 尺寸 0 + 全透明，只剩 10 px 轨道与主色进度；
+    值 = 秒，拖动松手 `mp3_player_seek()`），下面左右两端是已播/总时长 `m:ss`；
   * 一行三个按钮：上一首 / 圆形播放暂停（主色圆形 + 白三角，`LV_SYMBOL_PLAY/PAUSE`）/ 下一首；
-  * 音量一行：喇叭图标 + 音量滑块（0–100，`mp3_player_set_volume()`）；
+  * 音量一行：喇叭图标 + 音量滑块（0–100，带旋钮，`mp3_player_set_volume()`）——
+    **与触控音量互不影响**（MP3 音量走 `audio_manager_set_volume()` → ES8389 寄存器 / 蓝牙软件增益，
+    触控提示音用自己的 `touch_vol` 值，播完恢复 MP3 音量）；
   * 底部一枚可点的输出条：`输出：本机扬声器（点击切换）` ↔ `输出：蓝牙音箱（点击切换）`
     （`audio_manager_set_output()`；没有连上蓝牙音箱时提示并保持本机输出）；
   * 进度每 500 ms 轮询刷新（拖动中不覆盖手指位置），曲目/状态变化由 `UI_EVENT_MUSIC` 立刻刷新；
-  * 没有 SD 卡时显示 `未检测到 SD 卡` / `插入装有 MP3 的 SD 卡`。
+  * 无卡时显示 `未检测到 SD 卡` / `插入装有 MP3 的 SD 卡`；卡已弹出（还在卡槽里）显示
+    `SD 卡已弹出` / `点「文件夹」重新挂载`。
 * 主题切换（`ui_nav` 的 `theme_changed_cb` → `rebuild_all()`）会重建当前页面，两张卡片随之按新配色重建。
 * 底部导航栏（`ui_navigation`，最多 8 项 = 首页 + 7 个功能页）只列出 XML 功能页里
   `Show_in_bottom_menu`（ETS「是否在屏幕下菜单栏显示」）为使能的页面。
@@ -152,7 +163,9 @@
   `esp_hosted_init()/connect_to_slave()`；两个开关都关闭后释放并断电。
 * Wi-Fi：`esp_wifi` / `esp_netif`（经 `esp_wifi_remote` 走 SDIO），扫描列表 `wifi_hosted_ap()`，
   连接失败按 `CONFIG_WIFI_HOSTED_MAX_RETRY` 重试后暂停。
-* 天气（`components/weather_service`）：Wi-Fi 连上后用 `esp_netif_sntp` 对时（HTTPS 证书校验需要正确时间），
+* 天气（`components/weather_service`）：Wi-Fi 连上后用 `esp_netif_sntp` 对时（`ntp.aliyun.com`，HTTPS
+  证书校验需要正确时间；**同一份系统时间也用于标题栏时钟**，`app_main` 里 `TZ=CST-8` 设置北京时间，
+  KNX 时间对象有值时优先用 KNX 时间），
   再请求两个无需 API key 的接口（HTTPS + `esp_crt_bundle_attach`，`esp_http_client`）：
   * `api.open-meteo.com/v1/forecast` — `current` 温度/体感/湿度/天气码/风向风速/昼夜 + `daily` 今日与昨日
     最高/最低温、今日紫外线（`past_days=1&forecast_days=1`）；
@@ -205,7 +218,8 @@
 | `knx_stack`（优先级 5） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`，自删用 `vTaskDeleteWithCaps()` |
 | `weather`（优先级 3） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`；HTTPS 请求与 JSON 解析，不占 UI 任务时间 |
 | `mp3_player`（优先级 5） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`；SD 卡探测/挂载、MP3 解码与播放、命令队列（播放/暂停/上一首/下一首/跳转/重扫） |
-| `touch_sound`（优先级 4） | 3 KB，内部 RAM | 播触控提示音（`board_es8389_play_click()`，会开关功放）并把开关/音量写进 NVS（内部 RAM 栈才能碰 flash） |
+| `touch_snd`（优先级 4） | 4 KB，**PSRAM** | `xTaskCreateWithCaps()`；播触控提示音（`board_es8389_play_pcm()`，开关功放） |
+| `touch_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做触控声音开关/音量的 NVS 写入（内部 RAM 栈才能碰 flash） |
 | `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off` 的 NVS 写入（`xTaskNotifyGive` 唤醒） |
 | `knx_flash` | 4 KB，内部 RAM | 代理 `/littlefs/knx_eeprom.bin` 读写，4 KB 内部缓冲分块拷贝 |
 | `net_job` / `wifi_scan` / `radio_restore` | 内部 RAM | Wi-Fi / 蓝牙开关动作与开机恢复 |
@@ -318,12 +332,13 @@ I (12804) ui_core: LVGL task started, stack in PSRAM RAM
 I (13444) knx_service: started: ... UART1 TX=50 RX=51 SAVE=52 online=0, task stack in PSRAM RAM
 I (13876) board_es8389: ES8389 ready: I2C0 SDA=19 SCL=18, I2S MCLK=17 SCLK=16 LRCK=14 DSDIN=15, PA=GPIO20 (low = on, off)
 I (13877) audio_manager: ready: local ES8389, PSRAM buffers (convert 2 x 32 KB, BT ring 64 KB), volume 70%
-I (13853) touch_sound: ready: on, volume 60% (TC8002D keyed on per click)
-I (13878) mp3_player: MP3 player ready (buffers + stack in PSRAM, 12 KB stack)
-I (13978) app_main: Phase 3 boot complete, fw=1.0.0 touch=ready knx=offline
-I (13978) app_main: heap: internal 313131 B free (largest block 270336 B), PSRAM 30756284 B free
-I (16030) board_es8389: DAC opened: 44100 Hz, 16 bit stereo, volume 60%, TC8002D on     <- 触控提示音，播完立即关断功放
+I (13884) touch_sound: touch sound: /audio/touch_click.wav, 100 ms, 4410 frames
+I (13884) touch_sound: ready: on, volume 60% (sound task stack in PSRAM, TC8002D keyed on per click)
+I (13885) mp3_player: MP3 player ready (buffers + stack in PSRAM, 12 KB stack)
+I (13985) app_main: Phase 3 boot complete, fw=1.0.0 touch=ready knx=offline
+I (13985) app_main: heap: internal 310435 B free (largest block 270336 B), PSRAM 30731948 B free
 I (14436) knx_service: self-test PASSED: ... PA=15.15.255 configured=0 online=0 KOs=0 EEPROM=32768 bytes
+I (16030) board_es8389: DAC opened: 44100 Hz, 16 bit stereo, volume 60%, TC8002D on     <- 触控提示音，播完立即关断功放
 I (17748) wifi_hosted: co-processor: ESP32 (chip id 0x0000), ESP-Hosted 3.1.0
 I (21416) app_main: heap after radios: internal 208391 B free (largest 163840 B), PSRAM 30692040 B free
 I (24780) weather: position name: 北京市西城区

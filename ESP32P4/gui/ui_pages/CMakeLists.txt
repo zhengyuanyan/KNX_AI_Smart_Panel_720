@@ -8,6 +8,7 @@ idf_component_register(
         "ui_page_channel.c"
         "ui_weather_card.c"
         "ui_music_card.c"
+        "ui_music_files.c"
         "ui_settings_sheet.c"
         "ui_network.c"
     INCLUDE_DIRS "include"

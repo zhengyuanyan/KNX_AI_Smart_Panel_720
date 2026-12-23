@@ -13,6 +13,14 @@ Directory layout of the internal resource image ("littlefs" partition):
                           44.1 kHz 16-bit mono/stereo WAV here, rebuild this
                           image and reflash to change the sound; without any
                           tone file the built-in melody from melody.c is used.
+  /audio/touch_click.wav  Touch sound of the panel speaker (WAV, 44.1 kHz,
+                          16-bit, stereo, 17,684 bytes, 100 ms). Copied to the
+                          external W25Q128 LittleFS volume as
+                          /audio/touch_click.wav at boot and played by
+                          ESP32P4/components/touch_sound on every touch, with
+                          the TC8002D amplifier keyed on only while it sounds.
+                          Drop a different 44.1 kHz 16-bit mono/stereo WAV here,
+                          rebuild this image and reflash to change the click.
   /weather/weather_*.json Lottie animations of the home page weather card
                           (8 files, 2.4 - 9.6 KB each: sunny, partly_cloudy,
                           cloudy, rainy, snowy, thunderstorm, foggy, windy;

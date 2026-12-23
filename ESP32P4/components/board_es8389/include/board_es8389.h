@@ -61,6 +61,12 @@ esp_err_t board_es8389_set_mute(bool mute);
  * skips the click in that case. Blocking: run it from a worker task. */
 esp_err_t board_es8389_play_click(uint8_t volume_percent);
 
+/* Same for an arbitrary short buffer of interleaved 16-bit stereo PCM at
+ * `sample_rate` (used for the WAV touch sound): DAC and amplifier are switched
+ * on only for the buffer, and the volume of the music stream is restored, so
+ * the touch sound volume stays independent of the MP3 volume. */
+esp_err_t board_es8389_play_pcm(const void *pcm, size_t len, uint32_t sample_rate, uint8_t volume_percent);
+
 #ifdef __cplusplus
 }
 #endif

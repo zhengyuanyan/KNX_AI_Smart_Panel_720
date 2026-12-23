@@ -368,6 +368,33 @@ esp_err_t board_es8389_play_click(uint8_t volume_percent)
     board_es8389_write(click, CLICK_FRAMES * 2 * sizeof(int16_t));
     board_es8389_close(); /* PA off again */
     s_volume = saved_volume;
-    esp_codec_dev_set_out_vol(s_codec_dev, s_volume);
     return ESP_OK;
+}
+
+/* Plays one short buffer of 16-bit stereo PCM at `sample_rate` with its own
+ * volume, switching the DAC and the amplifier on just for it and off again
+ * afterwards (used for the WAV touch sound). The volume of the music stream
+ * (s_volume) is restored, so the two volumes stay independent. */
+esp_err_t board_es8389_play_pcm(const void *pcm, size_t len, uint32_t sample_rate, uint8_t volume_percent)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_opened) {
+        return ESP_ERR_INVALID_STATE; /* the MP3 player owns the DAC: no touch sound */
+    }
+    if (pcm == NULL || len == 0 || volume_percent == 0) {
+        return ESP_OK;
+    }
+    uint8_t saved_volume = s_volume;
+    s_volume = volume_percent;
+    esp_err_t err = board_es8389_open(sample_rate); /* also switches the PA on */
+    if (err != ESP_OK) {
+        s_volume = saved_volume;
+        return err;
+    }
+    err = board_es8389_write(pcm, len);
+    board_es8389_close(); /* PA off again */
+    s_volume = saved_volume;
+    return err;
 }

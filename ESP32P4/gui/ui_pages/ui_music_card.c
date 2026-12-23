@@ -2,12 +2,13 @@
  *
  * Layout:
  *   +----------------------------------+
+ *   | [⏏ 弹出SD卡]       [📁 文件夹]     |  card actions (eject / browse)
  *   | 夜的钢琴曲                        |  title   (text_title, centered)
  *   | 石进                              |  artist  (text_small, muted)
- *   | -----------o---------             |  progress slider
+ *   | -----------o---------             |  progress bar (no knob)
  *   | 0:45                     3:18     |  times
  *   |     (prev)  ( > )  (next)         |  transport buttons
- *   |  [vol] ----------o                |  volume slider
+ *   |  [vol] ----------o                |  volume slider (with knob)
  *   | 输出：本机扬声器 >                 |  output chip (tap = switch)
  *   +----------------------------------+ */
 #include <stdio.h>
@@ -17,6 +18,7 @@
 #include "ui_pages_common.h"
 #include "audio_manager.h"
 #include "mp3_player.h"
+#include "ui_music_files.h"
 #include "ui_music_card.h"
 
 #define MC_POLL_MS      500   /* position / state polling period */
@@ -24,6 +26,8 @@
 #define MC_SIDE_BTN_D   44    /* previous / next button */
 #define MC_SLIDER_H     UI_SLIDER_TRACK_H
 #define MC_KNOB_ROOM    (UI_SLIDER_KNOB_PAD + UI_SLIDER_KNOB_SHADOW + 2)
+#define MC_BAR_ROOM     6 /* vertical room of the knob-less progress bar */
+#define MC_ACTION_H     44
 
 typedef struct {
     lv_obj_t *card;
@@ -35,6 +39,7 @@ typedef struct {
     lv_obj_t *play_icon;
     lv_obj_t *volume;
     lv_obj_t *output;
+    lv_obj_t *eject;
     lv_timer_t *timer;
     uint32_t duration_s; /* range of the progress slider */
 } music_card_t;
@@ -70,19 +75,25 @@ void ui_music_card_refresh(void)
     mp3_track_info_t track;
     mp3_player_get_track(&track);
     bool has_track = track.path[0] != '\0';
+    bool ready = mp3_player_sd_ready();
 
     if (has_track) {
         lv_label_set_text(c->title, track.title);
         lv_label_set_text(c->artist, track.artist[0] != '\0' ? track.artist : "未知艺术家");
+    } else if (!ready) {
+        /* Card ejected (still in the slot) or not there at all. */
+        bool present = mp3_player_sd_present();
+        lv_label_set_text(c->title, present ? "SD 卡已弹出" : "未检测到 SD 卡");
+        lv_label_set_text(c->artist, present ? "点「文件夹」重新挂载" : "插入装有 MP3 的 SD 卡");
     } else {
-        lv_label_set_text(c->title, mp3_player_sd_ready() ? "未选择曲目" : "未检测到 SD 卡");
-        lv_label_set_text(c->artist, mp3_player_sd_ready() ? "将 MP3 文件放入 SD 卡" : "插入装有 MP3 的 SD 卡");
+        lv_label_set_text(c->title, "未选择曲目");
+        lv_label_set_text(c->artist, "点「文件夹」选择 MP3 目录");
     }
 
     uint32_t dur = mp3_player_duration_s();
     uint32_t pos = mp3_player_position_s();
-    /* While the finger is on the progress slider the polled position would
-     * fight the drag: leave the slider (and its time) alone until released. */
+    /* While the finger is on the progress bar the polled position would fight
+     * the drag: leave the bar (and its time) alone until released. */
     bool dragging = c->progress != NULL && lv_obj_has_state(c->progress, LV_STATE_PRESSED);
     char buf[16];
     if (!dragging) {
@@ -109,6 +120,15 @@ void ui_music_card_refresh(void)
     char out_text[72];
     snprintf(out_text, sizeof(out_text), "输出：%s（点击切换）", audio_manager_output_name(audio_manager_output()));
     lv_label_set_text(c->output, out_text);
+
+    /* Eject only makes sense while a card is mounted. */
+    if (c->eject != NULL) {
+        if (ready) {
+            lv_obj_remove_state(c->eject, LV_STATE_DISABLED);
+        } else {
+            lv_obj_add_state(c->eject, LV_STATE_DISABLED);
+        }
+    }
 }
 
 /* ---------------- events ---------------- */
@@ -144,6 +164,38 @@ static void next_cb(lv_event_t *e)
         return;
     }
     mp3_player_next();
+}
+
+static void eject_cb(lv_event_t *e)
+{
+    if (pg_busy() || lv_event_get_code(e) != LV_EVENT_CLICKED) {
+        return;
+    }
+    if (!mp3_player_sd_ready()) {
+        return;
+    }
+    /* Stops playback, unmounts the card and switches its power off. */
+    mp3_player_eject();
+    ui_music_files_close();
+    ui_music_card_refresh();
+}
+
+static void folder_cb(lv_event_t *e)
+{
+    if (pg_busy() || lv_event_get_code(e) != LV_EVENT_CLICKED) {
+        return;
+    }
+    if (!mp3_player_sd_ready()) {
+        /* Ejected (or not mounted yet) with a card in the slot: mount it again
+         * before browsing. */
+        if (!mp3_player_sd_present()) {
+            lv_label_set_text(s_card.artist, "请先插入 SD 卡");
+            return;
+        }
+        mp3_player_refresh();
+    }
+    const char *dir = mp3_player_current_dir();
+    ui_music_files_open((dir != NULL && dir[0] != '\0') ? dir : MP3_ROOT_DIR);
 }
 
 static void progress_cb(lv_event_t *e)
@@ -182,7 +234,9 @@ static void output_cb(lv_event_t *e)
 
 /* ---------------- building blocks ---------------- */
 
-static lv_obj_t *slider_create(lv_obj_t *parent, int32_t min, int32_t max, int32_t value)
+/* `knob == false` gives a plain progress bar: the knob part of the slider is
+ * made invisible and takes no room. */
+static lv_obj_t *slider_create(lv_obj_t *parent, int32_t min, int32_t max, int32_t value, bool knob)
 {
     const ui_theme_t *th = ui_theme_get();
     lv_obj_t *slider = lv_slider_create(parent);
@@ -192,11 +246,23 @@ static lv_obj_t *slider_create(lv_obj_t *parent, int32_t min, int32_t max, int32
     lv_obj_remove_style_all(slider);
     lv_obj_add_style(slider, &th->slider_track, LV_PART_MAIN);
     lv_obj_add_style(slider, &th->slider_indicator, LV_PART_INDICATOR);
-    lv_obj_add_style(slider, &th->slider_knob, LV_PART_KNOB);
     lv_obj_set_size(slider, LV_PCT(100), MC_SLIDER_H);
-    lv_obj_set_ext_click_area(slider, UI_SLIDER_KNOB_R);
     lv_slider_set_range(slider, min, max);
     lv_slider_set_value(slider, value, LV_ANIM_OFF);
+    if (knob) {
+        lv_obj_add_style(slider, &th->slider_knob, LV_PART_KNOB);
+        lv_obj_set_ext_click_area(slider, UI_SLIDER_KNOB_R);
+    } else {
+        lv_obj_set_style_width(slider, 0, LV_PART_KNOB);
+        lv_obj_set_style_height(slider, 0, LV_PART_KNOB);
+        lv_obj_set_style_pad_all(slider, 0, LV_PART_KNOB);
+        lv_obj_set_style_bg_opa(slider, LV_OPA_TRANSP, LV_PART_KNOB);
+        lv_obj_set_style_border_width(slider, 0, LV_PART_KNOB);
+        lv_obj_set_style_shadow_width(slider, 0, LV_PART_KNOB);
+        lv_obj_set_style_outline_width(slider, 0, LV_PART_KNOB);
+        lv_obj_set_style_bg_opa(slider, LV_OPA_TRANSP, LV_PART_KNOB | LV_STATE_PRESSED);
+        lv_obj_set_ext_click_area(slider, 14);
+    }
     return slider;
 }
 
@@ -227,6 +293,44 @@ static lv_obj_t *icon_button(lv_obj_t *parent, lv_coord_t size, const char *symb
     return btn;
 }
 
+/* Card action button: small secondary button with a glyph and a caption. */
+static lv_obj_t *action_button(lv_obj_t *parent, const char *symbol, const char *text, lv_event_cb_t cb)
+{
+    const ui_theme_t *th = ui_theme_get();
+    lv_obj_t *btn = lv_button_create(parent);
+    if (btn == NULL) {
+        return NULL;
+    }
+    lv_obj_remove_style_all(btn);
+    lv_obj_add_style(btn, &th->button_secondary, 0);
+    lv_obj_add_style(btn, &th->button_secondary_pressed, LV_STATE_PRESSED);
+    lv_obj_add_style(btn, &th->button_disabled, LV_STATE_DISABLED);
+    lv_obj_set_height(btn, MC_ACTION_H);
+    lv_obj_set_flex_grow(btn, 1);
+    lv_obj_set_style_pad_hor(btn, 8, 0);
+    lv_obj_set_style_pad_column(btn, 6, 0);
+    lv_obj_set_flex_flow(btn, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollable(btn, false);
+    if (cb != NULL) {
+        lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+    }
+    lv_obj_t *icon = lv_label_create(btn);
+    if (icon != NULL) {
+        lv_obj_set_style_text_font(icon, th->font.icon, 0);
+        lv_obj_set_style_text_color(icon, th->color.primary, 0);
+        lv_label_set_text(icon, symbol);
+    }
+    lv_obj_t *label = lv_label_create(btn);
+    if (label != NULL) {
+        lv_obj_set_style_text_font(label, th->font.small, 0);
+        lv_obj_set_style_text_color(label, th->color.text, 0);
+        lv_label_set_text(label, text);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    }
+    return btn;
+}
+
 /* ---------------- create / destroy ---------------- */
 
 lv_obj_t *ui_music_card_create(lv_obj_t *parent, lv_coord_t width)
@@ -251,6 +355,17 @@ lv_obj_t *ui_music_card_create(lv_obj_t *parent, lv_coord_t width)
      * to it: spread the rows over that height. */
     lv_obj_set_flex_align(card, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
+    /* Card actions: eject the SD card (left) / browse its folders (right). */
+    lv_obj_t *actions = pg_flat(card);
+    if (actions != NULL) {
+        lv_obj_set_size(actions, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_column(actions, 8, 0);
+        lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(actions, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        c->eject = action_button(actions, LV_SYMBOL_EJECT, "弹出SD卡", eject_cb);
+        action_button(actions, LV_SYMBOL_DIRECTORY, "文件夹", folder_cb);
+    }
+
     c->title = pg_label(card, &th->text_title, "音乐播放器");
     if (c->title != NULL) {
         lv_obj_set_width(c->title, LV_PCT(100));
@@ -265,13 +380,13 @@ lv_obj_t *ui_music_card_create(lv_obj_t *parent, lv_coord_t width)
         lv_obj_set_style_text_color(c->artist, th->color.text_muted, 0);
     }
 
-    /* Progress slider: room for knob + shadow above and below the track. */
+    /* Progress bar (no knob), a small pad above/below for touching it. */
     lv_obj_t *progress_box = pg_flat(card);
     if (progress_box != NULL) {
         lv_obj_set_size(progress_box, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_style_pad_top(progress_box, MC_KNOB_ROOM, 0);
-        lv_obj_set_style_pad_bottom(progress_box, MC_KNOB_ROOM, 0);
-        c->progress = slider_create(progress_box, 0, 1, 0);
+        lv_obj_set_style_pad_top(progress_box, MC_BAR_ROOM, 0);
+        lv_obj_set_style_pad_bottom(progress_box, MC_BAR_ROOM, 0);
+        c->progress = slider_create(progress_box, 0, 1, 0, false);
         if (c->progress != NULL) {
             lv_obj_center(c->progress);
             lv_obj_add_event_cb(c->progress, progress_cb, LV_EVENT_RELEASED, NULL);
@@ -327,7 +442,7 @@ lv_obj_t *ui_music_card_create(lv_obj_t *parent, lv_coord_t width)
         icon_button(controls, MC_SIDE_BTN_D, LV_SYMBOL_NEXT, next_cb);
     }
 
-    /* Volume: speaker icon + slider. */
+    /* Volume: speaker icon + slider (with knob). */
     lv_obj_t *volume_row = pg_flat(card);
     if (volume_row != NULL) {
         lv_obj_set_size(volume_row, LV_PCT(100), LV_SIZE_CONTENT);
@@ -345,7 +460,7 @@ lv_obj_t *ui_music_card_create(lv_obj_t *parent, lv_coord_t width)
             lv_obj_set_flex_grow(box, 1);
             lv_obj_set_style_pad_top(box, MC_KNOB_ROOM, 0);
             lv_obj_set_style_pad_bottom(box, MC_KNOB_ROOM, 0);
-            c->volume = slider_create(box, 0, 100, mp3_player_volume());
+            c->volume = slider_create(box, 0, 100, mp3_player_volume(), true);
             if (c->volume != NULL) {
                 lv_obj_center(c->volume);
                 lv_obj_add_event_cb(c->volume, volume_cb, LV_EVENT_VALUE_CHANGED, NULL);
@@ -371,7 +486,7 @@ lv_obj_t *ui_music_card_create(lv_obj_t *parent, lv_coord_t width)
             lv_obj_set_style_text_font(c->output, th->font.small, 0);
             lv_obj_set_style_text_color(c->output, th->color.text_muted, 0);
             lv_label_set_long_mode(c->output, LV_LABEL_LONG_DOT);
-            lv_label_set_text(c->output, "输出：本机扬声器 >");
+            lv_label_set_text(c->output, "输出：本机扬声器（点击切换）");
         }
     }
 
@@ -387,6 +502,7 @@ void ui_music_card_destroy(void)
         lv_timer_delete(s_card.timer);
         s_card.timer = NULL;
     }
+    ui_music_files_close();
     s_created = false;
     memset(&s_card, 0, sizeof(s_card));
 }

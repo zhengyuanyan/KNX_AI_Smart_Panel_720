@@ -2,8 +2,13 @@
  * Local MP3 player: plays the *.mp3 files of the SD card through the
  * audio_manager sink (panel speaker or Bluetooth A2DP speaker).
  *
- *   mp3_player_start()  -> mounts the card, scans it, starts the player task
- *   mp3_player_toggle() -> play / pause, next/prev, seek, volume
+ *   mp3_player_start()   -> mounts the card, scans it, starts the player task
+ *   mp3_player_toggle()  -> play / pause, next/prev, seek, volume
+ *   mp3_player_list_dir() / mp3_player_open_dir() / mp3_player_play_path()
+ *   -> folder browser of the music card: pick a folder or a file on the card
+ *   mp3_player_eject()   -> stop, unmount and cut the card's power; the card is
+ *   powered and mounted again only when it is inserted again (or
+ *   mp3_player_refresh() is called)
  *   mp3_player_get_track() / position / duration / state -> UI polling
  *
  * Decoding uses espressif/esp_audio_codec (MP3 simple decoder). All buffers,
@@ -20,6 +25,7 @@ extern "C" {
 #endif
 
 #define MP3_MAX_TRACKS 64
+#define MP3_ROOT_DIR   "/sdcard"
 
 typedef enum {
     MP3_STATE_STOPPED = 0, /* nothing loaded / playback finished */
@@ -34,8 +40,15 @@ typedef struct {
     uint32_t duration_s;
 } mp3_track_info_t;
 
+/* One entry of a directory listing on the card (folder or MP3 file). */
+typedef struct {
+    char name[64]; /* file / folder name, UTF-8 */
+    char path[128];
+    bool is_dir;
+} mp3_entry_t;
+
 esp_err_t mp3_player_start(void);
-void mp3_player_refresh(void); /* rescan the card */
+void mp3_player_refresh(void); /* remount the card (also clears a pending eject) */
 
 void mp3_player_toggle(void);
 void mp3_player_play(void);
@@ -44,6 +57,25 @@ void mp3_player_stop(void);
 void mp3_player_next(void);
 void mp3_player_prev(void);
 void mp3_player_seek(uint32_t position_s);
+
+/* Folder browser support: lists the sub folders and *.mp3 files of `dir`
+ * (folders first, both sorted by name). Runs on the caller's task, so it must
+ * only be used while the card is mounted. */
+int mp3_player_list_dir(const char *dir, mp3_entry_t *out, int max);
+
+/* Makes the MP3 files of `dir` the playlist and starts playing from the first
+ * one. The command is queued to the player task. */
+void mp3_player_open_dir(const char *dir);
+/* Makes the MP3 files of the file's folder the playlist and plays that file. */
+void mp3_player_play_path(const char *path);
+
+/* Ejects the card: stops playback, unmounts the filesystem and switches the
+ * card's power rail off. The card is only powered again when it is inserted
+ * again (or mp3_player_refresh() is called). */
+void mp3_player_eject(void);
+
+/* Directory the current playlist was scanned from ("/sdcard", "/sdcard/mp3" ...). */
+const char *mp3_player_current_dir(void);
 
 void mp3_player_set_volume(uint8_t percent);
 uint8_t mp3_player_volume(void);
@@ -55,6 +87,8 @@ mp3_player_state_t mp3_player_state(void);
 int mp3_player_track_count(void);
 int mp3_player_track_index(void);
 bool mp3_player_sd_ready(void);
+/* True while a card is in the slot (card detect pin), mounted or not. */
+bool mp3_player_sd_present(void);
 
 #ifdef __cplusplus
 }

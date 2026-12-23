@@ -1,4 +1,6 @@
 #include "freertos/FreeRTOS.h"
+#include <stdlib.h>
+#include <time.h>
 #include "freertos/task.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
@@ -70,6 +72,11 @@ static void knx_selftest_task(void *arg)
 
 void app_main(void)
 {
+    /* Local time zone for the NTP clock of the status bar (China Standard
+     * Time, no daylight saving). */
+    setenv("TZ", "CST-8", 1);
+    tzset();
+
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());

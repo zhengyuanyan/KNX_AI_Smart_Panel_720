@@ -6,6 +6,7 @@
  * the home page opens (ui_settings_sheet). */
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -35,21 +36,49 @@ static char s_function_page_ids[UI_PAGES_DYNAMIC_MAX][8];
 static char s_function_page_titles[UI_PAGES_DYNAMIC_MAX][24];
 static bool s_task_started;
 
-/* Status bar clock, driven by the date / time panel objects of the XML application. */
+/* Status bar clock: the date / time panel objects of the XML application when
+ * KNX provides them, otherwise the system clock set by SNTP (NTP,
+ * ntp.aliyun.com via weather_service; local time zone set in app_main). */
+#define CLOCK_TIME_VALID_SINCE 1700000000 /* 2023-11-14: below that the RTC was never set */
+
 static void update_clock(void)
 {
+    static char s_last_time[12] = "";
+    static char s_last_date[16] = "";
     char time_text[12] = "--:--";
     char date_text[16] = "";
     knx_value_t v;
     memset(&v, 0, sizeof(v));
+    bool knx_time = false;
     if (dm_system_value(DM_SYS_TIME, &v) && v.type == KNX_VAL_TIME) {
         snprintf(time_text, sizeof(time_text), "%02u:%02u", (unsigned)v.v.time.hour,
                  (unsigned)v.v.time.minute);
+        knx_time = true;
     }
     if (dm_system_value(DM_SYS_DATE, &v) && v.type == KNX_VAL_DATE) {
         snprintf(date_text, sizeof(date_text), "%02u-%02u", (unsigned)v.v.date.month,
                  (unsigned)v.v.date.day);
     }
+    time_t now = time(NULL);
+    if (now >= CLOCK_TIME_VALID_SINCE) {
+        struct tm tm_now;
+        localtime_r(&now, &tm_now);
+        if (!knx_time) {
+            snprintf(time_text, sizeof(time_text), "%02u:%02u", (unsigned)tm_now.tm_hour,
+                     (unsigned)tm_now.tm_min);
+        }
+        if (date_text[0] == '\0') {
+            snprintf(date_text, sizeof(date_text), "%02u-%02u", (unsigned)(tm_now.tm_mon + 1),
+                     (unsigned)tm_now.tm_mday);
+        }
+    }
+    /* Only touch the labels when something changed (a 1 Hz redraw of the status
+     * bar would cost a frame every second). */
+    if (strcmp(s_last_time, time_text) == 0 && strcmp(s_last_date, date_text) == 0) {
+        return;
+    }
+    snprintf(s_last_time, sizeof(s_last_time), "%s", time_text);
+    snprintf(s_last_date, sizeof(s_last_date), "%s", date_text);
     ui_nav_set_time(time_text, date_text);
 }
 
@@ -85,6 +114,7 @@ static void knx_link_task(void *arg)
             ui_event_post(&evt);
         }
         ticks++;
+        update_clock(); /* keeps the NTP time of the status bar current */
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
