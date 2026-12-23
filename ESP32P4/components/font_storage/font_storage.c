@@ -9,19 +9,19 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "lfs.h"
-#include "board_w25q64.h"
+#include "board_w25q128.h"
 #include "font_storage.h"
 #include "sys_storage.h"
 
 static const char *TAG = "font_storage";
 
-#define FS_BLOCK_SIZE     4096 /* W25Q64 4 KB sector erase */
+#define FS_BLOCK_SIZE     4096 /* W25Q128 4 KB sector erase */
 #define FS_READ_SIZE      256
 #define FS_PROG_SIZE      256
 #define FS_BLOCK_CYCLES   500
 #define FS_IO_RETRIES     2
 
-/* Font files and manifest on the W25Q64 volume. */
+/* Font files and manifest on the W25Q128 volume. */
 #define FONT_DIR            "/fonts"
 #define MANIFEST_PATH       FONT_DIR "/manifest.txt"
 #define MANIFEST_TMP_PATH   FONT_DIR "/manifest.tmp"
@@ -54,7 +54,7 @@ static struct lfs_config s_cfg;
 static SemaphoreHandle_t s_lock;
 static bool s_ready;
 
-/* Fixed LittleFS working buffers: 2 x 512 B + 256 B lookahead. */
+/* Fixed LittleFS working buffers: 2 x 512 B + 512 B lookahead. */
 static uint8_t s_lfs_read_cache[FONT_STORAGE_LFS_CACHE_SIZE] __attribute__((aligned(4)));
 static uint8_t s_lfs_prog_cache[FONT_STORAGE_LFS_CACHE_SIZE] __attribute__((aligned(4)));
 static uint8_t s_lfs_lookahead[FONT_STORAGE_LFS_LOOKAHEAD_SIZE] __attribute__((aligned(4)));
@@ -125,7 +125,7 @@ static uint32_t crc32_update(uint32_t crc, const void *data, size_t len)
     return crc;
 }
 
-/* ---------- LittleFS block device callbacks over the W25Q64 ---------- */
+/* ---------- LittleFS block device callbacks over the W25Q128 ---------- */
 
 static int fs_read(const struct lfs_config *c, lfs_block_t block, lfs_off_t off, void *buffer, lfs_size_t size)
 {
@@ -201,7 +201,7 @@ static uint32_t fs_free_bytes_unlocked(void)
     return (s_cfg.block_count - (uint32_t)used) * FS_BLOCK_SIZE;
 }
 
-/* Reads a whole file from the W25Q64 volume and returns its CRC32. */
+/* Reads a whole file from the W25Q128 volume and returns its CRC32. */
 static bool volume_file_crc32(const char *path, uint32_t expected_size, uint32_t *out_crc)
 {
     struct lfs_info info;
@@ -435,7 +435,7 @@ static void cleanup_temp_files(void)
 
 /* ---------- provisioning ---------- */
 
-/* Copies one font file to the W25Q64 through a temporary name. The new content
+/* Copies one font file to the W25Q128 through a temporary name. The new content
  * is CRC-verified by reading it back and only then atomically renamed over the
  * destination file. Any failure (space, transfer, flash write, power loss)
  * leaves the previous font file untouched. */
@@ -449,11 +449,13 @@ static esp_err_t provision_file(const char *name, const char *src_path, uint32_t
     uint32_t free_bytes = fs_free_bytes_unlocked();
     uint32_t need = expected_size + FS_SPACE_MARGIN_BLOCKS * FS_BLOCK_SIZE;
     if (free_bytes < need) {
-        /* The full Unicode font set fills almost the whole 8 MB volume, so there
-         * is no room for a second copy next to an already provisioned file.
-         * Replace the stored copy in place instead: if power is lost between the
-         * remove and the rename, the next boot sees that the W25Q64 no longer
-         * holds the manifest CRC and re-provisions the file from the source. */
+        /* Not enough room for a second copy next to an already provisioned file
+         * (the full Unicode font set takes 8 MB, i.e. almost all of the 8 MB
+         * W25Q64 volume of the previous board revision; the 16 MB W25Q128 has
+         * ample space). Replace the stored copy in place instead: if power is
+         * lost between the remove and the rename, the next boot sees that the
+         * flash no longer holds the manifest CRC and re-provisions the file from
+         * the source. */
         struct lfs_info info;
         if (lfs_stat(&s_lfs, dst_path, &info) == 0 && info.type == LFS_TYPE_REG) {
             ESP_LOGW(TAG, "free %u bytes < %u bytes needed for %s, replacing the stored copy in place",
@@ -465,7 +467,7 @@ static esp_err_t provision_file(const char *name, const char *src_path, uint32_t
             free_bytes = fs_free_bytes_unlocked();
         }
         if (free_bytes < need) {
-            ESP_LOGE(TAG, "not enough space on W25Q64 for %s: need %u bytes, free %u bytes", name, (unsigned)need,
+            ESP_LOGE(TAG, "not enough space on W25Q128 for %s: need %u bytes, free %u bytes", name, (unsigned)need,
                      (unsigned)free_bytes);
             return ESP_ERR_NO_MEM;
         }
@@ -519,10 +521,10 @@ static esp_err_t provision_file(const char *name, const char *src_path, uint32_t
         err = ESP_FAIL;
     }
     if (err == ESP_OK) {
-        /* Read back what actually landed in the W25Q64 to catch program errors. */
+        /* Read back what actually landed in the W25Q128 to catch program errors. */
         uint32_t readback_crc = 0;
         if (!volume_file_crc32(tmp_path, total, &readback_crc) || readback_crc != expected_crc) {
-            ESP_LOGE(TAG, "read-back CRC mismatch for %s on W25Q64 (%08" PRIX32 ", expected %08" PRIX32 ")", name,
+            ESP_LOGE(TAG, "read-back CRC mismatch for %s on W25Q128 (%08" PRIX32 ", expected %08" PRIX32 ")", name,
                      readback_crc, expected_crc);
             err = ESP_FAIL;
         }
@@ -591,7 +593,7 @@ static esp_err_t verify_and_repair_unlocked(void)
                 if (verify_volume_file(dst, src_size, src_crc)) {
                     continue;
                 }
-                ESP_LOGW(TAG, "font %s on W25Q64 failed verification, repairing", ent->d_name);
+                ESP_LOGW(TAG, "font %s on W25Q128 failed verification, repairing", ent->d_name);
             } else if (manifest_ok) {
                 ESP_LOGI(TAG, "font %s differs from the stored copy, updating", ent->d_name);
             }
@@ -631,13 +633,13 @@ esp_err_t font_storage_init(void)
         return ESP_OK;
     }
 
-    esp_err_t err = board_w25q64_init();
+    esp_err_t err = board_w25q128_init();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "W25Q64 init failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "W25Q128 init failed: %s", esp_err_to_name(err));
         return err;
     }
-    s_flash = board_w25q64_flash();
-    uint32_t flash_size = board_w25q64_size();
+    s_flash = board_w25q128_flash();
+    uint32_t flash_size = board_w25q128_size();
     if (s_flash == NULL || flash_size < FS_BLOCK_SIZE) {
         return ESP_ERR_NOT_FOUND;
     }
@@ -668,14 +670,19 @@ esp_err_t font_storage_init(void)
         lerr = lfs_mount(&s_lfs, &s_cfg);
     }
     if (lerr != 0) {
-        ESP_LOGW(TAG, "LittleFS mount failed (%d), formatting the W25Q64 volume to recover", lerr);
+        /* Also the normal path after the W25Q64 -> W25Q128 change: a volume
+         * formatted for another chip capacity is rejected by lfs_mount(), the
+         * new volume is formatted for the full chip size and all files are
+         * provisioned again from the internal resource image below. */
+        ESP_LOGW(TAG, "LittleFS mount failed (%d), formatting the W25Q128 volume (%" PRIu32
+                 " KB) to recover", lerr, (uint32_t)(s_cfg.block_count * FS_BLOCK_SIZE / 1024));
         lerr = lfs_format(&s_lfs, &s_cfg);
         if (lerr == 0) {
             lerr = lfs_mount(&s_lfs, &s_cfg);
         }
     }
     if (lerr != 0) {
-        ESP_LOGE(TAG, "LittleFS unavailable on W25Q64 (%d)", lerr);
+        ESP_LOGE(TAG, "LittleFS unavailable on W25Q128 (%d)", lerr);
         return ESP_FAIL;
     }
 
@@ -694,7 +701,7 @@ esp_err_t font_storage_init(void)
         ESP_LOGW(TAG, "font verification reported errors; some glyphs may be unavailable");
     }
     ESP_LOGI(TAG,
-             "font storage ready: W25Q64 LittleFS %" PRIu32 " KB (%u blocks x %u B), used %" PRIu32 " KB, free %" PRIu32
+             "font storage ready: W25Q128 LittleFS %" PRIu32 " KB (%u blocks x %u B), used %" PRIu32 " KB, free %" PRIu32
              " KB, manifest v%d (%d font files); buffers: lfs %uB x2 + %uB lookahead, file %uB x%d (no font cache in RAM)",
              total_bytes / 1024, (unsigned)(flash_size / FS_BLOCK_SIZE), (unsigned)FS_BLOCK_SIZE, used_bytes / 1024,
              free_bytes / 1024, FONT_STORAGE_MANIFEST_VERSION, s_entry_count, (unsigned)FONT_STORAGE_LFS_CACHE_SIZE,
@@ -745,7 +752,7 @@ esp_err_t font_storage_verify_and_repair(void)
     return err;
 }
 
-/* Writes (or replaces) a raw asset file on the W25Q64 volume, for assets that
+/* Writes (or replaces) a raw asset file on the W25Q128 volume, for assets that
  * are kept on the external flash next to the fonts (e.g. the Bluetooth
  * notification tone in /audio). The data goes to a temporary file first, is
  * read back to catch flash program errors and is then renamed into place, so
@@ -827,7 +834,7 @@ esp_err_t font_storage_write_file(const char *path, const uint8_t *data, size_t 
     if (err != ESP_OK) {
         lfs_remove(&s_lfs, tmp_path);
     } else {
-        ESP_LOGI(TAG, "asset %s written to the W25Q64: %u bytes", path, (unsigned)len);
+        ESP_LOGI(TAG, "asset %s written to the W25Q128: %u bytes", path, (unsigned)len);
     }
 out:
     unlock();
@@ -849,7 +856,7 @@ font_storage_file_t *font_storage_open(const char *path)
         slot->cfg.buffer = slot->cache;
         int lerr = lfs_file_opencfg(&s_lfs, &slot->lfs_file, path, LFS_O_RDONLY, &slot->cfg);
         if (lerr != 0) {
-            ESP_LOGW(TAG, "open %s on W25Q64 failed: %d", path, lerr);
+            ESP_LOGW(TAG, "open %s on W25Q128 failed: %d", path, lerr);
             unlock();
             return NULL;
         }

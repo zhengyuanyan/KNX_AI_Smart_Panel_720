@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "board_w25q64.c"
+    SRCS "board_w25q128.c"
     INCLUDE_DIRS "include"
     REQUIRES
         spi_flash

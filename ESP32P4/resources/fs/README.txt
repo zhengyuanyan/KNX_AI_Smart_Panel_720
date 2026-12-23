@@ -6,7 +6,7 @@ Directory layout of the internal resource image ("littlefs" partition):
   /fonts/ui_font_28.bin   LVGL binary font, 28 px, 2 bpp, 3,160,496 bytes
   /audio/tone.wav         Bluetooth notification tone (WAV, 44.1 kHz, 16-bit,
                           mono, 63,548 bytes, ~0.72 s). It is copied to the
-                          external W25Q64 LittleFS volume as /audio/tone.wav
+                          external W25Q128 LittleFS volume as /audio/tone.wav
                           on first use (and re-copied whenever this file
                           differs), and played once per A2DP connection by
                           ESP32P4/components/bt_audio/tone.c. Drop a different
@@ -45,30 +45,37 @@ no kerning, generated from Noto Sans SC Regular plus one glyph from DejaVu Sans)
   missing character falls back to the built-in LVGL font/placeholder, so a
   different string never requires re-flashing a font.
 
-Storage: the three files use 8,034,216 bytes of the 8 MB W25Q64 LittleFS volume
-(1,971 of 2,048 blocks, 308 KB left). Because the volume is nearly full, an
-update of an existing font removes the stored copy first (the next boot restores
-it from this internal /fonts image if power is lost in between).
+Storage: the three files use 8,034,216 bytes of the 16 MB W25Q128 LittleFS
+volume (1,971 of 4,096 blocks, about 7.8 MB left, room for the temp copy plus
+the tone). The volume size is taken from the chip capacity read at boot, so the
+8 MB W25Q64 of the previous board revision also works; there the volume is
+nearly full and an update of an existing font removes the stored copy first
+(the next boot restores it from this internal /fonts image if power is lost in
+between). After the W25Q64 -> W25Q128 change the first boot formats the new
+16 MB volume once (LittleFS rejects a volume formatted for another capacity)
+and provisions all fonts again from this internal image.
 
-At boot the firmware verifies the font files stored on the external W25Q64 SPI
+At boot the firmware verifies the font files stored on the external W25Q128 SPI
 flash (LittleFS volume, managed by components/font_storage) against a manifest
 with size and CRC32. Missing, outdated or damaged files are copied from this
-internal /fonts directory to the W25Q64 through a temporary file, verified by
+internal /fonts directory to the W25Q128 through a temporary file, verified by
 reading it back and atomically renamed into place. LVGL then loads the fonts
-from the W25Q64 (drive L:) and reads each glyph bitmap from the flash on demand
+from the W25Q128 (drive L:) and reads each glyph bitmap from the flash on demand
 - no font or glyph cache is kept in RAM (only fixed 2 KB read-ahead per open
 font file in PSRAM plus the LittleFS working buffers).
 
-Measured on the panel (W25Q64 on SPI2 at 20 MHz):
-  first boot after flashing new fonts : 8 MB are provisioned in about 140 s
-                                        (one time, fonts appear afterwards)
-  every later boot                    : CRC check ~9 s, LVGL font load ~7 s
+Measured on the panel (W25Q128, SPI2, CONFIG_BOARD_W25Q128_SPI_FREQ_MHZ):
+  first boot after flashing new fonts : 8 MB are provisioned (one time, the
+                                        fonts appear afterwards)
+  every later boot                    : CRC check + LVGL font load (a few
+                                        seconds; see the boot log summary
+                                        "font check: ... (xxxx ms)")
   set CONFIG_FONT_STORAGE_VERIFY_ON_BOOT=n to skip the 9 s CRC pass
   (file sizes are still checked; font_storage_verify_and_repair() can be
   called at runtime instead)
 
 To add or update fonts, drop the files into resources/fs/fonts/, rebuild the
-resource image and the W25Q64 content will be updated automatically on the next
+resource image and the W25Q128 content will be updated automatically on the next
 boot:
 
   python tools/build_littlefs.py

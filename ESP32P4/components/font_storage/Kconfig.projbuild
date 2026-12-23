@@ -1,16 +1,17 @@
-menu "Font Storage (W25Q64 / LittleFS)"
+menu "Font Storage (W25Q128 / LittleFS)"
 
     config FONT_STORAGE_VERIFY_ON_BOOT
-        bool "Verify font CRC32 on the W25Q64 at boot"
+        bool "Verify font CRC32 on the W25Q128 at boot"
         default y
         help
-            Streams every font file from the external W25Q64 at boot and compares
+            Streams every font file from the external W25Q128 at boot and compares
             its size and CRC32 with the manifest. Detects flash corruption or an
             interrupted update and triggers automatic re-provisioning from the
             internal resource image. Also compares the CRC32 of the internal
             resource copy, so a firmware update with new fonts is applied
-            automatically. With the full Unicode font set (8 MB) the check takes
-            about 9 s per boot on the 20 MHz W25Q64 bus. Disable to shorten boot
+            automatically. With the full Unicode font set (8 MB of a 16 MB
+            W25Q128) the check takes about 9 s per boot on the 20 MHz W25Q128
+            bus. Disable to shorten boot
             time (file sizes are still checked, and
             font_storage_verify_and_repair() can be called on demand).
 

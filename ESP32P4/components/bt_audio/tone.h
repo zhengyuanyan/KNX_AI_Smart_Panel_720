@@ -1,11 +1,11 @@
 /*
  * Notification tone for the Bluetooth A2DP source.
  *
- * The tone is a WAV file kept on the external W25Q64 flash (LittleFS volume,
+ * The tone is a WAV file kept on the external W25Q128 flash (LittleFS volume,
  * path "/audio/tone.wav"), next to the UI fonts:
  *
  *   * on first use the file bundled in the internal resource image
- *     ("/littlefs/audio/tone.wav") is copied to the W25Q64 when it is missing
+ *     ("/littlefs/audio/tone.wav") is copied to the W25Q128 when it is missing
  *     or differs from the stored copy;
  *   * the WAV is loaded into PSRAM once (44.1 kHz, 16-bit PCM, mono or
  *     stereo) and replayed once per A2DP connection, followed by silence.
@@ -23,12 +23,12 @@
 extern "C" {
 #endif
 
-/* Path of the tone on the W25Q64 volume (LittleFS) and in the internal
+/* Path of the tone on the W25Q128 volume (LittleFS) and in the internal
  * resource image that seeds it. */
-#define TONE_W25Q64_PATH "/audio/tone.wav"
+#define TONE_W25Q128_PATH "/audio/tone.wav"
 #define TONE_SOURCE_PATH "/littlefs/audio/tone.wav"
 
-/* Loads the tone file (and provisions it on the W25Q64 if needed). Safe to
+/* Loads the tone file (and provisions it on the W25Q128 if needed). Safe to
  * call again; does nothing once the tone is loaded. */
 esp_err_t tone_init(void);
 

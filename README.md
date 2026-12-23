@@ -8,7 +8,7 @@
 ┌──────────────────────── ESP32-P4 (主控, COM6 USB-Serial/JTAG) ───────────────────────┐
 │  LVGL 9 界面(ui_core/ui_pages/ui_widgets)   KNX 协议栈(knx_service: OpenKNX knx 2.4.0 │
 │  720x720 MIPI-DSI(FL7702NI) + PPA 旋转       + tpuart 1.1.0, TP1 TPUart)              │
-│  FT6336U 触摸   W25Q64 字库盘   设备模型(device_model, 由 ETS XML 生成)                │
+│  FT6336U 触摸   W25Q128 字库盘   设备模型(device_model, 由 ETS XML 生成)                │
 └───────────────┬─────────────────────────────────────────────────┬─────────────────────┘
         4 位 SDIO（GPIO28..33 + EN=GPIO27）                 UART1 GPIO50/51
                 │                                            SAVE=GPIO52, 编程按钮=GPIO49
@@ -29,8 +29,8 @@
 | `ESP32P4/components/knx_service` | KNX 协议栈封装 + EEPROM 仿真 + 分组对象绑定（`third_party/` 内为 OpenKNX/knx、OpenKNX/tpuart，GPLv3） |
 | `ESP32P4/components/device_model` | 由 `KNX_Smart_Panel_720.xml` 生成的房间/设备/字段模型 |
 | `ESP32P4/components/wifi_hosted` | 协处理器电源管理（EN）+ Wi-Fi STA + 协处理器信息查询 |
-| `ESP32P4/components/bt_audio` | hosted BT + Bluedroid + A2DP Source + 提示音（`tone.c`，W25Q64 `/audio/tone.wav`） |
-| `ESP32P4/components/font_storage` `board_*` | W25Q64 (LittleFS) 字库存储、MIPI-DSI 屏、触摸、SPI 屏驱动 |
+| `ESP32P4/components/bt_audio` | hosted BT + Bluedroid + A2DP Source + 提示音（`tone.c`，W25Q128 `/audio/tone.wav`） |
+| `ESP32P4/components/font_storage` `board_*` | W25Q128 (LittleFS) 字库存储、MIPI-DSI 屏、触摸、SPI 屏驱动 |
 | `ESP32P4/KNX_Smart_Panel_720.xml` | ETS 产品数据库（OpenKNXproducer 输入） |
 | `ESP32P4/build.ps1` `pack_baggages.ps1` | XML → `.knxprod` / `.h` / 设备模型 的构建脚本 |
 | `ESP32P4/resources/` | 内部 littlefs 资源（字库、提示音），`tools/build_littlefs.py` 生成镜像 |
@@ -42,7 +42,7 @@
 * KNX：TP1（TPUart）设备，支持 ETS 下载/编程、编程模式按钮 + LED 指示、分组对象读写、参数读取。
 * 网络：设置页 Wi-Fi 开关 + AP 扫描 + 密码软键盘；蓝牙开关 + 配对/附近设备列表（可取消配对），
   配对设备自动回连；标题栏图标按最近使用排序；Wi-Fi/蓝牙开关状态掉电保持。
-* 蓝牙音频：A2DP Source，连接后播放 W25Q64 上的提示音 `/audio/tone.wav`。
+* 蓝牙音频：A2DP Source，连接后播放 W25Q128 上的提示音 `/audio/tone.wav`。
 * 协处理器按需上电：Wi-Fi/蓝牙都关闭时 ESP32-PICO-D4 保持关断（P4 GPIO27 拉低）。
 
 ## 编译
@@ -98,7 +98,7 @@ cd ESP32P4
 | KNX SAVE / 编程按钮 | GPIO52 / GPIO49 | 均低有效 |
 | MIPI-DSI 屏 | 见 `board_fl7702ni` | 720×720，PPA 硬件旋转 |
 | 触摸 FT6336U | I2C | `board_touch_ft5x06` |
-| W25Q64 字库盘 | SPI2 | LittleFS 卷，存 LVGL 字库与提示音 |
+| W25Q128 字库盘 | SPI2 | LittleFS 卷，存 LVGL 字库与提示音 |
 
 ## 第三方组件
 

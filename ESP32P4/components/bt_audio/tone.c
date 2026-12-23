@@ -71,13 +71,13 @@ static uint8_t *load_internal(size_t *len_out)
     return buf;
 }
 
-/* Reads a file from the W25Q64 LittleFS volume. */
-static uint8_t *load_w25q64(size_t *len_out)
+/* Reads a file from the W25Q128 LittleFS volume. */
+static uint8_t *load_w25q128(size_t *len_out)
 {
     if (!font_storage_is_ready()) {
         return NULL;
     }
-    font_storage_file_t *f = font_storage_open(TONE_W25Q64_PATH);
+    font_storage_file_t *f = font_storage_open(TONE_W25Q128_PATH);
     if (f == NULL) {
         return NULL;
     }
@@ -107,14 +107,14 @@ static uint8_t *load_w25q64(size_t *len_out)
     return buf;
 }
 
-/* Makes sure the W25Q64 holds the same tone as the internal resource image:
+/* Makes sure the W25Q128 holds the same tone as the internal resource image:
  * missing, shorter/longer or different content is (re)written. */
-static void provision_to_w25q64(const uint8_t *data, size_t len)
+static void provision_to_w25q128(const uint8_t *data, size_t len)
 {
     if (!font_storage_is_ready() || data == NULL || len == 0) {
         return;
     }
-    font_storage_file_t *f = font_storage_open(TONE_W25Q64_PATH);
+    font_storage_file_t *f = font_storage_open(TONE_W25Q128_PATH);
     if (f != NULL) {
         size_t size = font_storage_size(f);
         bool same = (size == len);
@@ -145,11 +145,11 @@ static void provision_to_w25q64(const uint8_t *data, size_t len)
             return;
         }
     }
-    esp_err_t err = font_storage_write_file(TONE_W25Q64_PATH, data, len);
+    esp_err_t err = font_storage_write_file(TONE_W25Q128_PATH, data, len);
     if (err == ESP_OK) {
-        ESP_LOGI(TAG, "tone provisioned on the W25Q64: %s (%u bytes)", TONE_W25Q64_PATH, (unsigned)len);
+        ESP_LOGI(TAG, "tone provisioned on the W25Q128: %s (%u bytes)", TONE_W25Q128_PATH, (unsigned)len);
     } else {
-        ESP_LOGW(TAG, "could not write %s to the W25Q64: %s", TONE_W25Q64_PATH, esp_err_to_name(err));
+        ESP_LOGW(TAG, "could not write %s to the W25Q128: %s", TONE_W25Q128_PATH, esp_err_to_name(err));
     }
 }
 
@@ -204,7 +204,7 @@ static bool parse_pcm(uint8_t *buf, size_t len, size_t *off, size_t *bytes, uint
         }
         pos = body + size + (size & 1u); /* chunks are word aligned */
     }
-    ESP_LOGW(TAG, "no data chunk in %s", TONE_W25Q64_PATH);
+    ESP_LOGW(TAG, "no data chunk in %s", TONE_W25Q128_PATH);
     return false;
 }
 
@@ -219,13 +219,13 @@ esp_err_t tone_init(void)
     size_t len = 0;
     uint8_t *data = load_internal(&len);
     if (data != NULL) {
-        provision_to_w25q64(data, len);
+        provision_to_w25q128(data, len);
     } else {
-        /* No copy in the resource image: use whatever is on the W25Q64. */
-        data = load_w25q64(&len);
+        /* No copy in the resource image: use whatever is on the W25Q128. */
+        data = load_w25q128(&len);
     }
     if (data == NULL) {
-        ESP_LOGW(TAG, "no tone file found (%s or %s), the built-in melody is used instead", TONE_W25Q64_PATH,
+        ESP_LOGW(TAG, "no tone file found (%s or %s), the built-in melody is used instead", TONE_W25Q128_PATH,
                  TONE_SOURCE_PATH);
         return ESP_ERR_NOT_FOUND;
     }

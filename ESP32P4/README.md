@@ -14,7 +14,7 @@
 │ knx_service   OpenKNX/knx 2.4.0 + tpuart 1.1.0（Bau07B0，TP1）      │
 │ wifi_hosted   协处理器 EN 电源 + Wi-Fi STA + 协处理器信息             │
 │ bt_audio      hosted BT + Bluedroid + A2DP Source + 提示音           │
-│ font_storage  W25Q64 (LittleFS) 字库；sys_storage 内部 littlefs 资源   │
+│ font_storage  W25Q128 (LittleFS) 字库；sys_storage 内部 littlefs 资源   │
 └──────┬──────────────────────┬─────────────────────┬──────────────┘
    MIPI-DSI / I2C            UART1 TPUart         SDIO + EN
    FL7702NI + FT6336U      NCN5120 → KNX TP     ESP32-PICO-D4（Wi-Fi/BT）
@@ -26,7 +26,7 @@
 | :--- | :--- |
 | 屏 FL7702NI 720×720 MIPI-DSI | 电源 GPIO22（低有效）、复位 GPIO47、背光 PWM GPIO21（高有效，20 kHz）；DSI 750 Mbps/lane，DPI 60 MHz（240 MHz 时钟源 4 分频，正好 60 MHz，帧率 ≈ 78 Hz），LVGL 渲染 RGB565、PPA 硬件 180° 旋转写入 PSRAM 里的 RGB888 帧缓冲 |
 | 触摸 FT6336U | 软件 I2C：SDA GPIO35 / SCL GPIO36，400 kHz；INT GPIO26、RST GPIO23、地址 0x38；轮询 6 ms |
-| W25Q64 字库盘（SPI2） | /CS GPIO7、DI GPIO8、CLK GPIO9、DO GPIO10、/WP GPIO11、/HOLD GPIO6，20 MHz，0x0B 快速读 |
+| W25Q128 字库盘（SPI2） | 16 MB SPI NOR（JEDEC 0xEF4018；兼容旧板 8 MB W25Q64），/CS GPIO7、DI GPIO8、CLK GPIO9、DO GPIO10、/WP GPIO11、/HOLD GPIO6，20 MHz，0x0B 快速读 |
 | KNX TPUart（NCN5120） | UART1 TX GPIO50 / RX GPIO51（19200 → 38400 8E1）；SAVE 输入 GPIO52（低有效）；编程按钮 GPIO49（低有效）；编程 LED 由界面自绘（`CONFIG_KNX_PROG_LED_GPIO=-1`） |
 | 协处理器 SDIO（slot 1） | CLK GPIO33、CMD GPIO30、D0 GPIO29、D1 GPIO28、D2 GPIO32、D3 GPIO31；EN GPIO27（低 = 断电）；4 位，20 MHz |
 | 日志 / 烧录 | USB-Serial/JTAG（USB1，GPIO24/25），115200 8N1 |
@@ -44,11 +44,11 @@
 | `components/knx_service` | KNX 协议栈封装（C API）、EEPROM 仿真、分组对象读写与 DPT 编解码（`knx_dpt.c`）、`third_party/` 内为 OpenKNX/knx V2.4.0 与 OpenKNX/tpuart 1.1.0（GPLv3） |
 | `components/knx_app` | 应用侧参数访问：`knxprod.h`（由 `tools/make_knxprod.py` 从 `KNX_Smart_Panel_720.h` 生成）、未编程时使用 XML 默认参数镜像 |
 | `components/wifi_hosted` | 协处理器电源管理（EN）、Wi-Fi STA（扫描/连接/重连/凭据 NVS）、协处理器芯片与固件信息（`wifi_hosted_cp_info`） |
-| `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q64 `/audio/tone.wav`，缺失时回退 `melody.c`） |
-| `components/font_storage` | W25Q64 上的 LittleFS 卷（原始 lfs API + `esp_flash`），开机把内部 `/littlefs/fonts` 同步到 W25Q64（大小 + CRC32 校验），提供按需读字形与 `font_storage_write_file()` |
-| `components/resource_manager` | `font_manager.c`：把 W25Q64 注册成 LVGL 文件驱动 `L:`（按需读取字形），并给每个字体内置字形位图缓存（512 项 LRU，A8 mask 存 PSRAM） |
+| `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`） |
+| `components/font_storage` | W25Q128 上的 LittleFS 卷（原始 lfs API + `esp_flash`，卷容量按芯片实际容量（16 MB）建立；容量与旧卷不符时自动格式化并重新灌入字库），开机把内部 `/littlefs/fonts` 同步到 W25Q128（大小 + CRC32 校验），提供按需读字形与 `font_storage_write_file()` |
+| `components/resource_manager` | `font_manager.c`：把 W25Q128 注册成 LVGL 文件驱动 `L:`（按需读取字形），并给每个字体内置字形位图缓存（512 项 LRU，A8 mask 存 PSRAM） |
 | `components/system_service` | `sys_storage.c`：挂载内部 `littlefs` 分区到 `/littlefs` |
-| `components/board_fl7702ni` / `board_w25q64` | 屏 + 触摸驱动 / 外部 SPI flash 驱动（引脚均来自 Kconfig） |
+| `components/board_fl7702ni` / `board_w25q128` | 屏 + 触摸驱动 / 外部 SPI flash 驱动（引脚均来自 Kconfig） |
 | `KNX_Smart_Panel_720.xml` `.h` `.knxprod` | ETS 产品数据库（OpenKNXproducer 输入 / 生成物） |
 | `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
 | `resources/` | `fs/`（字库 + 提示音，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
@@ -58,7 +58,7 @@
 ## 3. 启动流程（`app_main`）
 
 1. `nvs_flash_init()` → 打印 PSRAM 容量
-2. `sys_storage_init()` 挂载内部 littlefs（`/littlefs`）→ `font_storage_init()` 同步/校验 W25Q64 字库
+2. `sys_storage_init()` 挂载内部 littlefs（`/littlefs`）→ `font_storage_init()` 同步/校验 W25Q128 字库
 3. `board_fl7702ni_init()`（MIPI-DSI + 背光）→ `board_touch_init()`（FT6336U）
 4. `knx_service_init()`（建 EEPROM 镜像、加载 `/littlefs/knx_eeprom.bin`）→ `device_model_load_xml()`
 5. `ui_core_init()` → `ui_nav_init()` → `ui_pages_init()` → `ui_nav_goto("home")`
@@ -112,7 +112,7 @@
   连接失败按 `CONFIG_WIFI_HOSTED_MAX_RETRY` 重试后暂停。
 * 蓝牙：hosted BT（`CONFIG_BT_CONTROLLER_DISABLED=y`，控制器在协处理器上），P4 上跑 Bluedroid +
   A2DP Source + AVRCP；`A2DP profile ready` 之后才发起连接；已配对设备直接 paging，连不上才扫描；
-  连接成功播放提示音（W25Q64 `/audio/tone.wav`，一次后静音）。
+  连接成功播放提示音（W25Q128 `/audio/tone.wav`，一次后静音）。
 * 持久化（NVS）：
 
 | 命名空间 / key | 内容 |
@@ -136,7 +136,7 @@
 
 **PSRAM 栈任务不能触发主 flash 访问**：NVS / 内部 littlefs 读写时 flash cache 被关闭，整片 PSRAM
 不可访问，IDF 会在 `spi_flash_disable_interrupts_caches_and_other_cpu()` 中断言失败 panic。
-所以 UI 与 KNX 任务里的主 flash 操作都交给内部 RAM 栈的小任务；外部 W25Q64 在 SPI2 上，
+所以 UI 与 KNX 任务里的主 flash 操作都交给内部 RAM 栈的小任务；外部 W25Q128 在 SPI2 上，
 `esp_flash_*` 只取总线锁、不关 cache，LVGL 直接读字形是安全的。
 
 实测（一次典型开机日志）：
@@ -157,7 +157,7 @@ PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆�
 
 | 优化 | 说明 |
 | :--- | :--- |
-| 字形位图缓存（`font_manager.c`） | LVGL 的 binfont 每次绘制都从 W25Q64 读压缩位图再解压。加 512 项/字体的 LRU 缓存（解码后的 A8 mask 放 PSRAM）后，滚动时不再有 flash 读取：5 → 16 fps |
+| 字形位图缓存（`font_manager.c`） | LVGL 的 binfont 每次绘制都从 W25Q128 读压缩位图再解压。加 512 项/字体的 LRU 缓存（解码后的 A8 mask 放 PSRAM）后，滚动时不再有 flash 读取：5 → 16 fps |
 | draw buffer 放内部 SRAM（`ui_core.c`，`UI_DRAW_BUF_LINES 24`） | CPU 写 PSRAM 实测只有约 60 MB/s，写内部 SRAM 约 1 GB/s。两份 24 行 RGB565 缓冲区（各 34.5 KB）放内部 SRAM 渲染，再由 PPA 旋转/转 RGB888 写入 PSRAM 帧缓冲：16 → 35 fps；同时 PPA 读内部 SRAM 也比读 PSRAM 快 3 倍（单块 720×120：3.7 ms → 0.31 ms/23k px） |
 | 设置面板只更新变化的标签 | `label_set_if_changed()`：每秒刷新的 10 个标签文本不变时不 `lv_label_set_text`，避免无谓的整块重绘 |
 | LVGL 堆放 PSRAM（`components/ui_core/lv_mem_psram.c`） | `CONFIG_LV_USE_CUSTOM_MALLOC=y`，`lv_malloc_core/realloc/free` 用 `heap_caps_*` 从 PSRAM 分配：内部 RAM 回收约 71 KB（控件、样式、绘制层都不再占用内部 RAM）。滚动的软件渲染因此略慢约 10%（46 → 40 fps @32 行 / 35 fps @24 行），换来内部 RAM 余量回到优化前的水平 |
@@ -198,7 +198,7 @@ python -m esptool --chip esp32p4 -p COM6 -b 460800 --before default-reset --afte
   0x410000 resources\littlefs.bin
 ```
 
-只改了应用代码时只烧 `0x10000` 即可；换了字库/提示音要重烧 `0x410000`（W25Q64 上的副本会在下次
+只改了应用代码时只烧 `0x10000` 即可；换了字库/提示音要重烧 `0x410000`（W25Q128 上的副本会在下次
 开机按大小 + CRC32 自动更新）。
 
 ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `%USERPROFILE%\bin\OpenKNXproducer.exe`）
@@ -209,12 +209,12 @@ ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `
 | 分类 | 选项 |
 | :--- | :--- |
 | Board: FL7702NI | `BOARD_LCD_PWR_GPIO`/`_ON_LEVEL`、`BOARD_LCD_RST_GPIO`、`BOARD_LCD_BL_GPIO`/`_ON_LEVEL`/`_PWM_FREQ_HZ`、`BOARD_DSI_LANE_BITRATE_MBPS`（750 Mbps）、`BOARD_DPI_CLK_MHZ`（60 MHz，帧率 ≈ 78 Hz）、`BOARD_TOUCH_I2C_SDA/SCL/FREQ`、`BOARD_TOUCH_ADDR/INT/RST`、`BOARD_TOUCH_POLL_MS`、`BOARD_TOUCH_SWAP_XY/MIRROR_X/MIRROR_Y` |
-| Board: W25Q64 | `BOARD_W25Q64_CS/MOSI/CLK/MISO/WP/HOLD_GPIO`、`BOARD_W25Q64_SPI_FREQ_MHZ`、`BOARD_W25Q64_FAST_READ` |
+| Board: W25Q128 | `BOARD_W25Q128_CS/MOSI/CLK/MISO/WP/HOLD_GPIO`、`BOARD_W25Q128_SPI_FREQ_MHZ`、`BOARD_W25Q128_FAST_READ` |
 | KNX Service | `KNX_TPUART_CHIP_NCN5120` / `KNX_TPUART_CHIP_TPUART2`、`KNX_TPUART_UART_PORT`、`KNX_TPUART_TX/RX/SAVE_GPIO`、`KNX_PROG_BUTTON_GPIO`、`KNX_PROG_LED_GPIO`、`KNX_EEPROM_PATH` |
 | UI Core | `UI_DISPLAY_ROTATION_0/90/180/270`（默认 180） |
 | Wi-Fi | `WIFI_HOSTED_SSID`/`PASSWORD`（默认空，通过界面设置）、`WIFI_HOSTED_MAX_RETRY` |
 | Bluetooth audio | `BT_AUDIO_DEVICE_NAME`（默认 `KNX_Panel_720`）、`BT_AUDIO_SCAN_ON_BOOT` |
-| Font storage | `FONT_STORAGE_VERIFY_ON_BOOT`（开机会校验 W25Q64 字库 CRC32） |
+| Font storage | `FONT_STORAGE_VERIFY_ON_BOOT`（开机会校验 W25Q128 字库 CRC32） |
 
 ## 10. 日志与自检
 

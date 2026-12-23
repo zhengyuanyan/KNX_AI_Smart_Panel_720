@@ -9,14 +9,14 @@ static const char *TAG = "font_manager";
 static lv_fs_drv_t s_fs_drv;
 static bool s_initialized;
 
-/* Small per-open-file read-ahead window. Glyph bitmaps are read from the W25Q64
+/* Small per-open-file read-ahead window. Glyph bitmaps are read from the W25Q128
  * on demand and then kept in the glyph cache below. */
 #define FM_FS_CACHE_SIZE FONT_STORAGE_FILE_CACHE_SIZE
 
 /* ---------------- glyph bitmap cache ----------------
  *
  * The binfont loader of LVGL decodes a glyph bitmap on every draw: it seeks in
- * the font file on the W25Q64, reads the compressed bitmap and unpacks it to an
+ * the font file on the W25Q128, reads the compressed bitmap and unpacks it to an
  * A8 mask. While a page is scrolled every visible label is redrawn each frame,
  * which means hundreds of flash reads (and 2/4 bpp unpacks) per frame and only a
  * few frames per second.
@@ -178,7 +178,7 @@ static void cache_attach(lv_font_t *font)
     font->get_glyph_bitmap = fm_cached_get_bitmap;
 }
 
-/* ---------------- LVGL file system drive over the W25Q64 ---------------- */
+/* ---------------- LVGL file system drive over the W25Q128 ---------------- */
 
 static void *fs_open_cb(lv_fs_drv_t *drv, const char *path, lv_fs_mode_t mode)
 {
@@ -255,10 +255,10 @@ esp_err_t font_manager_init(void)
     lv_fs_drv_register(&s_fs_drv);
     s_initialized = true;
     if (font_storage_is_ready()) {
-        ESP_LOGI(TAG, "LVGL drive %s -> W25Q64 LittleFS (%uB read-ahead, %u glyph cache slots per font in PSRAM)",
+        ESP_LOGI(TAG, "LVGL drive %s -> W25Q128 LittleFS (%uB read-ahead, %u glyph cache slots per font in PSRAM)",
                  FONT_MANAGER_DRIVE, (unsigned)FM_FS_CACHE_SIZE, (unsigned)FM_GLYPH_CACHE_SLOTS);
     } else {
-        ESP_LOGW(TAG, "LVGL drive %s registered but font storage (W25Q64) is not ready", FONT_MANAGER_DRIVE);
+        ESP_LOGW(TAG, "LVGL drive %s registered but font storage (W25Q128) is not ready", FONT_MANAGER_DRIVE);
     }
     return ESP_OK;
 }

@@ -1,0 +1,36 @@
+menu "Board: W25Q128 external SPI flash (font storage)"
+
+    config BOARD_W25Q128_CS_GPIO
+        int "W25Q128 /CS GPIO (pin 1, external 10K pull-up)"
+        default 7
+
+    config BOARD_W25Q128_MOSI_GPIO
+        int "W25Q128 DI / MOSI GPIO (pin 5)"
+        default 8
+
+    config BOARD_W25Q128_CLK_GPIO
+        int "W25Q128 CLK GPIO (pin 6)"
+        default 9
+
+    config BOARD_W25Q128_MISO_GPIO
+        int "W25Q128 DO / MISO GPIO (pin 2)"
+        default 10
+
+    config BOARD_W25Q128_WP_GPIO
+        int "W25Q128 /WP GPIO (pin 3, driven high in single-SPI mode, -1 if wired to VCC)"
+        default 11
+
+    config BOARD_W25Q128_HOLD_GPIO
+        int "W25Q128 /HOLD GPIO (pin 7, driven high in single-SPI mode, -1 if wired to VCC)"
+        default 6
+
+    config BOARD_W25Q128_SPI_FREQ_MHZ
+        int "W25Q128 SPI clock (MHz)"
+        range 1 80
+        default 20
+
+    config BOARD_W25Q128_FAST_READ
+        bool "Use 0x0B fast read (single I/O); disable to use 0x03 slow read"
+        default y
+
+endmenu

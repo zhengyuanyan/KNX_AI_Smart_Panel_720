@@ -111,7 +111,7 @@ cp_main: ESP32-PICO-D4 co-processor starting: Wi-Fi + Bluetooth controller for t
     `协处理器固件` = `ESP-Hosted 3.1.0`。
 * `ESP32P4/components/bt_audio/`：hosted BT + Bluedroid + A2DP Source（`bt_audio.h`：
   `bt_audio_init/deinit/start/scan/connect/disconnect/state_name/is_started/saved_enabled/restore/
-  bond_count/bond/unpair`），连上后播放提示音（`tone.c`：W25Q64 上的 `/audio/tone.wav`，没有该文件时回退到内置测试旋律 `melody.c`）。
+  bond_count/bond/unpair`），连上后播放提示音（`tone.c`：W25Q128 上的 `/audio/tone.wav`，没有该文件时回退到内置测试旋律 `melody.c`）。
   * **开关状态存 NVS**（`bt_cfg/enabled`）：`bt_audio_init()` 写 1、`bt_audio_deinit()` 写 0；
     开机由 `main/app_main.c` 的 `radio_restore_task` 调 `bt_audio_restore()` 恢复。
   * **配对设备自动回连**：`bt_audio_start()` 先直接 paging 每个已配对设备（耳机/音箱配对后
@@ -169,7 +169,7 @@ P4 的内部 SRAM 要留给 DMA 缓冲和 flash cache 友好的分配，所以�
 | 蓝牙配对名字 NVS 读写 | 蓝牙应用任务（`APP_EVT_UNPAIR` / `APP_EVT_BOND_NAMES` 事件），UI 只读 RAM 缓存 | `bt_audio/bt_a2dp_source.c` |
 
 Wi-Fi / 蓝牙开关的实际操作本来就在 `ui_network.c` 的 `net_job` 任务（内部 RAM 栈）里跑，
-`knx_service_set_prog_mode()` 等 UI 调用的接口只读写 RAM；W25Q64（外部字体盘）在 SPI2 上，
+`knx_service_set_prog_mode()` 等 UI 调用的接口只读写 RAM；W25Q128（外部字体盘）在 SPI2 上，
 `esp_flash_*` 只取总线锁、不关 cache，LVGL 直接读字体是安全的。
 
 实测（COM6 日志）：

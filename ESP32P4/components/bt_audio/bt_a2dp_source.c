@@ -539,7 +539,7 @@ static void bt_audio_a2d_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
 }
 
 /* PCM data request from the A2DP source task: the notification tone (from
- * the W25Q64) plays once per connection, followed by silence; without a tone
+ * the W25Q128) plays once per connection, followed by silence; without a tone
  * file the built-in melody is streamed instead. */
 static int32_t bt_audio_a2d_data_cb(uint8_t *buf, int32_t len)
 {
@@ -1104,7 +1104,7 @@ esp_err_t bt_audio_init(void)
         return ESP_OK;
     }
     melody_reset();
-    /* The notification tone lives on the W25Q64 (provisioned from the internal
+    /* The notification tone lives on the W25Q128 (provisioned from the internal
      * resource image on first use); without it the built-in melody is used. */
     tone_init();
 

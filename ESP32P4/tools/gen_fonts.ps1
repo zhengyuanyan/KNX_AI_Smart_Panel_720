@@ -13,7 +13,7 @@ Sans SC does not contain) into three LVGL binary fonts:
 Each file covers 23,205 code points, i.e. ASCII, Latin/Greek/Cyrillic, common
 symbols, CJK punctuation/kana and the whole CJK Unified Ideographs block
 (GB2312 and GBK are 100 % covered). The three files together use 8,034,216 bytes
-of the 8 MB W25Q64 font volume.
+of the 16 MB W25Q128 font volume.
 
 .PARAMETER WorkDir
 Directory that contains NotoSansSC-Regular.otf and DejaVuSans.ttf. lv_font_conv

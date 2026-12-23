@@ -81,11 +81,11 @@ void app_main(void)
         ESP_LOGE(TAG, "LittleFS unavailable, UI will use fallback font: %s", esp_err_to_name(err));
     }
 
-    /* Font files live on the external W25Q64 (LittleFS); on first boot they are
+    /* Font files live on the external W25Q128 (LittleFS); on first boot they are
      * provisioned from the internal resource partition mounted above. */
     err = font_storage_init();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "W25Q64 font storage unavailable, UI will use fallback font: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "W25Q128 font storage unavailable, UI will use fallback font: %s", esp_err_to_name(err));
     }
 
     static board_fl7702ni_t board;

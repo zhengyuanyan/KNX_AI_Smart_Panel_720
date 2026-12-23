@@ -9,16 +9,20 @@
 extern "C" {
 #endif
 
-/* Font storage on the external W25Q64 SPI flash (LittleFS volume).
+/* Font storage on the external W25Q128 SPI flash (16 MB, LittleFS volume).
+ * The volume size follows the capacity reported by the chip, so the fonts of
+ * the 8 MB W25Q64 of the previous board revision still fit in exactly the same
+ * layout (the LittleFS superblock is formatted automatically when the chip
+ * capacity changes, see font_storage_init()).
  *
  * All font files (ASCII / GB2312 / GBK / Unicode binary fonts) live in the
- * LittleFS filesystem on the W25Q64. Glyph bitmaps are read from flash on
+ * LittleFS filesystem on the W25Q128. Glyph bitmaps are read from flash on
  * demand through the small bounded caches owned by this module and LittleFS;
  * there is no in-RAM font or glyph cache.
  *
  * Provisioning: on first boot (or when a font file in the internal resource
  * image differs from the stored copy) every font found in the internal
- * "/littlefs/fonts" directory is copied to the W25Q64 volume. Each file is
+ * "/littlefs/fonts" directory is copied to the W25Q128 volume. Each file is
  * written to a temporary name, checked against the source CRC32 by reading it
  * back, and only then atomically renamed into place, so a power loss or an
  * interrupted transfer never damages the previous font file. A manifest file
@@ -27,9 +31,11 @@ extern "C" {
 
 #define FONT_STORAGE_MAX_FILES 4
 
-/* LittleFS working buffers (all static, fixed sizes). */
+/* LittleFS working buffers (all static, fixed sizes). The lookahead bitmap
+ * covers 8 blocks per byte: 512 B = the 4096 blocks (16 MB / 4 KB) of the
+ * W25Q128, so the block allocator scans the whole volume in one pass. */
 #define FONT_STORAGE_LFS_CACHE_SIZE      512 /* read cache + program cache, each */
-#define FONT_STORAGE_LFS_LOOKAHEAD_SIZE  256
+#define FONT_STORAGE_LFS_LOOKAHEAD_SIZE  512
 #define FONT_STORAGE_FILE_CACHE_SIZE     2048 /* per open font file read-ahead */
 #define FONT_STORAGE_COPY_CHUNK_SIZE     1024 /* provisioning / verification stream */
 #define FONT_STORAGE_MANIFEST_VERSION    1
@@ -63,7 +69,7 @@ size_t font_storage_tell(font_storage_file_t *file);
 size_t font_storage_size(font_storage_file_t *file);
 void font_storage_close(font_storage_file_t *file);
 
-/* Writes (or replaces) a raw asset file on the W25Q64 volume, next to the
+/* Writes (or replaces) a raw asset file on the W25Q128 volume, next to the
  * fonts (e.g. "/audio/tone.wav", the Bluetooth notification tone). The data is
  * written to a temporary file, verified by reading it back and then renamed
  * into place, so an interrupted transfer never leaves a partial file. */
