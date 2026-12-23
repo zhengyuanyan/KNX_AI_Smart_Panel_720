@@ -95,9 +95,17 @@ void ui_music_card_refresh(void)
         label_set_if_changed(c->title, track.title);
         label_set_if_changed(c->artist, track.artist[0] != '\0' ? track.artist : "未知艺术家");
     } else if (!ready) {
-        /* Card ejected (still in the slot) or not there at all: only the state
-         * line, no second row - the card stays as compact as it gets. */
-        label_set_if_changed(c->title, mp3_player_sd_present() ? "SD 卡已弹出" : "未检测到 SD 卡");
+        /* Ejected by the user, in the slot but not mountable, or not there at
+         * all: only the state line, no second row - the card stays compact. */
+        const char *state;
+        if (mp3_player_sd_ejected()) {
+            state = "SD 卡已弹出";
+        } else if (mp3_player_sd_present()) {
+            state = "SD 卡无法读取";
+        } else {
+            state = "未检测到 SD 卡";
+        }
+        label_set_if_changed(c->title, state);
         label_set_if_changed(c->artist, "");
     } else {
         label_set_if_changed(c->title, "未选择曲目");

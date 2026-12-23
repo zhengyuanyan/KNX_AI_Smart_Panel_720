@@ -89,6 +89,8 @@ int mp3_player_track_index(void);
 bool mp3_player_sd_ready(void);
 /* True while a card is in the slot (card detect pin), mounted or not. */
 bool mp3_player_sd_present(void);
+/* True after 弹出SD卡 until the card is re-inserted or 文件夹 remounts it. */
+bool mp3_player_sd_ejected(void);
 
 #ifdef __cplusplus
 }

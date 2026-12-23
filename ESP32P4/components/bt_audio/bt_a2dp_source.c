@@ -791,8 +791,10 @@ static void bt_audio_auto_next(void)
         return;
     }
     s_auto_active = false;
-    ESP_LOGI(TAG, "no paired device reachable, starting discovery");
-    bt_audio_do_scan();
+    /* No discovery scan here: a general inquiry on the co-processor while Wi-Fi
+     * is up loads the ESP-Hosted SDIO link until the host stack gives up and
+     * reboots the panel. Scanning is a user action (设置 → 网络 → 蓝牙). */
+    ESP_LOGI(TAG, "no paired device reachable; open the Bluetooth page to scan");
 }
 
 static void bt_audio_connect_failed(void)

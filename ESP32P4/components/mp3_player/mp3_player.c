@@ -1038,3 +1038,8 @@ bool mp3_player_sd_present(void)
 {
     return sd_card_is_present();
 }
+
+bool mp3_player_sd_ejected(void)
+{
+    return s_eject_blocked;
+}

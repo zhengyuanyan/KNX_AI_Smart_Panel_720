@@ -32,7 +32,7 @@
 | 触摸 FT6336U | 软件 I2C：SDA GPIO35 / SCL GPIO36，400 kHz；INT GPIO26、RST GPIO23、地址 0x38；轮询 6 ms |
 | W25Q128 字库盘（SPI2） | 16 MB SPI NOR（JEDEC 0xEF4018；兼容旧板 8 MB W25Q64），/CS GPIO7、DI GPIO8、CLK GPIO9、DO GPIO10、/WP GPIO11、/HOLD GPIO6，20 MHz，0x0B 快速读 |
 | KNX TPUart（NCN5120） | UART1 TX GPIO50 / RX GPIO51（19200 → 38400 8E1）；SAVE 输入 GPIO52（低有效）；编程按钮 GPIO49（低有效）；编程 LED 由界面自绘（`CONFIG_KNX_PROG_LED_GPIO=-1`） |
-| 协处理器 SDIO（slot 1） | CLK GPIO33、CMD GPIO30、D0 GPIO29、D1 GPIO28、D2 GPIO32、D3 GPIO31；EN GPIO27（低 = 断电）；4 位，12 MHz（`CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=12000`，留出时序余量） |
+| 协处理器 SDIO（slot 1） | CLK GPIO33、CMD GPIO30、D0 GPIO29、D1 GPIO28、D2 GPIO32、D3 GPIO31；EN GPIO27（低 = 断电）；4 位，12 MHz（`CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=12000`，留出时序余量）。注意 ESP-Hosted 3.1.0 的传输失败处理是 `eh_host_port_restart_host()` → `abort()`：SDIO 链路一断面板就重启，所以开机不做蓝牙 inquiry 扫描、SD 卡不做反复上下电（两者都会把链路拖垮） |
 | SD 卡（SPI3，非 SDMMC） | SD CMD(DI) = GPIO44 → MOSI、SD DAT0(DO) = GPIO39 → MISO、SD CLK = GPIO43 → SCLK、SD DAT3 = GPIO42 → CS；CD = GPIO45（低有效）、电源使能 = GPIO46；4 MHz（降低瞬态电流与时序压力）。断电时所有卡信号线被拉低（`pins_park()`），避免通过 ESD 二极管反灌把卡置于半供电状态（这是 SD 卡变成电脑读不出来的原因）；**必须走 SPI**：P4 的 SDMMC 主机只有一个时钟分频器供两个 slot 共用，slot 1 是协处理器的 SDIO 链路，用 SDMMC slot 0（识别时降频 400 kHz）会把 Wi-Fi/蓝牙链路打死（见 `components/sd_card/sd_card.c`） |
 | 音频 DAC ES8389 + TC8002D | I2C0：SDA GPIO19 / SCL GPIO18（地址 0x20）；I2S0：MCLK GPIO17、SCLK GPIO16、LRCK GPIO14、DSDIN GPIO15（ASDOUT GPIO13 未用）；功放 SHUTDOWN = GPIO20（**低 = 开、高 = 关断**，`CONFIG_BOARD_ES8389_PA_SHUTDOWN_LEVEL=0`）。ES8389 用内部 PLL（`use_mclk=false`，支持 8/16/44.1/48/96 kHz），16 bit 立体声 |
 | 日志 / 烧录 | USB-Serial/JTAG（USB1，GPIO24/25），115200 8N1 |
@@ -118,7 +118,7 @@
   * 底部一枚可点的输出条：`输出：本机扬声器（点击切换）` ↔ `输出：蓝牙音箱（点击切换）`
     （`audio_manager_set_output()`；没有连上蓝牙音箱时提示并保持本机输出）；
   * 进度每 500 ms 轮询刷新（拖动中不覆盖手指位置），曲目/状态变化由 `UI_EVENT_MUSIC` 立刻刷新；
-  * 无卡时只显示一行状态 `未检测到 SD 卡`；卡已弹出（还在卡槽里）显示 `SD 卡已弹出`（不再显示第二行提示）。
+  * 无卡时只显示一行状态 `未检测到 SD 卡`；点过「弹出SD卡」显示 `SD 卡已弹出`；卡在槽里但挂载失败（FAT 损坏 / exFAT）显示 `SD 卡无法读取`（不再显示第二行提示）。
     卡片也不再被拉伸到天气卡片的高度：`build_media_row()` 里两张卡片各按内容高度排布，音乐卡片更紧凑。
 * 主题切换（`ui_nav` 的 `theme_changed_cb` → `rebuild_all()`）会重建当前页面，两张卡片随之按新配色重建。
 * 底部导航栏（`ui_navigation`，最多 8 项 = 首页 + 7 个功能页）只列出 XML 功能页里
@@ -196,7 +196,7 @@
   * 缓冲全部在 PSRAM：解码输入 4 KB + PCM 8 KB（可扩容）、`audio_manager` 转换缓冲 2×32 KB、
     环形缓冲 64 KB、曲目表 ~10 KB、`mp3_player` 任务栈 12 KB。
 * 蓝牙：hosted BT（`CONFIG_BT_CONTROLLER_DISABLED=y`，控制器在协处理器上），P4 上跑 Bluedroid +
-  A2DP Source + AVRCP；`A2DP profile ready` 之后才发起连接；已配对设备直接 paging，连不上才扫描；
+  A2DP Source + AVRCP；`A2DP profile ready` 之后才发起连接；已配对设备直接 paging，**开机不再自动做 inquiry 扫描**（协处理器在 Wi-Fi 同时在线的负载会把 ESP-Hosted 的 SDIO 链路拖垮，`eh_host_port_restart_host()` 直接 `abort()` 导致面板重启；要配对时在 设置 → 网络 → 蓝牙 里点扫描）；
   连接成功播放提示音（W25Q128 `/audio/tone.wav`，一次后静音）。
 * 持久化（NVS）：
 
