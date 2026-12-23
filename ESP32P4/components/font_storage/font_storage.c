@@ -21,17 +21,31 @@ static const char *TAG = "font_storage";
 #define FS_BLOCK_CYCLES   500
 #define FS_IO_RETRIES     2
 
-/* Font files and manifest on the W25Q128 volume. */
-#define FONT_DIR            "/fonts"
-#define MANIFEST_PATH       FONT_DIR "/manifest.txt"
-#define MANIFEST_TMP_PATH   FONT_DIR "/manifest.tmp"
+/* Asset sets mirrored from the internal resource image to the W25Q128 volume:
+ * the font files (glyph data) and the weather Lottie animations of the home
+ * page card. Every set keeps a manifest with the size and CRC32 of its files
+ * next to them, in its own directory. */
+typedef struct {
+    const char *src_dir;  /* directory in the internal resource image */
+    const char *dst_dir;  /* directory on the W25Q128 volume */
+    const char *suffix;   /* only files with this suffix are mirrored */
+    int entries;          /* manifest entries after the last verification */
+} asset_set_t;
+
+static asset_set_t s_asset_sets[] = {
+    {.src_dir = SYS_STORAGE_BASE_PATH "/fonts", .dst_dir = "/fonts", .suffix = ".bin", .entries = 0},
+    {.src_dir = SYS_STORAGE_BASE_PATH "/weather", .dst_dir = "/weather", .suffix = ".json", .entries = 0},
+};
+#define ASSET_SET_COUNT ((int)(sizeof(s_asset_sets) / sizeof(s_asset_sets[0])))
+
+#define MANIFEST_NAME       "manifest.txt"
+#define MANIFEST_TMP_NAME   "manifest.tmp"
 #define MANIFEST_MAGIC      "FMAN"
-#define FONT_SRC_DIR        SYS_STORAGE_BASE_PATH "/fonts"
 
 #define FONT_NAME_MAX       32
-#define FONT_PATH_MAX       288 /* FONT_DIR + '/' + LFS_NAME_MAX (255) + NUL */
-#define FONT_MAX_ENTRIES    8
-#define MANIFEST_BUF_SIZE   512
+#define FONT_PATH_MAX       288 /* dst_dir + '/' + LFS_NAME_MAX (255) + NUL */
+#define FONT_MAX_ENTRIES    12
+#define MANIFEST_BUF_SIZE   1024
 #define FS_SPACE_MARGIN_BLOCKS 3
 
 typedef struct {
@@ -183,13 +197,14 @@ static int fs_sync(const struct lfs_config *c)
 
 /* ---------- helpers (call with the storage lock held) ---------- */
 
-static bool is_font_bin_name(const char *name)
+static bool is_asset_name(const char *name, const char *suffix)
 {
     if (name == NULL || name[0] == '.') {
         return false;
     }
     size_t n = strlen(name);
-    return n > 4 && n < FONT_NAME_MAX && strcmp(name + n - 4, ".bin") == 0;
+    size_t slen = strlen(suffix);
+    return n > slen && n < FONT_NAME_MAX && strcmp(name + n - slen, suffix) == 0;
 }
 
 static uint32_t fs_free_bytes_unlocked(void)
@@ -317,14 +332,16 @@ static void manifest_set(const char *name, uint32_t size, uint32_t crc)
     s_entries[idx].crc32 = crc;
 }
 
-static bool manifest_load(void)
+static bool manifest_load(const asset_set_t *set)
 {
     manifest_clear();
+    char manifest_path[FONT_PATH_MAX];
+    snprintf(manifest_path, sizeof(manifest_path), "%s/" MANIFEST_NAME, set->dst_dir);
     lfs_file_t f;
     struct lfs_file_config cfg = {
         .buffer = s_meta_cache,
     };
-    if (lfs_file_opencfg(&s_lfs, &f, MANIFEST_PATH, LFS_O_RDONLY, &cfg) != 0) {
+    if (lfs_file_opencfg(&s_lfs, &f, manifest_path, LFS_O_RDONLY, &cfg) != 0) {
         return false;
     }
     lfs_ssize_t n = lfs_file_read(&s_lfs, &f, s_manifest_buf, sizeof(s_manifest_buf) - 1);
@@ -371,8 +388,13 @@ static bool manifest_load(void)
 
 /* Writes the manifest through a temporary file and an atomic rename, so a power
  * loss leaves either the previous or the new manifest, never a mix. */
-static esp_err_t manifest_save(void)
+static esp_err_t manifest_save(const asset_set_t *set)
 {
+    char manifest_path[FONT_PATH_MAX];
+    char manifest_tmp_path[FONT_PATH_MAX];
+    snprintf(manifest_path, sizeof(manifest_path), "%s/" MANIFEST_NAME, set->dst_dir);
+    snprintf(manifest_tmp_path, sizeof(manifest_tmp_path), "%s/" MANIFEST_TMP_NAME, set->dst_dir);
+
     size_t used = 0;
     int n = snprintf(s_manifest_buf, sizeof(s_manifest_buf), "%s %d\n", MANIFEST_MAGIC, FONT_STORAGE_MANIFEST_VERSION);
     if (n <= 0 || (size_t)n >= sizeof(s_manifest_buf)) {
@@ -393,30 +415,30 @@ static esp_err_t manifest_save(void)
     struct lfs_file_config cfg = {
         .buffer = s_meta_cache,
     };
-    if (lfs_file_opencfg(&s_lfs, &f, MANIFEST_TMP_PATH, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC, &cfg) != 0) {
-        ESP_LOGE(TAG, "create %s failed", MANIFEST_TMP_PATH);
+    if (lfs_file_opencfg(&s_lfs, &f, manifest_tmp_path, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC, &cfg) != 0) {
+        ESP_LOGE(TAG, "create %s failed", manifest_tmp_path);
         return ESP_FAIL;
     }
     lfs_ssize_t w = lfs_file_write(&s_lfs, &f, s_manifest_buf, (lfs_size_t)used);
     lfs_file_close(&s_lfs, &f);
     if (w != (lfs_ssize_t)used) {
-        ESP_LOGE(TAG, "write %s failed (%d/%u)", MANIFEST_TMP_PATH, (int)w, (unsigned)used);
-        lfs_remove(&s_lfs, MANIFEST_TMP_PATH);
+        ESP_LOGE(TAG, "write %s failed (%d/%u)", manifest_tmp_path, (int)w, (unsigned)used);
+        lfs_remove(&s_lfs, manifest_tmp_path);
         return ESP_FAIL;
     }
-    if (lfs_rename(&s_lfs, MANIFEST_TMP_PATH, MANIFEST_PATH) != 0) {
-        ESP_LOGE(TAG, "rename manifest failed");
-        lfs_remove(&s_lfs, MANIFEST_TMP_PATH);
+    if (lfs_rename(&s_lfs, manifest_tmp_path, manifest_path) != 0) {
+        ESP_LOGE(TAG, "rename %s failed", manifest_path);
+        lfs_remove(&s_lfs, manifest_tmp_path);
         return ESP_FAIL;
     }
     return ESP_OK;
 }
 
 /* Removes temporary files left behind by a power loss during an update. */
-static void cleanup_temp_files(void)
+static void cleanup_temp_files(const asset_set_t *set)
 {
     lfs_dir_t dir;
-    if (lfs_dir_open(&s_lfs, &dir, FONT_DIR) != 0) {
+    if (lfs_dir_open(&s_lfs, &dir, set->dst_dir) != 0) {
         return;
     }
     struct lfs_info info;
@@ -424,7 +446,7 @@ static void cleanup_temp_files(void)
         size_t n = strlen(info.name);
         if (info.type == LFS_TYPE_REG && n > 4 && strcmp(info.name + n - 4, ".tmp") == 0) {
             char path[FONT_PATH_MAX];
-            snprintf(path, sizeof(path), FONT_DIR "/%s", info.name);
+            snprintf(path, sizeof(path), "%s/%s", set->dst_dir, info.name);
             if (lfs_remove(&s_lfs, path) == 0) {
                 ESP_LOGW(TAG, "removed temporary file %s left by an interrupted update", info.name);
             }
@@ -435,16 +457,17 @@ static void cleanup_temp_files(void)
 
 /* ---------- provisioning ---------- */
 
-/* Copies one font file to the W25Q128 through a temporary name. The new content
+/* Copies one asset file to the W25Q128 through a temporary name. The new content
  * is CRC-verified by reading it back and only then atomically renamed over the
  * destination file. Any failure (space, transfer, flash write, power loss)
- * leaves the previous font file untouched. */
-static esp_err_t provision_file(const char *name, const char *src_path, uint32_t expected_size, uint32_t expected_crc)
+ * leaves the previous file untouched. */
+static esp_err_t provision_file(const asset_set_t *set, const char *name, const char *src_path,
+                                uint32_t expected_size, uint32_t expected_crc)
 {
     char tmp_path[FONT_PATH_MAX];
     char dst_path[FONT_PATH_MAX];
-    snprintf(tmp_path, sizeof(tmp_path), FONT_DIR "/%s.tmp", name);
-    snprintf(dst_path, sizeof(dst_path), FONT_DIR "/%s", name);
+    snprintf(tmp_path, sizeof(tmp_path), "%s/%s.tmp", set->dst_dir, name);
+    snprintf(dst_path, sizeof(dst_path), "%s/%s", set->dst_dir, name);
 
     uint32_t free_bytes = fs_free_bytes_unlocked();
     uint32_t need = expected_size + FS_SPACE_MARGIN_BLOCKS * FS_BLOCK_SIZE;
@@ -475,7 +498,7 @@ static esp_err_t provision_file(const char *name, const char *src_path, uint32_t
 
     FILE *in = fopen(src_path, "rb");
     if (in == NULL) {
-        ESP_LOGE(TAG, "open font source %s failed", src_path);
+        ESP_LOGE(TAG, "open asset source %s failed", src_path);
         return ESP_FAIL;
     }
     lfs_file_t out;
@@ -539,51 +562,52 @@ static esp_err_t provision_file(const char *name, const char *src_path, uint32_t
     if (err != ESP_OK) {
         lfs_remove(&s_lfs, tmp_path);
     } else {
-        ESP_LOGI(TAG, "font %s provisioned: %u bytes, crc 0x%08" PRIX32, name, (unsigned)total, expected_crc);
+        ESP_LOGI(TAG, "asset %s provisioned: %u bytes, crc 0x%08" PRIX32, name, (unsigned)total, expected_crc);
     }
     return err;
 }
 
-/* Verifies every font file in the internal resource image against the manifest
- * (size + CRC32) and provisions anything missing, outdated or damaged. */
-static esp_err_t verify_and_repair_unlocked(void)
+/* Verifies every file of one asset set in the internal resource image against
+ * the manifest of that set (size + CRC32) and provisions anything missing,
+ * outdated or damaged. */
+static esp_err_t verify_set_unlocked(asset_set_t *set)
 {
     int64_t t0 = esp_timer_get_time();
 
-    int mkdir_err = lfs_mkdir(&s_lfs, FONT_DIR);
+    int mkdir_err = lfs_mkdir(&s_lfs, set->dst_dir);
     if (mkdir_err != 0 && mkdir_err != LFS_ERR_EXIST) {
-        ESP_LOGE(TAG, "cannot create %s (%d)", FONT_DIR, mkdir_err);
+        ESP_LOGE(TAG, "cannot create %s (%d)", set->dst_dir, mkdir_err);
     }
 
-    cleanup_temp_files();
+    cleanup_temp_files(set);
 
-    bool manifest_ok = manifest_load();
+    bool manifest_ok = manifest_load(set);
     bool manifest_changed = !manifest_ok;
     if (!manifest_ok) {
-        ESP_LOGW(TAG, "font manifest missing or invalid, rebuilding it");
+        ESP_LOGW(TAG, "%s manifest missing or invalid, rebuilding it", set->dst_dir);
     }
 
     int checked = 0;
     int copied = 0;
     int failed = 0;
 
-    DIR *dir = opendir(FONT_SRC_DIR);
+    DIR *dir = opendir(set->src_dir);
     if (dir != NULL) {
         struct dirent *ent;
         while ((ent = readdir(dir)) != NULL) {
-            if (!is_font_bin_name(ent->d_name)) {
+            if (!is_asset_name(ent->d_name, set->suffix)) {
                 continue;
             }
             checked++;
             char src[128];
             char dst[FONT_PATH_MAX];
-            snprintf(src, sizeof(src), "%s/%s", FONT_SRC_DIR, ent->d_name);
-            snprintf(dst, sizeof(dst), FONT_DIR "/%s", ent->d_name);
+            snprintf(src, sizeof(src), "%s/%s", set->src_dir, ent->d_name);
+            snprintf(dst, sizeof(dst), "%s/%s", set->dst_dir, ent->d_name);
 
             uint32_t src_size = 0;
             uint32_t src_crc = 0;
             if (!source_fingerprint(src, &src_size, &src_crc)) {
-                ESP_LOGE(TAG, "cannot read font source %s", src);
+                ESP_LOGE(TAG, "cannot read asset source %s", src);
                 failed++;
                 continue;
             }
@@ -593,12 +617,12 @@ static esp_err_t verify_and_repair_unlocked(void)
                 if (verify_volume_file(dst, src_size, src_crc)) {
                     continue;
                 }
-                ESP_LOGW(TAG, "font %s on W25Q128 failed verification, repairing", ent->d_name);
+                ESP_LOGW(TAG, "%s on W25Q128 failed verification, repairing", ent->d_name);
             } else if (manifest_ok) {
-                ESP_LOGI(TAG, "font %s differs from the stored copy, updating", ent->d_name);
+                ESP_LOGI(TAG, "%s differs from the stored copy, updating", ent->d_name);
             }
 
-            if (provision_file(ent->d_name, src, src_size, src_crc) == ESP_OK) {
+            if (provision_file(set, ent->d_name, src, src_size, src_crc) == ESP_OK) {
                 manifest_set(ent->d_name, src_size, src_crc);
                 manifest_changed = true;
                 copied++;
@@ -609,20 +633,33 @@ static esp_err_t verify_and_repair_unlocked(void)
         }
         closedir(dir);
     } else {
-        ESP_LOGW(TAG, "no font provisioning source at %s", FONT_SRC_DIR);
+        ESP_LOGW(TAG, "no provisioning source at %s", set->src_dir);
     }
 
     if (manifest_changed && s_entry_count > 0) {
-        if (manifest_save() == ESP_OK) {
+        if (manifest_save(set) == ESP_OK) {
             manifest_ok = true;
         } else {
-            ESP_LOGE(TAG, "saving the font manifest failed");
+            ESP_LOGE(TAG, "saving the %s manifest failed", set->dst_dir);
         }
     }
+    set->entries = s_entry_count;
 
-    ESP_LOGI(TAG, "font check: %d source file(s), %d provisioned, %d failed, manifest=%s (%lld ms)", checked,
-             copied, failed, manifest_ok ? "ok" : "invalid", (long long)((esp_timer_get_time() - t0) / 1000));
+    ESP_LOGI(TAG, "%s check: %d source file(s), %d provisioned, %d failed, manifest=%s (%lld ms)", set->dst_dir,
+             checked, copied, failed, manifest_ok ? "ok" : "invalid",
+             (long long)((esp_timer_get_time() - t0) / 1000));
     return (failed == 0) ? ESP_OK : ESP_FAIL;
+}
+
+static esp_err_t verify_and_repair_unlocked(void)
+{
+    esp_err_t result = ESP_OK;
+    for (int i = 0; i < ASSET_SET_COUNT; i++) {
+        if (verify_set_unlocked(&s_asset_sets[i]) != ESP_OK) {
+            result = ESP_FAIL;
+        }
+    }
+    return result;
 }
 
 /* ---------- public API ---------- */
@@ -702,9 +739,11 @@ esp_err_t font_storage_init(void)
     }
     ESP_LOGI(TAG,
              "font storage ready: W25Q128 LittleFS %" PRIu32 " KB (%u blocks x %u B), used %" PRIu32 " KB, free %" PRIu32
-             " KB, manifest v%d (%d font files); buffers: lfs %uB x2 + %uB lookahead, file %uB x%d (no font cache in RAM)",
+             " KB, manifest v%d (%d font files, %d weather animations); buffers: lfs %uB x2 + %uB lookahead, file %uB x%d "
+             "(no font cache in RAM)",
              total_bytes / 1024, (unsigned)(flash_size / FS_BLOCK_SIZE), (unsigned)FS_BLOCK_SIZE, used_bytes / 1024,
-             free_bytes / 1024, FONT_STORAGE_MANIFEST_VERSION, s_entry_count, (unsigned)FONT_STORAGE_LFS_CACHE_SIZE,
+             free_bytes / 1024, FONT_STORAGE_MANIFEST_VERSION, s_asset_sets[0].entries,
+             (ASSET_SET_COUNT > 1) ? s_asset_sets[1].entries : 0, (unsigned)FONT_STORAGE_LFS_CACHE_SIZE,
              (unsigned)FONT_STORAGE_LFS_LOOKAHEAD_SIZE, (unsigned)FONT_STORAGE_FILE_CACHE_SIZE, FONT_STORAGE_MAX_FILES);
     return ESP_OK;
 }

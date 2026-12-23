@@ -333,6 +333,7 @@ class XmlModel:
                         "text": p.get("Text"),
                         "mem_offset": int(offset) if offset is not None else None,
                         "mem_bit": int(mem.get("BitOffset") or 0) if mem is not None else 0,
+                        "bits": int((self.param_types.get(p.get("ParameterType") or "") or {}).get("bits") or 0),
                     }
                     self._param_names.setdefault(p.get("Name") or "", p.get("Id"))
                 # Parameters inside a <Union> share the memory of the union.
@@ -422,7 +423,13 @@ class XmlModel:
 
     def _index_param_type(self, pt: ET.Element) -> None:
         kind = tag(list(pt)[0]) if len(pt) else "TypeUnknown"
-        info = {"name": pt.get("Name"), "kind": kind, "enums": {}}
+        first = list(pt)[0] if len(pt) else None
+        info = {
+            "name": pt.get("Name"),
+            "kind": kind,
+            "bits": int(first.get("SizeInBit") or 0) if first is not None else 0,
+            "enums": {},
+        }
         for en in pt.iter():
             if tag(en) == "Enumeration":
                 info["enums"][en.get("Value")] = {
@@ -1323,7 +1330,8 @@ def build_param_defaults(model: XmlModel) -> dict:
         except ValueError:
             return
         shift = param.get("mem_bit") or 0
-        put_bits(offset, shift, (8 - shift) if shift else 8, num)
+        bits = int(param.get("bits") or 0)
+        put_bits(offset, shift, bits if bits else ((8 - shift) if shift else 8), num)
 
     for name in (
         "Display_function",
@@ -1337,6 +1345,15 @@ def build_param_defaults(model: XmlModel) -> dict:
         "Number_of_channels",
         "Function_description_max_18char",
         "Function_description_max_18char_2",
+        # Panel position used by the home weather card (latitude / longitude
+        # degrees and minutes, hemisphere bits and the location text).
+        "Latitude",
+        "Latitude_in_degrees_0_90",
+        "Latitude_in_minutes_0_59",
+        "Longitude",
+        "Longitude_in_degrees_0_180",
+        "Longitude_in_minutes_0_59",
+        "Latitude_longitude_setting_location",
     ):
         _, param = model.param_named(name)
         if param is None or param.get("mem_offset") is None:

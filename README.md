@@ -24,21 +24,25 @@
 | 路径 | 内容 |
 | :--- | :--- |
 | `ESP32P4/` | 面板固件（ESP-IDF v6.1.1，目标 `esp32p4`） |
-| `ESP32P4/components/ui_core` | LVGL 任务、显示/触摸、背光、熄屏、主题 |
-| `ESP32P4/components/ui_pages` `ui_widgets` `ui_nav` | 页面、控件、导航、状态栏、网络设置 |
+| `ESP32P4/gui/ui_core` | LVGL 任务、显示/触摸、背光、熄屏、主题 |
+| `ESP32P4/gui/ui_pages` `ui_widgets` `ui_nav` | 页面（含首页天气卡片）、控件（含 Lottie 动画）、导航、状态栏、网络设置 |
 | `ESP32P4/components/knx_service` | KNX 协议栈封装 + EEPROM 仿真 + 分组对象绑定（`third_party/` 内为 OpenKNX/knx、OpenKNX/tpuart，GPLv3） |
 | `ESP32P4/components/device_model` | 由 `KNX_Smart_Panel_720.xml` 生成的房间/设备/字段模型 |
+| `ESP32P4/components/weather_service` | Open-Meteo 天气（ETS 经纬度 → 当前天气/今天昨天温差/紫外线/PM2.5） |
 | `ESP32P4/components/wifi_hosted` | 协处理器电源管理（EN）+ Wi-Fi STA + 协处理器信息查询 |
 | `ESP32P4/components/bt_audio` | hosted BT + Bluedroid + A2DP Source + 提示音（`tone.c`，W25Q128 `/audio/tone.wav`） |
-| `ESP32P4/components/font_storage` `board_*` | W25Q128 (LittleFS) 字库存储、MIPI-DSI 屏、触摸、SPI 屏驱动 |
+| `ESP32P4/components/font_storage` `board_*` | W25Q128 (LittleFS) 字库 + 天气动画存储、MIPI-DSI 屏、触摸、SPI 屏驱动 |
 | `ESP32P4/KNX_Smart_Panel_720.xml` | ETS 产品数据库（OpenKNXproducer 输入） |
 | `ESP32P4/build.ps1` `pack_baggages.ps1` | XML → `.knxprod` / `.h` / 设备模型 的构建脚本 |
-| `ESP32P4/resources/` | 内部 littlefs 资源（字库、提示音），`tools/build_littlefs.py` 生成镜像 |
+| `ESP32P4/resources/` | 内部 littlefs 资源（字库、提示音、`weather/*.json` 天气动画），`tools/build_littlefs.py` 生成镜像 |
 | `ESP32-PICO-D4/ESP-Hosted/` | 协处理器固件（ESP-Hosted CP：Wi-Fi + 蓝牙控制器），详见该目录 README |
 
 ## 功能
 
 * 720×720 LVGL 界面：首页/房间/设备/功能页，自适应布局，浅色/深色主题，无触控熄屏（时间存 NVS）。
+* 首页天气卡片：位置与经纬度取自 ETS（`地点经纬度设置`），Wi-Fi 联网后由 Open-Meteo 取当前天气、
+  今日/昨日温差、紫外线、PM2.5、体感/湿度/风，配合 W25Q128 上的 Lottie 矢量天气动画（12 fps，
+  ThorVG），每 15 分钟刷新。
 * KNX：TP1（TPUart）设备，支持 ETS 下载/编程、编程模式按钮 + LED 指示、分组对象读写、参数读取。
 * 网络：设置页 Wi-Fi 开关 + AP 扫描 + 密码软键盘；蓝牙开关 + 配对/附近设备列表（可取消配对），
   配对设备自动回连；标题栏图标按最近使用排序；Wi-Fi/蓝牙开关状态掉电保持。
@@ -56,7 +60,7 @@ cd ESP32P4
 . .\idf_env.ps1
 idf.py build
 
-# 2) 内部资源镜像（字库 + 提示音，需要系统 python 且装有 littlefs 包）
+# 2) 内部资源镜像（字库 + 提示音 + 天气动画，需要系统 python 且装有 littlefs 包）
 python tools\build_littlefs.py --src resources\fs --output resources\littlefs.bin --size 8M
 
 # 3) 协处理器固件

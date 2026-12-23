@@ -988,6 +988,13 @@ static bool ets_ui_selftest(void)
     image_put_string(image, DM_XML_PARAM_DESC_ITEM1, "室内温度");
     image_put_string(image, DM_XML_PARAM_DESC_ITEM2, "室内湿度");
     image[Temperature_display_units] = 1; /* 华氏度 */
+    /* Location: 22°30' S, 114°10' W ("上海" as the location text) */
+    image[Latitude] = (uint8_t)((1u << LatitudeShift) | (1u << LongitudeShift));
+    image[Latitude_in_degrees_0_90] = 22;
+    image[Latitude_in_minutes_0_59] = 30;
+    image[Longitude_in_degrees_0_180] = 114;
+    image[Longitude_in_minutes_0_59] = 10;
+    image_put_string(image, Latitude_longitude_setting_location, "上海");
     /* Navigation functions */
     image[Associated_function_1] = 1;
     image[Associated_function_2] = 82;
@@ -1035,6 +1042,12 @@ static bool ets_ui_selftest(void)
     ok = ok && dm_ui_nav_function(0) == 1 && dm_ui_nav_function(1) == 82 && dm_ui_nav_function(2) == 0 &&
          dm_ui_nav_function(3) == 0;
 
+    /* Location of the weather card (south / west hemisphere bits). */
+    dm_ui_location_t loc;
+    dm_ui_location(&loc);
+    ok = ok && fabsf(loc.latitude + 22.5f) < 0.01f && fabsf(loc.longitude + 114.1667f) < 0.01f &&
+         strcmp(loc.name, "上海") == 0;
+
     /* Channel function templates: function 4 (亮度调光) has its dimming object
      * at relative KO 4 -> channel 2 KO 443 + 21 * 1 + 4 = 468 with status 472. */
     const dm_xml_channel_function_t *dimmer = channel_template(4);
@@ -1062,6 +1075,10 @@ static bool ets_ui_selftest(void)
     /* XML default of Show_in_bottom_menu is 1: the configured pages are listed
      * in the bottom navigation bar. */
     ok = ok && dm_ui_page(0) != NULL && dm_ui_page(0)->show_in_menu == 1;
+    /* XML default position of the weather card: 39°56' N 116°20' E, "Beijing, China". */
+    dm_ui_location(&loc);
+    ok = ok && fabsf(loc.latitude - 39.9333f) < 0.01f && fabsf(loc.longitude - 116.3333f) < 0.01f &&
+         strcmp(loc.name, "Beijing, China") == 0;
     free(image);
     ESP_LOGI(TAG, "ETS parameter self-test %s (pages=%d, home items=%d, channel templates=%d)",
              ok ? "PASSED" : "FAILED", dm_ui_page_count(), dm_ui_home_item_count(),

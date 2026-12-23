@@ -16,3 +16,4 @@
 #include "ui_dialog.h"
 #include "ui_navigation.h"
 #include "ui_status_bar.h"
+#include "ui_lottie.h"

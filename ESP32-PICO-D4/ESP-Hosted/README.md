@@ -120,10 +120,10 @@ cp_main: ESP32-PICO-D4 co-processor starting: Wi-Fi + Bluetooth controller for t
   * 等 `ESP_A2D_PROF_STATE_EVT`（A2DP profile ready）之后才发起连接，否则 `esp_a2d_source_connect`
     会返回 `ESP_ERR_INVALID_STATE`。
   * 已配对设备名称存 NVS（`bt_names`，key = 12 位十六进制地址；Bluedroid 只存链路密钥）。
-* `ESP32P4/components/ui_pages/ui_network.c`：设置页「网络」分区 —— Wi-Fi / 蓝牙开关、
+* `ESP32P4/gui/ui_pages/ui_network.c`：设置页「网络」分区 —— Wi-Fi / 蓝牙开关、
   AP 列表弹窗、软键盘密码输入、蓝牙设备列表弹窗（「已配对设备」分组带「取消配对」按钮 +
   「附近设备」分组），状态文字中文（空闲/正在扫描/正在连接/已连接/正在播放…）。
-* `ESP32P4/components/ui_widgets/ui_status_bar.c` + `ui_nav.c`：标题栏右侧的 Wi-Fi / 蓝牙图标
+* `ESP32P4/gui/ui_widgets/ui_status_bar.c` + `ui_nav.c`：标题栏右侧的 Wi-Fi / 蓝牙图标
   （自绘，因为内置字体没有这两个字形）；开关打开才显示，最后一个打开的排在最前（手机样式），
   状态用 `UI_EVENT_WIFI_STATUS`（bit0 开、bit1 已连接）和 `UI_EVENT_BT_STATUS`
   （bit0 开、bit1 已连接、bit2 播放中）通知。
@@ -151,7 +151,7 @@ cp_main: ESP32-PICO-D4 co-processor starting: Wi-Fi + Bluetooth controller for t
 
 P4 的内部 SRAM 要留给 DMA 缓冲和 flash cache 友好的分配，所以两个大户的任务栈搬到 PSRAM：
 
-* `components/ui_core/ui_core.c`：`xTaskCreatePinnedToCoreWithCaps(lvgl_task, "lvgl", 12288, …, MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)`，
+* `gui/ui_core/ui_core.c`：`xTaskCreatePinnedToCoreWithCaps(lvgl_task, "lvgl", 12288, …, MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)`，
   失败才回退内部 RAM。
 * `components/knx_service/src/knx_service.cpp`：`xTaskCreateWithCaps(knxTask, "knx_stack", 8192, …)`，
   自删用 `vTaskDeleteWithCaps(nullptr)`（否则栈内存泄漏）。
@@ -194,7 +194,7 @@ I (13336) knx_platform: KNX EEPROM image /littlefs/knx_eeprom.bin loaded (32768 
 
 * 掉的那 ~75 KB 是 Bluedroid 主机栈 + esp_wifi_remote/netif/lwip 的缓冲（这些只能放内部 RAM）。
 * 两个任务栈在 PSRAM，合计给内部 RAM 省了 12 KB + 8 KB = 20 KB。
-* LVGL 的控件/样式/绘制层走自定义分配器放 PSRAM（`ESP32P4/components/ui_core/lv_mem_psram.c`），
+* LVGL 的控件/样式/绘制层走自定义分配器放 PSRAM（`ESP32P4/gui/ui_core/lv_mem_psram.c`），
   内部 RAM 里只剩 DMA 需要的小块：2 × 24 行 RGB565 draw buffer = 69 KB（渲染比放 PSRAM 快十几倍，
   见 `ESP32P4/README.md` 的"渲染性能"一节）。
 * `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384`：小于 16 KB 的普通 `malloc` 仍然落在内部 RAM，

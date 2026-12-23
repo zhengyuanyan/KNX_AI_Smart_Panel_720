@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 
+# The UI components (ui_core / ui_nav / ui_pages / ui_widgets) live in gui/.
+set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/gui")
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(knx_smart_panel_720)
 

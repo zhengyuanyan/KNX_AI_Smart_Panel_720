@@ -23,6 +23,17 @@ CONFIG_LV_USE_FONT_PLACEHOLDER=y
 CONFIG_LV_DEF_REFR_PERIOD=8
 CONFIG_LV_DPI_DEF=260
 
+# Lottie animations of the home weather card (lv_lottie + the ThorVG vector
+# engine bundled with LVGL). The JSON files live on the W25Q128, see
+# gui/ui_pages/ui_weather_card.c.
+CONFIG_LV_USE_VECTOR_GRAPHIC=y
+CONFIG_LV_USE_THORVG=y
+CONFIG_LV_USE_THORVG_INTERNAL=y
+CONFIG_LV_USE_LOTTIE=y
+# LVGL requires at least 32 KB for the SW draw thread stack when ThorVG is on
+# (8 KB is enough for the software renderer alone).
+CONFIG_LV_DRAW_THREAD_STACK_SIZE=32768
+
 # MIPI DPI pixel clock: the DPI clock source is PLL_F240M, 60 MHz = 240/4 exactly
 # (78 Hz frame rate with the panel timing below; 50 MHz was rounded down to 48 MHz).
 CONFIG_BOARD_DPI_CLK_MHZ=60

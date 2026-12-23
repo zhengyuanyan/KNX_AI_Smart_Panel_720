@@ -36,7 +36,10 @@ static const char *TAG = "ui_core";
  * way into the DPI frame buffer. Set to 0 to render in RGB888 for full colour depth. */
 #define UI_RENDER_RGB565    1
 #define UI_LVGL_TICK_MS     2
-#define UI_TASK_STACK_SIZE  12288
+/* 32 KB: the weather card's Lottie animations are parsed and rasterised by
+ * ThorVG on this task, which needs far more stack than the LVGL widgets. The
+ * stack lives in PSRAM, so the size costs nothing but address space. */
+#define UI_TASK_STACK_SIZE  32768
 #define UI_TASK_PRIORITY    5
 #define UI_TASK_CORE        1 /* keep rendering off core 0 (touch polling, system tasks) */
 /* The LVGL task stack lives in PSRAM: the internal RAM is needed for DMA

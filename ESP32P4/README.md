@@ -7,14 +7,15 @@
 
 ```
 ┌──────────────────────────── ESP32-P4 ─────────────────────────────┐
-│ ui_core  LVGL 任务 / 显示 / 触摸 / 背光 / 熄屏 / 主题 / 事件队列      │
-│ ui_nav   页面注册与切换     ui_pages  home / page<n> / channel /     │
-│ ui_widgets 控件库                         settings（下拉设置面板）    │
+│ gui/  ui_core  LVGL 任务 / 显示 / 触摸 / 背光 / 熄屏 / 主题 / 事件队列│
+│       ui_nav   页面注册与切换   ui_pages  home / page<n> / channel /│
+│       ui_widgets 控件库 + Lottie         settings（下拉设置面板）     │
 │ device_model  room→device→field（由 ETS XML 生成）→ knx_service 绑定  │
 │ knx_service   OpenKNX/knx 2.4.0 + tpuart 1.1.0（Bau07B0，TP1）      │
+│ weather_service  Open-Meteo 天气（首页天气卡片）                     │
 │ wifi_hosted   协处理器 EN 电源 + Wi-Fi STA + 协处理器信息             │
 │ bt_audio      hosted BT + Bluedroid + A2DP Source + 提示音           │
-│ font_storage  W25Q128 (LittleFS) 字库；sys_storage 内部 littlefs 资源   │
+│ font_storage  W25Q128 (LittleFS) 字库 + 天气动画；sys_storage 内部资源 │
 └──────┬──────────────────────┬─────────────────────┬──────────────┘
    MIPI-DSI / I2C            UART1 TPUart         SDIO + EN
    FL7702NI + FT6336U      NCN5120 → KNX TP     ESP32-PICO-D4（Wi-Fi/BT）
@@ -35,23 +36,24 @@
 
 | 路径 | 作用 |
 | :--- | :--- |
-| `main/app_main.c` | 启动流程（见第 3 节）、`radio_restore_task`（开机恢复 Wi-Fi/蓝牙）、KNX/设备模型自检、堆统计日志 |
-| `components/ui_core` | LVGL 任务（栈在 PSRAM）、`lv_mem_psram.c`（LVGL 堆放 PSRAM 的自定义分配器）、MIPI-DSI + PPA 刷新（draw buffer 在内部 SRAM）、触摸输入、背光、无触控熄屏、深浅主题（`ui_theme`）、跨任务事件队列（`ui_event`）、`firmware_version.h` |
-| `components/ui_nav` | 页面注册表、前进/返回栈、标题栏状态（时间/日期、KNX 在线、Wi-Fi/蓝牙图标） |
-| `components/ui_pages` | `home`（XML 首页环境项 + 功能入口，主页下拉打开设置面板）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 网络 / KNX / 系统信息）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗、软键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
-| `components/ui_widgets` | 自绘控件库：`ui_switch`、`ui_button`、`ui_card`、`ui_device_card`、`ui_slider`、`ui_gauge`、`ui_chart`、`ui_temperature`、`ui_air_quality`、`ui_icon`、`ui_dialog`、`ui_popup`、`ui_navigation`、`ui_status_bar` |
-| `components/device_model` | 由 `KNX_Smart_Panel_720.xml` 生成的房间/设备/字段模型（`device_model_xml.c`）、分组对象绑定与面板级对象（时间/日期/屏幕/接近感应等 `dm_system_*`）、`device_model_ui.c` 把模型映射成控件 |
+| `main/app_main.c` | 启动流程（见第 3 节）、`radio_restore_task`（开机恢复 Wi-Fi/蓝牙）、`weather_service_start()`、KNX/设备模型自检、堆统计日志 |
+| `gui/ui_core` | LVGL 任务（栈在 PSRAM）、`lv_mem_psram.c`（LVGL 堆放 PSRAM 的自定义分配器）、MIPI-DSI + PPA 刷新（draw buffer 在内部 SRAM）、触摸输入、背光、无触控熄屏、深浅主题（`ui_theme`）、跨任务事件队列（`ui_event`）、`firmware_version.h` |
+| `gui/ui_nav` | 页面注册表、前进/返回栈、标题栏状态（时间/日期、KNX 在线、Wi-Fi/蓝牙图标） |
+| `gui/ui_pages` | `home`（天气卡片 + XML 首页环境项 + 功能入口，主页下拉打开设置面板）、`ui_weather_card.c`（首页天气卡片，Lottie 动画从 W25Q128 读）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 网络 / KNX / 系统信息）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗、软键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
+| `gui/ui_widgets` | 自绘控件库：`ui_switch`、`ui_button`、`ui_card`、`ui_device_card`、`ui_slider`、`ui_gauge`、`ui_chart`、`ui_temperature`、`ui_air_quality`、`ui_icon`、`ui_dialog`、`ui_popup`、`ui_navigation`、`ui_status_bar`、`ui_lottie`（ThorVG 矢量动画，固定帧率） |
+| `components/weather_service` | 用 ETS 经纬度（`地点经纬度设置`）请求 Open-Meteo：当前天气 + 今日/昨日最高最低温 + 今日紫外线 + PM2.5，15 分钟刷新一次，结果经 `UI_EVENT_WEATHER` 通知界面 |
+| `components/device_model` | 由 `KNX_Smart_Panel_720.xml` 生成的房间/设备/字段模型（`device_model_xml.c`）、分组对象绑定与面板级对象（时间/日期/屏幕/接近感应等 `dm_system_*`）、`device_model_ui.c` 把模型映射成控件（含天气卡片用的经纬度 `dm_ui_location()`） |
 | `components/knx_service` | KNX 协议栈封装（C API）、EEPROM 仿真、分组对象读写与 DPT 编解码（`knx_dpt.c`）、`third_party/` 内为 OpenKNX/knx V2.4.0 与 OpenKNX/tpuart 1.1.0（GPLv3） |
 | `components/knx_app` | 应用侧参数访问：`knxprod.h`（由 `tools/make_knxprod.py` 从 `KNX_Smart_Panel_720.h` 生成）、未编程时使用 XML 默认参数镜像 |
 | `components/wifi_hosted` | 协处理器电源管理（EN）、Wi-Fi STA（扫描/连接/重连/凭据 NVS）、协处理器芯片与固件信息（`wifi_hosted_cp_info`） |
 | `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`） |
-| `components/font_storage` | W25Q128 上的 LittleFS 卷（原始 lfs API + `esp_flash`，卷容量按芯片实际容量（16 MB）建立；容量与旧卷不符时自动格式化并重新灌入字库），开机把内部 `/littlefs/fonts` 同步到 W25Q128（大小 + CRC32 校验），提供按需读字形与 `font_storage_write_file()` |
+| `components/font_storage` | W25Q128 上的 LittleFS 卷（原始 lfs API + `esp_flash`，卷容量按芯片实际容量（16 MB）建立；容量与旧卷不符时自动格式化并重新灌入字库），开机把内部 `/littlefs/fonts`（字库）和 `/littlefs/weather`（天气 Lottie 动画，`.json`）同步到 W25Q128（每个目录各自一份大小 + CRC32 清单），提供按需读字形、`font_storage_open()` 读动画 JSON 与 `font_storage_write_file()` |
 | `components/resource_manager` | `font_manager.c`：把 W25Q128 注册成 LVGL 文件驱动 `L:`（按需读取字形），并给每个字体内置字形位图缓存（512 项 LRU，A8 mask 存 PSRAM） |
 | `components/system_service` | `sys_storage.c`：挂载内部 `littlefs` 分区到 `/littlefs` |
 | `components/board_fl7702ni` / `board_w25q128` | 屏 + 触摸驱动 / 外部 SPI flash 驱动（引脚均来自 Kconfig） |
 | `KNX_Smart_Panel_720.xml` `.h` `.knxprod` | ETS 产品数据库（OpenKNXproducer 输入 / 生成物） |
 | `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
-| `resources/` | `fs/`（字库 + 提示音，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
+| `resources/` | `fs/`（字库 + 提示音 + `weather/*.json` 天气动画，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
 | `tools/` | `build_littlefs.py`（资源镜像）、`gen_device_model.py`（XML → 设备模型）、`make_knxprod.py`（.h → knxprod.h）、`gen_fonts.ps1`（从 Noto Sans SC 生成 LVGL 字库） |
 | `partitions.csv` | nvs 0x9000/24K、phy_init 0xf000/4K、factory 0x10000/4M、littlefs 0x410000/8M |
 
@@ -64,12 +66,26 @@
 5. `ui_core_init()` → `ui_nav_init()` → `ui_pages_init()` → `ui_nav_goto("home")`
 6. `knx_service_start()` 创建 `knx_stack` 任务（PSRAM 栈），并跑 `knx_selftest_task`（KNX / 设备模型自检）
 7. `wifi_hosted_init()` 只把协处理器 EN 拉低（断电）；`radio_restore_task` 2 s 后按 NVS 里保存的开关状态启动 Wi-Fi / 蓝牙
-8. 等首帧渲染后打开背光（80%），打印 `Phase 3 boot complete, fw=..., heap: internal ... / PSRAM ...`
+8. `weather_service_start()` 起 `weather` 任务（PSRAM 栈）：等 Wi-Fi 连上 → SNTP 对时 → 请求 Open-Meteo（见第 6 节）
+9. 等首帧渲染后打开背光（80%），打印 `Phase 3 boot complete, fw=..., heap: internal ... / PSRAM ...`
 
 ## 4. 界面
 
-* 页面由 `KNX_Smart_Panel_720.xml` 决定：`home`（首页环境项 + 4 个功能入口）、`page1..n`
+* 页面由 `KNX_Smart_Panel_720.xml` 决定：`home`（天气卡片 + 首页环境项 + 4 个功能入口）、`page1..n`
   （每个 XML 功能页一个，单通道或 Icon 宫格）、`channel`（从功能页 `ui_nav_push` 进入的设备控制页）。
+* 首页天气卡片（`gui/ui_pages/ui_weather_card.c`，位于「环境」之上）：
+  * 左上定位图标 + ETS「地点经纬度设置」（`Latitude_longitude_setting_location`，默认 `Beijing, China`），
+    大号当前温度（`th->font.number`），两行说明（`今天天气阴` + `比昨天高 2.9° ↑`），
+    右上角是当前天气的 **Lottie 矢量动画**（`gui/ui_widgets/ui_lottie.c` + LVGL 自带 ThorVG，
+    动画文件在 W25Q128 的 `/weather/weather_{sunny,partly_cloudy,cloudy,rainy,snowy,thunderstorm,foggy,windy}.json`）；
+  * 第二行两个子卡：紫外线（`弱/中等/强/很强`）、微尘 PM2.5（`优/良/轻度/重度`），文字与卡片底色按等级着色；
+  * 第三行三个子卡：体感温度、湿度、风向风速（风向中文 `北风 … 西北风`，`m/s`）；
+  * 数据来自 `weather_service`（`UI_EVENT_WEATHER` 触发刷新）；没有数据时显示占位文本
+    （`暂无天气数据` / `等待 Wi-Fi 联网后自动更新`），数据一到自动切到真实数值与对应动画；
+  * 动画由自己的定时器按 **12 fps** 渲染（`lv_lottie` 自带的 `lv_anim` 会在每个 LVGL 动画 tick
+    ——8 ms 刷新周期下最多 125 次/秒——重画，太占 CPU 并拖慢滑动），不可见时不渲染；
+    离开首页时卡片连同动画对象、帧缓冲、JSON 缓冲一起释放。
+* 主题切换（`ui_nav` 的 `theme_changed_cb` → `rebuild_all()`）会重建当前页面，天气卡片随之按新配色重建。
 * 底部导航栏（`ui_navigation`，最多 8 项 = 首页 + 7 个功能页）只列出 XML 功能页里
   `Show_in_bottom_menu`（ETS「是否在屏幕下菜单栏显示」）为使能的页面。
   * 不使能的页面不占菜单栏位置：由功能页图标（81..95）或首页「快捷功能」等链接打开时走
@@ -91,7 +107,7 @@
   因此拉到最小/最大值时旋钮仍是完整圆形（旧实现旋钮会超出滑块边界被父容器裁成半圆）；
   `ui_slider` 根部再预留旋钮半径 + 投影的高度，旋钮与投影都落在卡片内、不会压到上面的标签行。
 * 跨任务通信统一走 `ui_event_post()` → UI 任务内 `ui_event_dispatch()`，事件类型见 `ui_core/include/ui_event.h`
-  （`UI_EVENT_KNX_STATUS`、`UI_EVENT_WIFI_STATUS`、`UI_EVENT_BT_STATUS`、`UI_EVENT_DEVICE_VALUE` …）。
+  （`UI_EVENT_KNX_STATUS`、`UI_EVENT_WIFI_STATUS`、`UI_EVENT_BT_STATUS`、`UI_EVENT_WEATHER`、`UI_EVENT_DEVICE_VALUE` …）。
 
 ## 5. KNX
 
@@ -110,6 +126,16 @@
   `esp_hosted_init()/connect_to_slave()`；两个开关都关闭后释放并断电。
 * Wi-Fi：`esp_wifi` / `esp_netif`（经 `esp_wifi_remote` 走 SDIO），扫描列表 `wifi_hosted_ap()`，
   连接失败按 `CONFIG_WIFI_HOSTED_MAX_RETRY` 重试后暂停。
+* 天气（`components/weather_service`）：Wi-Fi 连上后用 `esp_netif_sntp` 对时（HTTPS 证书校验需要正确时间），
+  再请求两个无需 API key 的接口（HTTPS + `esp_crt_bundle_attach`，`esp_http_client`）：
+  * `api.open-meteo.com/v1/forecast` — `current` 温度/体感/湿度/天气码/风向风速/昼夜 + `daily` 今日与昨日
+    最高/最低温、今日紫外线（`past_days=1&forecast_days=1`）；
+  * `air-quality-api.open-meteo.com/v1/air-quality` — 当前 PM2.5（失败不影响卡片其它字段）。
+  经纬度取自 ETS 参数 `Latitude_in_degrees_0_90 / Latitude_in_minutes_0_59 / Longitude_in_degrees_0_180 /
+  Longitude_in_minutes_0_59` 与南北/东西半球位（默认 `39°56' N 116°20' E`，未编程时用 `dm_xml_param_defaults`
+  里的 XML 默认值）。WMO 天气码映射到 8 种动画与中文描述；15 分钟刷新一次，失败 60 s 重试，
+  首页显示/切换回来时若数据超过 60 s 也立即刷新。响应是扁平 JSON，用一个只取所需数字/数组的小扫描器解析，
+  不引入 JSON 依赖。请求在 `weather` 任务里跑（PSRAM 栈 8 KB），结果经 `UI_EVENT_WEATHER` 送到界面任务。
 * 蓝牙：hosted BT（`CONFIG_BT_CONTROLLER_DISABLED=y`，控制器在协处理器上），P4 上跑 Bluedroid +
   A2DP Source + AVRCP；`A2DP profile ready` 之后才发起连接；已配对设备直接 paging，连不上才扫描；
   连接成功播放提示音（W25Q128 `/audio/tone.wav`，一次后静音）。
@@ -128,8 +154,9 @@
 
 | 任务 | 栈 | 说明 |
 | :--- | :--- | :--- |
-| `lvgl`（core 1，优先级 5） | 12 KB，**PSRAM** | `xTaskCreatePinnedToCoreWithCaps()`；失败回退内部 RAM |
+| `lvgl`（core 1，优先级 5） | 32 KB，**PSRAM** | `xTaskCreatePinnedToCoreWithCaps()`；失败回退内部 RAM。天气卡片的 Lottie 动画在 LVGL Locker 内由 ThorVG 解析 + 光栅化，需要比普通控件深得多的栈（12 KB 时加载动画会 `Stack protection fault`） |
 | `knx_stack`（优先级 5） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`，自删用 `vTaskDeleteWithCaps()` |
+| `weather`（优先级 3） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`；HTTPS 请求与 JSON 解析，不占 UI 任务时间 |
 | `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off` 的 NVS 写入（`xTaskNotifyGive` 唤醒） |
 | `knx_flash` | 4 KB，内部 RAM | 代理 `/littlefs/knx_eeprom.bin` 读写，4 KB 内部缓冲分块拷贝 |
 | `net_job` / `wifi_scan` / `radio_restore` | 内部 RAM | Wi-Fi / 蓝牙开关动作与开机恢复 |
@@ -143,8 +170,12 @@
 
 | 时刻 | 内部 RAM 空闲 | PSRAM 空闲 |
 | :--- | ---: | ---: |
-| `Phase 3 boot complete` | ≈ 363 KB（最大连续块 312 KB） | 30.99 MB（29.6 MiB） |
-| `heap after radios`（Wi-Fi + Bluedroid 起来后） | ≈ 288 KB（最大连续块 240 KB） | 30.93 MB |
+| `Phase 3 boot complete` | ≈ 325 KB（最大连续块 278 KB） | 30.95 MB |
+| `heap after radios`（Wi-Fi + Bluedroid 起来后） | ≈ 250 KB（最大连续块 200 KB） | 30.88 MB |
+
+（启用 ThorVG/Lottie 后内部 RAM 比之前少了约 37 KB：ThorVG 的静态数据 + LVGL 的 SW 绘制线程栈
+`CONFIG_LV_DRAW_THREAD_STACK_SIZE=32768` —— ThorVG 打开时 LVGL 要求该栈至少 32 KB。HTTPS 的
+TLS 会话还会临时占用约 50 KB 内部 RAM，请求结束即释放。）
 
 PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆（控件/样式/绘制层，`lv_mem_psram.c`）、
 提示音 64 KB、两个任务栈 20 KB、字形位图缓存。LVGL 的内存走自定义分配器（PSRAM），
@@ -160,14 +191,19 @@ PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆�
 | 字形位图缓存（`font_manager.c`） | LVGL 的 binfont 每次绘制都从 W25Q128 读压缩位图再解压。加 512 项/字体的 LRU 缓存（解码后的 A8 mask 放 PSRAM）后，滚动时不再有 flash 读取：5 → 16 fps |
 | draw buffer 放内部 SRAM（`ui_core.c`，`UI_DRAW_BUF_LINES 24`） | CPU 写 PSRAM 实测只有约 60 MB/s，写内部 SRAM 约 1 GB/s。两份 24 行 RGB565 缓冲区（各 34.5 KB）放内部 SRAM 渲染，再由 PPA 旋转/转 RGB888 写入 PSRAM 帧缓冲：16 → 35 fps；同时 PPA 读内部 SRAM 也比读 PSRAM 快 3 倍（单块 720×120：3.7 ms → 0.31 ms/23k px） |
 | 设置面板只更新变化的标签 | `label_set_if_changed()`：每秒刷新的 10 个标签文本不变时不 `lv_label_set_text`，避免无谓的整块重绘 |
-| LVGL 堆放 PSRAM（`components/ui_core/lv_mem_psram.c`） | `CONFIG_LV_USE_CUSTOM_MALLOC=y`，`lv_malloc_core/realloc/free` 用 `heap_caps_*` 从 PSRAM 分配：内部 RAM 回收约 71 KB（控件、样式、绘制层都不再占用内部 RAM）。滚动的软件渲染因此略慢约 10%（46 → 40 fps @32 行 / 35 fps @24 行），换来内部 RAM 余量回到优化前的水平 |
+| LVGL 堆放 PSRAM（`gui/ui_core/lv_mem_psram.c`） | `CONFIG_LV_USE_CUSTOM_MALLOC=y`，`lv_malloc_core/realloc/free` 用 `heap_caps_*` 从 PSRAM 分配：内部 RAM 回收约 71 KB（控件、样式、绘制层都不再占用内部 RAM）。滚动的软件渲染因此略慢约 10%（46 → 40 fps @32 行 / 35 fps @24 行），换来内部 RAM 余量回到优化前的水平 |
 
 `UI_DRAW_BUF_LINES` 的取舍：每多 8 行 = 2 × 720 × 8 × 2 = 23 KB 内部 RAM，帧率约 +5 fps
 （24 行 35 fps / 288 KB 空闲；32 行 40 fps / 264 KB 空闲）。
 
+天气动画（`ui_lottie.c`）不在 LVGL 的动画定时器里重画：`lv_lottie` 自带的 `lv_anim` 每个动画 tick
+（`LV_DEF_REFR_PERIOD` = 8 ms，最多 125 次/秒）都会重新解析/光栅化一帧；这里改用独立定时器按 12 fps
+渲染 120×120 的 ARGB8888 画布（ThorVG 直接画进 `lv_draw_buf`，再用 `lv_image_cache_drop()` +
+`lv_obj_invalidate()` 让 LVGL 重画该区域），对象不可见时跳过渲染，实测 120 帧/10 s（12 fps 准点）。
+
 其它相关调整：DPI 时钟 50 → 60 MHz（帧率 65 → 78 Hz，且不再被 HAL 修正为 48 MHz）；
 `CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT` 保持 1（试过 2，无收益）；卡片阴影保持 12 px（去掉只多 ~15%）。
-`lv_mem_psram.c` 的符号在 `components/ui_core/CMakeLists.txt` 里用
+`lv_mem_psram.c` 的符号在 `gui/ui_core/CMakeLists.txt` 里用
 `-Wl,--undefined=lv_mem_init` 锚定——LVGL 的静态库排在 ui_core 之前，否则该目标文件不会被链接进来。
 
 ## 8. 编译、资源镜像与烧录
@@ -180,7 +216,7 @@ cd ESP32P4
 . .\idf_env.ps1
 idf.py build
 
-# 内部资源镜像（fonts + audio；需要系统 python 且装有 littlefs 包）
+# 内部资源镜像（fonts + audio + weather；需要系统 python 且装有 littlefs 包）
 python tools\build_littlefs.py --src resources\fs --output resources\littlefs.bin --size 8M
 ```
 
@@ -215,6 +251,7 @@ ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `
 | Wi-Fi | `WIFI_HOSTED_SSID`/`PASSWORD`（默认空，通过界面设置）、`WIFI_HOSTED_MAX_RETRY` |
 | Bluetooth audio | `BT_AUDIO_DEVICE_NAME`（默认 `KNX_Panel_720`）、`BT_AUDIO_SCAN_ON_BOOT` |
 | Font storage | `FONT_STORAGE_VERIFY_ON_BOOT`（开机会校验 W25Q128 字库 CRC32） |
+| LVGL | `LV_USE_LOTTIE` / `LV_USE_THORVG` / `LV_USE_THORVG_INTERNAL` / `LV_USE_VECTOR_GRAPHIC`（`sdkconfig.defaults` 已打开，天气卡片动画用；改动 `LV_DRAW_THREAD_STACK_SIZE` 需 ≥ 32 KB） |
 
 ## 10. 日志与自检
 
@@ -228,6 +265,8 @@ I (13547) app_main: heap: internal 361859 B free (largest block 319488 B), PSRAM
 I (13945) knx_service: self-test PASSED: ... PA=15.15.255 configured=0 online=0 KOs=0 EEPROM=32768 bytes
 I (17360) wifi_hosted: co-processor: ESP32 (chip id 0x0000), ESP-Hosted 3.1.0
 I (21011) app_main: heap after radios: internal 286903 B free (largest 241664 B), PSRAM 30679788 B free
+I (24581) weather: weather updated for Beijing, China (39.933, 116.333): -1.0 C, feels -6.0 C, 30 %, wind
+    2.6 m/s from 5 deg, code 3, 今天天气阴, today -6.4..4.6 C (yesterday max 1.7 C), UV 2.5, PM2.5 299.0 (ok)
 ```
 
 * `knx_service: self-test`：DPT 编解码往返 + 栈/平台状态；`device_model: ... self-test`：XML 模型与 ETS 参数自检。

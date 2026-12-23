@@ -218,6 +218,19 @@ const dm_ui_page_t *dm_ui_page(int index);
 /* Associated_function_1..4: 0 = none, 1..80 channel, 81..95 linked page. */
 uint8_t dm_ui_nav_function(int index);
 
+/* Panel position, read from the ETS "地点经纬度设置" parameters (latitude and
+ * longitude in degrees and minutes plus the hemisphere bits) together with the
+ * location text. The home weather card asks Open-Meteo for this position. The
+ * XML defaults are 39°56' N 116°20' E, "Beijing, China" (also used while the
+ * device has not been programmed by ETS). */
+typedef struct {
+    float latitude;   /* degrees, south is negative */
+    float longitude;  /* degrees, west is negative */
+    char name[24];    /* location text of the parameter, may be empty */
+} dm_ui_location_t;
+
+void dm_ui_location(dm_ui_location_t *out);
+
 /* Exercises the model locally (write -> read back) and reports KNX state. */
 bool device_model_selftest(void);
 

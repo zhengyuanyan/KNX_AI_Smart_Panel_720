@@ -13,6 +13,17 @@ Directory layout of the internal resource image ("littlefs" partition):
                           44.1 kHz 16-bit mono/stereo WAV here, rebuild this
                           image and reflash to change the sound; without any
                           tone file the built-in melody from melody.c is used.
+  /weather/weather_*.json Lottie animations of the home page weather card
+                          (8 files, 2.4 - 9.6 KB each: sunny, partly_cloudy,
+                          cloudy, rainy, snowy, thunderstorm, foggy, windy;
+                          96x96, 30 fps, 60 frames = 2 s loop). They are copied
+                          to the external W25Q128 LittleFS volume as
+                          /weather/weather_*.json at boot (same size + CRC32
+                          manifest scheme as the fonts, one manifest per
+                          directory) and played by gui/ui_widgets/ui_lottie.c
+                          (ThorVG) at 12 fps. Rebuild this image and reflash to
+                          change or add an animation; the firmware only looks
+                          up the eight names above.
 
 Character coverage of all three files (23,205 code points each, RLE compressed,
 no kerning, generated from Noto Sans SC Regular plus one glyph from DejaVu Sans):
@@ -45,9 +56,10 @@ no kerning, generated from Noto Sans SC Regular plus one glyph from DejaVu Sans)
   missing character falls back to the built-in LVGL font/placeholder, so a
   different string never requires re-flashing a font.
 
-Storage: the three files use 8,034,216 bytes of the 16 MB W25Q128 LittleFS
-volume (1,971 of 4,096 blocks, about 7.8 MB left, room for the temp copy plus
-the tone). The volume size is taken from the chip capacity read at boot, so the
+Storage: the three font files use 8,034,216 bytes of the 16 MB W25Q128 LittleFS
+volume, the tone 63,548 bytes and the weather animations 45,727 bytes (the
+whole volume is 16,384 KB, 8,356 KB of it free). The volume size is taken from
+the chip capacity read at boot, so the
 8 MB W25Q64 of the previous board revision also works; there the volume is
 nearly full and an update of an existing font removes the stored copy first
 (the next boot restores it from this internal /fonts image if power is lost in
@@ -55,21 +67,25 @@ between). After the W25Q64 -> W25Q128 change the first boot formats the new
 16 MB volume once (LittleFS rejects a volume formatted for another capacity)
 and provisions all fonts again from this internal image.
 
-At boot the firmware verifies the font files stored on the external W25Q128 SPI
-flash (LittleFS volume, managed by components/font_storage) against a manifest
-with size and CRC32. Missing, outdated or damaged files are copied from this
-internal /fonts directory to the W25Q128 through a temporary file, verified by
-reading it back and atomically renamed into place. LVGL then loads the fonts
-from the W25Q128 (drive L:) and reads each glyph bitmap from the flash on demand
-- no font or glyph cache is kept in RAM (only fixed 2 KB read-ahead per open
-font file in PSRAM plus the LittleFS working buffers).
+At boot the firmware verifies the font files (and the weather animations) stored
+on the external W25Q128 SPI flash (LittleFS volume, managed by
+components/font_storage) against a manifest with size and CRC32 - one manifest
+per directory (/fonts/manifest.txt, /weather/manifest.txt). Missing, outdated
+or damaged files are copied from this internal directory to the W25Q128 through
+a temporary file, verified by reading it back and atomically renamed into place.
+LVGL then loads the fonts from the W25Q128 (drive L:) and reads each glyph
+bitmap from the flash on demand - no font or glyph cache is kept in RAM (only
+fixed 2 KB read-ahead per open font file in PSRAM plus the LittleFS working
+buffers). The weather JSONs are read into a PSRAM buffer when the card switches
+to another weather animation.
 
 Measured on the panel (W25Q128, SPI2, CONFIG_BOARD_W25Q128_SPI_FREQ_MHZ):
   first boot after flashing new fonts : 8 MB are provisioned (one time, the
                                         fonts appear afterwards)
   every later boot                    : CRC check + LVGL font load (a few
-                                        seconds; see the boot log summary
-                                        "font check: ... (xxxx ms)")
+                                        seconds; see the boot log summaries
+                                        "/fonts check: ... (xxxx ms)" and
+                                        "/weather check: ... (xxxx ms)")
   set CONFIG_FONT_STORAGE_VERIFY_ON_BOOT=n to skip the 9 s CRC pass
   (file sizes are still checked; font_storage_verify_and_repair() can be
   called at runtime instead)

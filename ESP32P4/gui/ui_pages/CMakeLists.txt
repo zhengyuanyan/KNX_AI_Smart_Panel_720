@@ -6,6 +6,7 @@ idf_component_register(
         "ui_page_home.c"
         "ui_page_function.c"
         "ui_page_channel.c"
+        "ui_weather_card.c"
         "ui_settings_sheet.c"
         "ui_network.c"
     INCLUDE_DIRS "include"
@@ -26,4 +27,5 @@ idf_component_register(
         esp_system
         wifi_hosted
         bt_audio
+        weather_service
 )

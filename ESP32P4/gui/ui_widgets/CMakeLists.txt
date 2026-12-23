@@ -14,6 +14,7 @@ idf_component_register(
         "ui_dialog.c"
         "ui_navigation.c"
         "ui_status_bar.c"
+        "ui_lottie.c"
     INCLUDE_DIRS "include"
     REQUIRES lvgl ui_core
 )

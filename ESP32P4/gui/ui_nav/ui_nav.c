@@ -477,7 +477,7 @@ esp_err_t ui_nav_init(void)
     static const ui_event_type_t k_events[] = {
         UI_EVENT_KNX_STATUS, UI_EVENT_WIFI_STATUS, UI_EVENT_BT_STATUS, UI_EVENT_DEVICE_STATE,
         UI_EVENT_DEVICE_VALUE, UI_EVENT_SYSTEM_VALUE, UI_EVENT_SCENE_ACTIVATED, UI_EVENT_AUDIO_STATE,
-        UI_EVENT_CUSTOM,
+        UI_EVENT_WEATHER, UI_EVENT_CUSTOM,
     };
     for (size_t i = 0; i < sizeof(k_events) / sizeof(k_events[0]); i++) {
         ui_event_subscribe(k_events[i], nav_event_handler, NULL);

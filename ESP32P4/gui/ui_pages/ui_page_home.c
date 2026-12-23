@@ -1,6 +1,8 @@
 /* Home page (id "home"), built from the "Home page" block of the panel
  * configuration (dm_ui_* API: ETS parameter memory when the device is
  * programmed, XML defaults otherwise):
+ *   - the Open-Meteo weather card (ui_weather_card) above the environment
+ *     tiles: position from the ETS latitude / longitude parameters,
  *   - Item 1 / Item 2 "Display function" (HP_IconDisplay): the environment
  *     status shown on the home page (default: 内部温度, 内部湿度) with the
  *     configured description and unit text,
@@ -18,6 +20,8 @@
 #include "device_model.h"
 #include "ui_pages_common.h"
 #include "ui_settings_sheet.h"
+#include "ui_weather_card.h"
+#include "weather_service.h"
 
 #define HOME_TILE_PAD 12 /* tile inner padding */
 #define HOME_TILE_ICON 40
@@ -199,6 +203,15 @@ static uint8_t resolve_field(const dm_ui_home_item_t *item)
     }
     int field_id = dm_field_find(item->device_id, (dm_field_type_t)item->field_type);
     return field_id >= 0 ? (uint8_t)field_id : 0xFF;
+}
+
+static void build_weather(lv_obj_t *root)
+{
+    if (ui_weather_card_create(root) != NULL) {
+        /* The card is on screen: ask for an update when the cached data is
+         * old (weather_service rate-limits the request itself). */
+        weather_service_refresh();
+    }
 }
 
 static void build_environment(lv_obj_t *root)
@@ -465,6 +478,7 @@ static lv_obj_t *home_create(ui_page_t *page, lv_obj_t *parent)
     }
 
     if (scroll != NULL) {
+        build_weather(scroll);
         build_environment(scroll);
         build_navigation_functions(scroll);
         if (s_ctx.item_count == 0 && s_ctx.tile_count == 0) {
@@ -493,6 +507,7 @@ static void home_destroy(ui_page_t *page)
         s_pull_timer = NULL;
     }
     s_scroll = NULL;
+    ui_weather_card_destroy();
     ui_settings_sheet_detach();
     memset(&s_ctx, 0, sizeof(s_ctx));
 }
@@ -501,6 +516,8 @@ static void home_on_show(ui_page_t *page)
 {
     (void)page;
     refresh_all();
+    ui_weather_card_refresh();
+    weather_service_refresh();
 }
 
 static void home_on_event(ui_page_t *page, const ui_event_t *evt)
@@ -511,6 +528,8 @@ static void home_on_event(ui_page_t *page, const ui_event_t *evt)
     }
     if (evt->type == UI_EVENT_DEVICE_VALUE || evt->type == UI_EVENT_DEVICE_STATE) {
         refresh_all();
+    } else if (evt->type == UI_EVENT_WEATHER) {
+        ui_weather_card_refresh();
     }
 }
 

@@ -17,6 +17,7 @@
 #include "device_model.h"
 #include "wifi_hosted.h"
 #include "bt_audio.h"
+#include "weather_service.h"
 
 static const char *TAG = "app_main";
 
@@ -139,6 +140,13 @@ void app_main(void)
     }
     if (xTaskCreate(radio_restore_task, "radio_restore", 6144, NULL, 3, NULL) != pdPASS) {
         ESP_LOGW(TAG, "radio restore task not started");
+    }
+
+    /* Open-Meteo weather of the home page card: waits for the Wi-Fi connection
+     * in the background and refreshes every 15 minutes. */
+    err = weather_service_start();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "weather service not started: %s", esp_err_to_name(err));
     }
 
     // Give the LVGL task time to render the first frame before turning on the panel backlight.

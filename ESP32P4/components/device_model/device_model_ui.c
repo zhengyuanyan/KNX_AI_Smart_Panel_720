@@ -5,6 +5,8 @@
  *   Home page items : Display_function / Display_function_2 (HP_IconDisplay),
  *                     description texts and Temperature_display_units
  *   Navigation      : Associated_function_1..4
+ *   Location        : Latitude / Longitude (hemisphere bits), degrees and
+ *                     minutes of both and the location text (weather card)
  *   Function pages  : Number_of_pages_Max_15 and, per page, the Page module
  *                     instance at DM_XML_PAGE_PARAM_BASE + 48 * (n - 1)
  *
@@ -30,6 +32,7 @@ static int s_home_count;
 static dm_ui_page_t s_pages[DM_UI_PAGE_MAX];
 static int s_page_count;
 static uint8_t s_nav[DM_UI_NAV_COUNT];
+static dm_ui_location_t s_location;
 
 static void copy_text(char *dst, size_t dst_len, const char *src)
 {
@@ -185,6 +188,39 @@ static void load_pages(void)
     }
 }
 
+/* Panel position: "地点经纬度设置" - hemisphere bit, degrees and minutes for both
+ * latitude and longitude and the free text location name. */
+static void load_location(void)
+{
+    memset(&s_location, 0, sizeof(s_location));
+    param_text(Latitude_longitude_setting_location, s_location.name, sizeof(s_location.name));
+
+    uint8_t lat_deg = (uint8_t)ParamLatitude_in_degrees_0_90;
+    uint8_t lat_min = (uint8_t)ParamLatitude_in_minutes_0_59;
+    uint8_t lon_deg = (uint8_t)ParamLongitude_in_degrees_0_180;
+    uint8_t lon_min = (uint8_t)ParamLongitude_in_minutes_0_59;
+    if (lat_deg > 90) {
+        lat_deg = 90;
+    }
+    if (lat_min > 59) {
+        lat_min = 59;
+    }
+    if (lon_deg > 180) {
+        lon_deg = 180;
+    }
+    if (lon_min > 59) {
+        lon_min = 59;
+    }
+    s_location.latitude = (float)lat_deg + (float)lat_min / 60.0f;
+    if (ParamLatitude != 0) { /* 0 = north, 1 = south */
+        s_location.latitude = -s_location.latitude;
+    }
+    s_location.longitude = (float)lon_deg + (float)lon_min / 60.0f;
+    if (ParamLongitude != 0) { /* 0 = east, 1 = west */
+        s_location.longitude = -s_location.longitude;
+    }
+}
+
 static void load_structure(void)
 {
     uint8_t kind = ParamDisplay_function;
@@ -220,9 +256,11 @@ void dm_ui_refresh(void)
     s_page_count = 0;
     s_ets = knx_app_param_is_ets();
     load_structure();
-    ESP_LOGI(TAG, "UI structure from %s: %d home item(s), %d page(s), nav %u/%u/%u/%u",
+    load_location();
+    ESP_LOGI(TAG, "UI structure from %s: %d home item(s), %d page(s), nav %u/%u/%u/%u, location \"%s\" %.4f, %.4f",
              s_ets ? "ETS parameters" : "XML default parameters", s_home_count, s_page_count,
-             (unsigned)s_nav[0], (unsigned)s_nav[1], (unsigned)s_nav[2], (unsigned)s_nav[3]);
+             (unsigned)s_nav[0], (unsigned)s_nav[1], (unsigned)s_nav[2], (unsigned)s_nav[3], s_location.name,
+             (double)s_location.latitude, (double)s_location.longitude);
 }
 
 bool dm_ui_uses_ets(void)
@@ -262,4 +300,11 @@ uint8_t dm_ui_nav_function(int index)
         return 0;
     }
     return s_nav[index];
+}
+
+void dm_ui_location(dm_ui_location_t *out)
+{
+    if (out != NULL) {
+        *out = s_location;
+    }
 }
