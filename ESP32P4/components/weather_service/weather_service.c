@@ -11,6 +11,7 @@
  * the small scanner below; the documents are flat objects of numbers, arrays of
  * numbers and strings, so a full JSON parser would be a lot of flash for
  * nothing. */
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -38,7 +39,7 @@ static const char *TAG = "weather";
 #define WEATHER_WIFI_POLL_MS    2000
 #define WEATHER_TIME_SYNC_WAIT_MS 20000
 #define WEATHER_HTTP_TIMEOUT_MS 15000
-#define WEATHER_BUF_SIZE        3072
+#define WEATHER_BUF_SIZE        4096
 /* Seconds since 2023-11-14: any time below means the clock was never set. */
 #define WEATHER_TIME_VALID      1700000000
 
@@ -170,6 +171,41 @@ static int json_number_array(const char *start, const char *end, const char *key
         v = value_end;
     }
     return count;
+}
+
+/* Extracts the string value of a flat JSON key ("city": "北京市"). Only the
+ * escapes a place name can contain are handled. */
+static bool json_string(const char *json, const char *key, char *out, size_t len)
+{
+    const char *end = json + strlen(json);
+    const char *v = find_value(json, end, key);
+    if (v == NULL) {
+        return false;
+    }
+    v = skip_ws(v, end);
+    if (v >= end || *v != '"') {
+        return false;
+    }
+    v++;
+    size_t pos = 0;
+    while (v < end && *v != '"' && pos + 1 < len) {
+        if (*v == '\\' && v + 1 < end) {
+            char esc = v[1];
+            if (esc == 'u') {
+                v += 6; /* \uXXXX: the zh responses send raw UTF-8 already */
+                continue;
+            }
+            v++;
+            if (esc == 'n' || esc == 'r' || esc == 't') {
+                continue;
+            }
+        }
+        if (v < end) {
+            out[pos++] = *v++;
+        }
+    }
+    out[pos] = '\0';
+    return pos > 0;
 }
 
 /* ---------------- HTTP ---------------- */
@@ -429,6 +465,67 @@ static bool fetch_air_quality(float lat, float lon, float *pm25)
     return true;
 }
 
+/* Chinese place name of a position (reverse geocoding, cached per position):
+ * "北京市西城区" style text for the card header. The ETS location text is used
+ * when it already is Chinese, so the request is only made for ASCII names. */
+static bool location_is_chinese(const char *text)
+{
+    for (const char *p = text; *p != '\0'; p++) {
+        if ((unsigned char)*p >= 0x80) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static char s_zh_location[48];
+static float s_zh_lat;
+static float s_zh_lon;
+static bool s_zh_valid;
+
+static bool reverse_geocode_zh(float lat, float lon, char *out, size_t len)
+{
+    if (s_zh_valid && fabsf(s_zh_lat - lat) < 0.01f && fabsf(s_zh_lon - lon) < 0.01f) {
+        snprintf(out, len, "%s", s_zh_location);
+        return s_zh_location[0] != '\0';
+    }
+    char url[192];
+    snprintf(url, sizeof(url),
+             "https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=%.4f&longitude=%.4f"
+             "&localityLanguage=zh",
+             (double)lat, (double)lon);
+    if (http_get(url, s_http_buf, WEATHER_BUF_SIZE) < 0) {
+        return false;
+    }
+    char city[24] = {0};
+    char locality[24] = {0};
+    char subdivision[24] = {0};
+    json_string(s_http_buf, "city", city, sizeof(city));
+    json_string(s_http_buf, "locality", locality, sizeof(locality));
+    json_string(s_http_buf, "principalSubdivision", subdivision, sizeof(subdivision));
+
+    char text[48];
+    if (city[0] != '\0' && locality[0] != '\0' && strcmp(city, locality) != 0) {
+        snprintf(text, sizeof(text), "%s%s", city, locality);
+    } else if (city[0] != '\0') {
+        snprintf(text, sizeof(text), "%s", city);
+    } else if (subdivision[0] != '\0') {
+        snprintf(text, sizeof(text), "%s", subdivision);
+    } else {
+        text[0] = '\0';
+    }
+    if (text[0] == '\0') {
+        return false;
+    }
+    snprintf(s_zh_location, sizeof(s_zh_location), "%s", text);
+    s_zh_lat = lat;
+    s_zh_lon = lon;
+    s_zh_valid = true;
+    snprintf(out, len, "%s", text);
+    ESP_LOGI(TAG, "position name: %s", text);
+    return true;
+}
+
 static bool update_once(void)
 {
     dm_ui_location_t loc;
@@ -457,7 +554,17 @@ static bool update_once(void)
     if (!parse_forecast(s_http_buf, &fresh)) {
         return false;
     }
-    snprintf(fresh.location, sizeof(fresh.location), "%s", loc.name);
+    fresh.location[0] = '\0';
+    if (location_is_chinese(loc.name)) {
+        snprintf(fresh.location, sizeof(fresh.location), "%s", loc.name);
+    } else {
+        char zh[sizeof(fresh.location)];
+        if (reverse_geocode_zh(lat, lon, zh, sizeof(zh))) {
+            snprintf(fresh.location, sizeof(fresh.location), "%s", zh);
+        } else {
+            snprintf(fresh.location, sizeof(fresh.location), "%s", loc.name);
+        }
+    }
     if (fresh.location[0] == '\0') {
         snprintf(fresh.location, sizeof(fresh.location), "%.2f, %.2f", (double)lat, (double)lon);
     }

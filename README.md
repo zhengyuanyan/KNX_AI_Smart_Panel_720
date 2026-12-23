@@ -28,9 +28,13 @@
 | `ESP32P4/gui/ui_pages` `ui_widgets` `ui_nav` | 页面（含首页天气卡片）、控件（含 Lottie 动画）、导航、状态栏、网络设置 |
 | `ESP32P4/components/knx_service` | KNX 协议栈封装 + EEPROM 仿真 + 分组对象绑定（`third_party/` 内为 OpenKNX/knx、OpenKNX/tpuart，GPLv3） |
 | `ESP32P4/components/device_model` | 由 `KNX_Smart_Panel_720.xml` 生成的房间/设备/字段模型 |
-| `ESP32P4/components/weather_service` | Open-Meteo 天气（ETS 经纬度 → 当前天气/今天昨天温差/紫外线/PM2.5） |
+| `ESP32P4/components/weather_service` | Open-Meteo 天气（ETS 经纬度 → 当前天气/今天昨天温差/紫外线/PM2.5，中文地名反向地理编码） |
 | `ESP32P4/components/wifi_hosted` | 协处理器电源管理（EN）+ Wi-Fi STA + 协处理器信息查询 |
-| `ESP32P4/components/bt_audio` | hosted BT + Bluedroid + A2DP Source + 提示音（`tone.c`，W25Q128 `/audio/tone.wav`） |
+| `ESP32P4/components/bt_audio` | hosted BT + Bluedroid + A2DP Source + 提示音（`tone.c`，W25Q128 `/audio/tone.wav`）+ PCM 源钩子 |
+| `ESP32P4/components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（esp_codec_dev） |
+| `ESP32P4/components/sd_card` | SD 卡（SPI3 + FATFS，CD/电源使能 GPIO） |
+| `ESP32P4/components/audio_manager` | 音频输出路由（本机 / 蓝牙 A2DP）、音量、重采样与环形缓冲 |
+| `ESP32P4/components/mp3_player` | SD 卡 MP3 播放（`esp_audio_codec` 解码 + ID3） |
 | `ESP32P4/components/font_storage` `board_*` | W25Q128 (LittleFS) 字库 + 天气动画存储、MIPI-DSI 屏、触摸、SPI 屏驱动 |
 | `ESP32P4/KNX_Smart_Panel_720.xml` | ETS 产品数据库（OpenKNXproducer 输入） |
 | `ESP32P4/build.ps1` `pack_baggages.ps1` | XML → `.knxprod` / `.h` / 设备模型 的构建脚本 |
@@ -40,13 +44,16 @@
 ## 功能
 
 * 720×720 LVGL 界面：首页/房间/设备/功能页，自适应布局，浅色/深色主题，无触控熄屏（时间存 NVS）。
-* 首页天气卡片：位置与经纬度取自 ETS（`地点经纬度设置`），Wi-Fi 联网后由 Open-Meteo 取当前天气、
-  今日/昨日温差、紫外线、PM2.5、体感/湿度/风，配合 W25Q128 上的 Lottie 矢量天气动画（12 fps，
-  ThorVG），每 15 分钟刷新。
+* 首页天气卡片：位置与经纬度取自 ETS（`地点经纬度设置`，中文地名由反向地理编码得到），Wi-Fi 联网后由
+  Open-Meteo 取当前天气、今日/昨日温差、紫外线、PM2.5、体感/湿度/风，配合 W25Q128 上的 Lottie
+  矢量天气动画（12 fps，ThorVG），每 15 分钟刷新。
+* 首页音乐播放卡片（天气卡片右侧）：SD 卡上的 MP3 本地播放（`esp_audio_codec` 解码，ID3 标题/歌手，
+  进度/上一首/播放暂停/下一首/音量），输出可在**本机扬声器（ES8389 + TC8002D）**与**蓝牙 A2DP 音箱**
+  之间切换；音频缓冲全部在 PSRAM。
 * KNX：TP1（TPUart）设备，支持 ETS 下载/编程、编程模式按钮 + LED 指示、分组对象读写、参数读取。
 * 网络：设置页 Wi-Fi 开关 + AP 扫描 + 密码软键盘；蓝牙开关 + 配对/附近设备列表（可取消配对），
   配对设备自动回连；标题栏图标按最近使用排序；Wi-Fi/蓝牙开关状态掉电保持。
-* 蓝牙音频：A2DP Source，连接后播放 W25Q128 上的提示音 `/audio/tone.wav`。
+* 蓝牙音频：A2DP Source，连接后播放 W25Q128 上的提示音 `/audio/tone.wav`，并可作为音乐播放器的输出。
 * 协处理器按需上电：Wi-Fi/蓝牙都关闭时 ESP32-PICO-D4 保持关断（P4 GPIO27 拉低）。
 
 ## 编译
@@ -102,7 +109,9 @@ cd ESP32P4
 | KNX SAVE / 编程按钮 | GPIO52 / GPIO49 | 均低有效 |
 | MIPI-DSI 屏 | 见 `board_fl7702ni` | 720×720，PPA 硬件旋转 |
 | 触摸 FT6336U | I2C | `board_touch_ft5x06` |
-| W25Q128 字库盘 | SPI2 | LittleFS 卷，存 LVGL 字库与提示音 |
+| W25Q128 字库盘 | SPI2 | LittleFS 卷，存 LVGL 字库、提示音与天气动画 |
+| 音频 ES8389 | I2C: GPIO19/18，I2S: GPIO17/16/14/15 | MCLK/SCLK/LRCK/DSDIN；TC8002D SHUTDOWN = GPIO20（高 = 开） |
+| SD 卡（SPI3） | MOSI GPIO44、MISO GPIO39、SCLK GPIO43、CS GPIO42 | 即 SD 的 CMD/DAT0/CLK/DAT3；CD = GPIO45（低有效），电源使能 = GPIO46。**不能用 SDMMC**：P4 两个 SDMMC slot 共用一个时钟分频器，slot 1 是协处理器 SDIO |
 
 ## 第三方组件
 
@@ -110,4 +119,6 @@ cd ESP32P4
   （`ESP32P4/components/knx_service/third_party/`，**GPLv3**，各自附带 LICENSE）
 * [LVGL](https://github.com/lvgl/lvgl)（MIT）、[littlefs](https://github.com/littlefs-project/littlefs)（BSD-3）
 * [espressif/esp_hosted](https://github.com/espressif/esp-hosted) 3.1.0（Apache-2.0 / GPL-2.0 双许可）
+* [espressif/esp_codec_dev](https://github.com/espressif/esp-adf) 1.6.2（ES8389 驱动，Espressif Modified MIT）
+* [espressif/esp_audio_codec](https://github.com/espressif/esp-adf) 2.7.0（MP3 解码，Espressif Modified MIT）
 * 字库由 Noto Sans SC Regular 生成（SIL OFL 1.1）

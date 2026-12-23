@@ -63,7 +63,7 @@ typedef struct {
     float today_min_c;
     float yesterday_max_c;
     char summary[40];        /* e.g. "今天天气多云" */
-    char location[32];       /* location text of the ETS parameters */
+    char location[48];       /* location text of the ETS parameters (Chinese) */
     int64_t updated_ms;      /* esp_timer time of the last successful update */
 } weather_data_t;
 

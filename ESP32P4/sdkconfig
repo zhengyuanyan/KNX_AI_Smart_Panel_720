@@ -1328,6 +1328,31 @@ CONFIG_UI_DISPLAY_ROTATION_180=y
 # end of UI Core
 
 #
+# Board: ES8389 audio codec + TC8002D amplifier
+#
+# default:
+CONFIG_BOARD_ES8389_I2C_PORT=0
+# default:
+CONFIG_BOARD_ES8389_I2C_SDA_GPIO=19
+# default:
+CONFIG_BOARD_ES8389_I2C_SCL_GPIO=18
+# default:
+CONFIG_BOARD_ES8389_MCLK_GPIO=17
+# default:
+CONFIG_BOARD_ES8389_SCLK_GPIO=16
+# default:
+CONFIG_BOARD_ES8389_DSDIN_GPIO=15
+# default:
+CONFIG_BOARD_ES8389_LRCK_GPIO=14
+# default:
+CONFIG_BOARD_ES8389_ASDOUT_GPIO=13
+# default:
+CONFIG_BOARD_ES8389_PA_SHUTDOWN_GPIO=20
+# default:
+CONFIG_BOARD_ES8389_PA_SHUTDOWN_LEVEL=1
+# end of Board: ES8389 audio codec + TC8002D amplifier
+
+#
 # Board: FL7702NI 720x720 MIPI DSI panel
 #
 CONFIG_BOARD_LCD_PWR_GPIO=22
@@ -1398,6 +1423,46 @@ CONFIG_KNX_PROG_BUTTON_GPIO=49
 CONFIG_KNX_PROG_LED_GPIO=-1
 CONFIG_KNX_EEPROM_PATH="/littlefs/knx_eeprom.bin"
 # end of KNX Service (OpenKNX/knx V2.4.0 + OpenKNX/tpuart 1.1.0)
+
+#
+# Board: SD card (SPI mode)
+#
+
+#
+# The SD card runs over SPI, not SDMMC: the SDMMC host controller of the
+#
+
+#
+# ESP32-P4 has a single clock divider shared by both slots, so a card on
+#
+
+#
+# slot 0 and the ESP-Hosted SDIO link to the ESP32-PICO-D4 (slot 1) cannot
+#
+
+#
+# run at the same time. SPI leaves the SDIO co-processor link untouched.
+#
+
+#
+# Wiring: SD CMD (DI) = MOSI, SD DAT0 (DO) = MISO, SD CLK = SCLK, SD DAT3 = CS
+#
+# CONFIG_SD_CARD_SPI_BUS_2 is not set
+CONFIG_SD_CARD_SPI_BUS_3=y
+CONFIG_SD_CARD_CS_GPIO=42
+CONFIG_SD_CARD_MOSI_GPIO=44
+CONFIG_SD_CARD_MISO_GPIO=39
+CONFIG_SD_CARD_SCLK_GPIO=43
+CONFIG_SD_CARD_CD_GPIO=45
+# default:
+CONFIG_SD_CARD_CD_ACTIVE_LOW=y
+CONFIG_SD_CARD_PWR_EN_GPIO=46
+# default:
+CONFIG_SD_CARD_PWR_EN_LEVEL=1
+CONFIG_SD_CARD_MAX_FREQ_KHZ=10000
+# default:
+CONFIG_SD_CARD_INTERNAL_PULLUP=y
+# end of Board: SD card (SPI mode)
 
 #
 # Panel Wi-Fi (ESP-Hosted over SDIO)
@@ -3438,10 +3503,8 @@ CONFIG_FATFS_CODEPAGE_437=y
 CONFIG_FATFS_CODEPAGE=437
 # default:
 CONFIG_FATFS_MAX_LFN=255
-# default:
-CONFIG_FATFS_API_ENCODING_ANSI_OEM=y
-# default:
-# CONFIG_FATFS_API_ENCODING_UTF_8 is not set
+# CONFIG_FATFS_API_ENCODING_ANSI_OEM is not set
+CONFIG_FATFS_API_ENCODING_UTF_8=y
 # default:
 CONFIG_FATFS_FS_LOCK=0
 # default:
@@ -4768,6 +4831,84 @@ CONFIG_WL_SECTOR_SIZE_4096=y
 # default:
 CONFIG_WL_SECTOR_SIZE=4096
 # end of Wear Levelling
+
+#
+# Audio Codec Configuration
+#
+
+#
+# Audio Decoder Configuration
+#
+# CONFIG_AUDIO_DECODER_AAC_SUPPORT is not set
+CONFIG_AUDIO_DECODER_MP3_SUPPORT=y
+# CONFIG_AUDIO_DECODER_G711_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_AMRNB_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_AMRWB_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_FLAC_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_OPUS_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_VORBIS_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_ADPCM_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_ALAC_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_PCM_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_SBC_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_LC3_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_G722_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_G726_SUPPORT is not set
+# CONFIG_AUDIO_DECODER_MS_ADPCM_SUPPORT is not set
+# end of Audio Decoder Configuration
+
+#
+# Audio Simple Decoder Configuration
+#
+# CONFIG_AUDIO_SIMPLE_DEC_WAV_SUPPORT is not set
+# CONFIG_AUDIO_SIMPLE_DEC_M4A_SUPPORT is not set
+# CONFIG_AUDIO_SIMPLE_DEC_TS_SUPPORT is not set
+# CONFIG_AUDIO_SIMPLE_DEC_OGG_SUPPORT is not set
+# end of Audio Simple Decoder Configuration
+
+#
+# Audio Encoder Configuration
+#
+# CONFIG_AUDIO_ENCODER_AAC_SUPPORT is not set
+# CONFIG_AUDIO_ENCODER_G711_SUPPORT is not set
+# CONFIG_AUDIO_ENCODER_AMRNB_SUPPORT is not set
+# CONFIG_AUDIO_ENCODER_AMRWB_SUPPORT is not set
+# CONFIG_AUDIO_ENCODER_OPUS_SUPPORT is not set
+# CONFIG_AUDIO_ENCODER_ADPCM_SUPPORT is not set
+# CONFIG_AUDIO_ENCODER_ALAC_SUPPORT is not set
+# CONFIG_AUDIO_ENCODER_PCM_SUPPORT is not set
+# CONFIG_AUDIO_ENCODER_SBC_SUPPORT is not set
+# CONFIG_AUDIO_ENCODER_LC3_SUPPORT is not set
+# CONFIG_AUDIO_ENCODER_G722_SUPPORT is not set
+# CONFIG_AUDIO_ENCODER_G726_SUPPORT is not set
+# CONFIG_AUDIO_ENCODER_MS_ADPCM_SUPPORT is not set
+# end of Audio Encoder Configuration
+# end of Audio Codec Configuration
+
+#
+# Audio Codec Device Configuration
+#
+# default:
+# CONFIG_CODEC_I2C_BACKWARD_COMPATIBLE is not set
+# CONFIG_CODEC_ES8311_SUPPORT is not set
+# CONFIG_CODEC_ES7210_SUPPORT is not set
+# CONFIG_CODEC_ES7243_SUPPORT is not set
+# CONFIG_CODEC_ES7243E_SUPPORT is not set
+# CONFIG_CODEC_ES8156_SUPPORT is not set
+# CONFIG_CODEC_AW88298_SUPPORT is not set
+CONFIG_CODEC_ES8389_SUPPORT=y
+# CONFIG_CODEC_ES8374_SUPPORT is not set
+# CONFIG_CODEC_ES8388_SUPPORT is not set
+# CONFIG_CODEC_TAS5805M_SUPPORT is not set
+# default:
+# CONFIG_CODEC_ZL38063_SUPPORT is not set
+# default:
+# CONFIG_CODEC_CJC8910_SUPPORT is not set
+# default:
+# CONFIG_CODEC_DUMMY_SUPPORT is not set
+# default:
+# CONFIG_CODEC_DATA_ADC_SUPPORT is not set
+# end of Audio Codec Device Configuration
 
 CONFIG_ESP_HOSTED=y
 # default:

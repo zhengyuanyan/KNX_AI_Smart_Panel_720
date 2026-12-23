@@ -24,6 +24,7 @@ typedef enum {
     UI_EVENT_SYSTEM_VALUE, /* panel object (dm_system_t) changed, id = dm_system_t */
     UI_EVENT_SCENE_ACTIVATED,
     UI_EVENT_AUDIO_STATE,
+    UI_EVENT_MUSIC,          /* value: mp3_player_state_t, aux: 1 = track changed */
     UI_EVENT_WIFI_SCAN_DONE, /* value = number of access points found */
     UI_EVENT_BT_STATUS,      /* value: bit0 = BT on, bit1 = connected, bit2 = streaming */
     UI_EVENT_WEATHER,        /* value: 1 = last Open-Meteo update succeeded, aux = weather_kind_t */

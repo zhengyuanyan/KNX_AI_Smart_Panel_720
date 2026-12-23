@@ -15,8 +15,9 @@
 extern "C" {
 #endif
 
-/* Builds the card inside `parent` and fills in the cached weather data. */
-lv_obj_t *ui_weather_card_create(lv_obj_t *parent);
+/* Builds the card inside `parent` with a total width of `width` pixels (0 =
+ * fill the page width) and fills in the cached weather data. */
+lv_obj_t *ui_weather_card_create(lv_obj_t *parent, lv_coord_t width);
 
 /* Re-reads the weather data (and switches the animation when it changed). */
 void ui_weather_card_refresh(void);

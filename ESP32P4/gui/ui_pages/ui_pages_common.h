@@ -25,6 +25,8 @@ extern "C" {
 lv_coord_t pg_content_width(void);
 /* Width available inside a pg_card() (page content width minus card padding). */
 lv_coord_t pg_card_inner_width(void);
+/* Same for a card of an explicit width (side by side cards of the home page). */
+lv_coord_t pg_card_content_width(lv_coord_t card_w);
 /* Width of one cell of a `cols` column grid: the cells fill `inner_w` exactly
  * with `gap` between them, whatever the screen size or column count. */
 lv_coord_t pg_grid_cell_width(lv_coord_t inner_w, int cols, lv_coord_t gap);

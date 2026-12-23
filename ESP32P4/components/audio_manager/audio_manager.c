@@ -1,0 +1,380 @@
+#include <math.h>
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "freertos/stream_buffer.h"
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "board_es8389.h"
+#include "bt_audio.h"
+#include "audio_manager.h"
+
+static const char *TAG = "audio_manager";
+
+#define AM_BT_RATE         BT_AUDIO_STREAM_RATE /* the A2DP source runs at 44.1 kHz */
+#define AM_BT_RING_BYTES   (64 * 1024)          /* ~370 ms of 44.1 kHz stereo */
+#define AM_BT_RING_TRIGGER 512
+
+/* Conversion buffers: an MP3 frame holds at most 1152 frames and upsampling
+ * 8 kHz to 44.1 kHz expands that 5.5x, so 8192 stereo frames are plenty. */
+#define AM_CONV_FRAMES 8192
+#define AM_CH_MAX      2
+
+/* Linear interpolation resampler (streaming, state kept between blocks). */
+typedef struct {
+    uint32_t in_rate;
+    uint32_t out_rate;
+    double step;             /* in_rate / out_rate */
+    uint8_t ch;              /* channel count of the resampled stream */
+    double pos;              /* next output position, 0 = first input frame */
+    int16_t prev[AM_CH_MAX]; /* last input frame of the previous block */
+} am_resampler_t;
+
+static bool s_inited;
+static bool s_open;
+static uint32_t s_rate;
+static uint8_t s_channels;
+static audio_output_t s_output = AUDIO_OUTPUT_LOCAL;
+static uint8_t s_volume = 70;
+static StreamBufferHandle_t s_ring;
+static SemaphoreHandle_t s_lock;
+static volatile bool s_abort_write;
+static int16_t *s_conv; /* PSRAM: channel conversion output */
+static int16_t *s_res;  /* PSRAM: resampler output */
+static am_resampler_t s_resamp;
+static bool s_local_active; /* codec opened for the current stream */
+
+static void lock(void)
+{
+    if (s_lock != NULL) {
+        xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    }
+}
+
+static void unlock(void)
+{
+    if (s_lock != NULL) {
+        xSemaphoreGiveRecursive(s_lock);
+    }
+}
+
+/* ---------------- conversion helpers ---------------- */
+
+/* Copies / converts `frames` frames of `in_ch` channels to `out_ch` channels. */
+static void convert_channels(const int16_t *in, size_t frames, uint8_t in_ch, int16_t *out, uint8_t out_ch)
+{
+    if (in_ch == out_ch) {
+        memcpy(out, in, frames * out_ch * sizeof(int16_t));
+        return;
+    }
+    if (out_ch == 2) { /* mono -> stereo */
+        for (size_t i = 0; i < frames; i++) {
+            out[i * 2] = in[i];
+            out[i * 2 + 1] = in[i];
+        }
+    } else { /* stereo -> mono */
+        for (size_t i = 0; i < frames; i++) {
+            out[i] = (int16_t)(((int32_t)in[i * 2] + (int32_t)in[i * 2 + 1]) / 2);
+        }
+    }
+}
+
+static void resampler_reset(uint32_t in_rate, uint32_t out_rate, uint8_t ch)
+{
+    memset(&s_resamp, 0, sizeof(s_resamp));
+    s_resamp.in_rate = in_rate;
+    s_resamp.out_rate = out_rate;
+    s_resamp.step = (double)in_rate / (double)out_rate;
+    s_resamp.ch = ch;
+    s_resamp.pos = 0.0;
+}
+
+/* Resamples `frames` input frames of `ch` channels into `out` (capacity
+ * `out_cap` frames); returns the number of output frames written. */
+static size_t resample_block(const int16_t *in, size_t frames, int16_t *out, size_t out_cap)
+{
+    am_resampler_t *r = &s_resamp;
+    if (frames == 0) {
+        return 0;
+    }
+    size_t produced = 0;
+    double q = r->pos;
+    while (produced < out_cap && q + 1.0 <= (double)frames) {
+        int i = (int)floor(q);
+        double f = q - (double)i;
+        const int16_t *a = (i < 0) ? r->prev : &in[(size_t)i * r->ch];
+        const int16_t *b = &in[(size_t)(i + 1) * r->ch];
+        for (uint8_t c = 0; c < r->ch; c++) {
+            double v = (double)a[c] * (1.0 - f) + (double)b[c] * f;
+            out[produced * r->ch + c] = (int16_t)lrint(v);
+        }
+        produced++;
+        q += r->step;
+    }
+    memcpy(r->prev, &in[(frames - 1) * r->ch], (size_t)r->ch * sizeof(int16_t));
+    r->pos = q - (double)frames;
+    return produced;
+}
+
+/* ---------------- Bluetooth output ---------------- */
+
+/* Pulled by the A2DP data callback (Bluetooth task): hands out the buffered
+ * 44.1 kHz PCM with the software volume applied. Whatever cannot be delivered
+ * stays empty, the caller pads it with silence. */
+static int32_t bt_pcm_pull(uint8_t *buf, int32_t len)
+{
+    if (s_ring == NULL || s_output != AUDIO_OUTPUT_BT) {
+        return 0;
+    }
+    size_t got = xStreamBufferReceive(s_ring, buf, (size_t)len, 0);
+    if (got == 0) {
+        return 0;
+    }
+    uint32_t vol = s_volume;
+    if (vol == 0) {
+        memset(buf, 0, got);
+        return (int32_t)got;
+    }
+    if (vol < 100) {
+        /* Squared level: a linear slider then feels like a volume control. */
+        float gain = ((float)vol / 100.0f) * ((float)vol / 100.0f);
+        int16_t *samples = (int16_t *)buf;
+        size_t count = got / sizeof(int16_t);
+        for (size_t i = 0; i < count; i++) {
+            samples[i] = (int16_t)lrintf((float)samples[i] * gain);
+        }
+    }
+    return (int32_t)got;
+}
+
+/* ---------------- public API ---------------- */
+
+esp_err_t audio_manager_init(void)
+{
+    if (s_inited) {
+        return ESP_OK;
+    }
+    s_lock = xSemaphoreCreateRecursiveMutex();
+    s_conv = heap_caps_malloc(AM_CONV_FRAMES * AM_CH_MAX * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_res = heap_caps_malloc(AM_CONV_FRAMES * AM_CH_MAX * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_ring = xStreamBufferCreateWithCaps(AM_BT_RING_BYTES, AM_BT_RING_TRIGGER, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_lock == NULL || s_conv == NULL || s_res == NULL || s_ring == NULL) {
+        ESP_LOGE(TAG, "out of memory (lock=%p conv=%p res=%p ring=%p)", s_lock, s_conv, s_res, s_ring);
+        return ESP_ERR_NO_MEM;
+    }
+    esp_err_t err = board_es8389_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "local codec not available: %s", esp_err_to_name(err));
+    }
+    board_es8389_set_volume(s_volume);
+    s_inited = true;
+    ESP_LOGI(TAG, "ready: local %s, PSRAM buffers (convert 2 x %u KB, BT ring %u KB), volume %u%%",
+             err == ESP_OK ? "ES8389" : "unavailable", (unsigned)(AM_CONV_FRAMES * AM_CH_MAX * 2 / 1024),
+             (unsigned)(AM_BT_RING_BYTES / 1024), (unsigned)s_volume);
+    return ESP_OK;
+}
+
+bool audio_manager_bt_available(void)
+{
+    return bt_audio_connected() || bt_audio_streaming();
+}
+
+const char *audio_manager_output_name(audio_output_t output)
+{
+    return (output == AUDIO_OUTPUT_BT) ? "蓝牙音箱" : "本机扬声器";
+}
+
+audio_output_t audio_manager_output(void)
+{
+    return s_output;
+}
+
+esp_err_t audio_manager_set_output(audio_output_t output)
+{
+    if (!s_inited) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (output == AUDIO_OUTPUT_BT && !audio_manager_bt_available()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    lock();
+    if (s_output == output) {
+        unlock();
+        return ESP_OK;
+    }
+    ESP_LOGI(TAG, "output -> %s", audio_manager_output_name(output));
+    /* Stop the path that was active. */
+    if (s_output == AUDIO_OUTPUT_BT) {
+        s_abort_write = true;
+        bt_audio_set_pcm_source(NULL);
+        xStreamBufferReset(s_ring);
+    } else if (s_local_active) {
+        board_es8389_close();
+        s_local_active = false;
+    }
+    s_output = output;
+    /* Start the new path for the stream that is open, if any. */
+    if (s_open) {
+        if (s_output == AUDIO_OUTPUT_LOCAL) {
+            if (board_es8389_open(s_rate) == ESP_OK) {
+                s_local_active = true;
+            }
+        } else {
+            xStreamBufferReset(s_ring);
+            resampler_reset(s_rate, AM_BT_RATE, bt_audio_stream_channels());
+            bt_audio_set_pcm_source(bt_pcm_pull);
+        }
+        s_abort_write = false;
+    }
+    unlock();
+    return ESP_OK;
+}
+
+void audio_manager_set_volume(uint8_t percent)
+{
+    if (percent > 100) {
+        percent = 100;
+    }
+    s_volume = percent;
+    board_es8389_set_volume(percent);
+}
+
+uint8_t audio_manager_volume(void)
+{
+    return s_volume;
+}
+
+esp_err_t audio_manager_open(uint32_t sample_rate, uint8_t channels)
+{
+    if (!s_inited) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (sample_rate == 0 || (channels != 1 && channels != 2)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_output == AUDIO_OUTPUT_BT && !audio_manager_bt_available()) {
+        ESP_LOGW(TAG, "Bluetooth speaker gone, falling back to the panel speaker");
+        s_output = AUDIO_OUTPUT_LOCAL;
+    }
+    lock();
+    if (s_open) {
+        audio_manager_close();
+    }
+    s_rate = sample_rate;
+    s_channels = channels;
+    s_abort_write = false;
+    if (s_output == AUDIO_OUTPUT_LOCAL) {
+        esp_err_t err = board_es8389_open(sample_rate);
+        if (err != ESP_OK) {
+            unlock();
+            return err;
+        }
+        s_local_active = true;
+    } else {
+        xStreamBufferReset(s_ring);
+        resampler_reset(sample_rate, AM_BT_RATE, bt_audio_stream_channels());
+        bt_audio_set_pcm_source(bt_pcm_pull);
+        s_local_active = false;
+    }
+    s_open = true;
+    unlock();
+    ESP_LOGI(TAG, "stream open: %u Hz, %u ch -> %s", (unsigned)sample_rate, (unsigned)channels,
+             audio_manager_output_name(s_output));
+    return ESP_OK;
+}
+
+void audio_manager_close(void)
+{
+    if (!s_open) {
+        return;
+    }
+    lock();
+    s_abort_write = true;
+    if (s_output == AUDIO_OUTPUT_BT) {
+        bt_audio_set_pcm_source(NULL);
+        xStreamBufferReset(s_ring);
+    } else if (s_local_active) {
+        board_es8389_close();
+        s_local_active = false;
+    }
+    s_open = false;
+    unlock();
+}
+
+bool audio_manager_is_open(void)
+{
+    return s_open;
+}
+
+void audio_manager_flush(void)
+{
+    if (!s_open) {
+        return;
+    }
+    if (s_output == AUDIO_OUTPUT_BT) {
+        s_abort_write = true;
+        xStreamBufferReset(s_ring);
+    }
+}
+
+esp_err_t audio_manager_write(const void *pcm, size_t len)
+{
+    if (!s_open || pcm == NULL || len == 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const int16_t *in = (const int16_t *)pcm;
+    size_t frames = len / sizeof(int16_t) / s_channels;
+    if (frames == 0) {
+        return ESP_OK;
+    }
+
+    if (s_output == AUDIO_OUTPUT_LOCAL) {
+        if (!s_local_active) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        /* The ES8389 plays 16-bit stereo at the stream's sample rate. */
+        int16_t *out = (int16_t *)in;
+        if (s_channels == 1) {
+            if (frames > AM_CONV_FRAMES) {
+                frames = AM_CONV_FRAMES;
+            }
+            convert_channels(in, frames, 1, s_conv, 2);
+            out = s_conv;
+        }
+        return board_es8389_write(out, frames * 2 * sizeof(int16_t));
+    }
+
+    /* Bluetooth: 44.1 kHz at the channel count of the negotiated A2DP stream. */
+    uint8_t bt_ch = bt_audio_stream_channels();
+    if (bt_ch != 1 && bt_ch != 2) {
+        bt_ch = 2;
+    }
+    if (frames > AM_CONV_FRAMES) {
+        frames = AM_CONV_FRAMES;
+    }
+    const int16_t *conv_in = in;
+    if (s_channels != bt_ch) {
+        convert_channels(in, frames, s_channels, s_conv, bt_ch);
+        conv_in = s_conv;
+    }
+    int16_t *out = (int16_t *)conv_in;
+    size_t out_frames = frames;
+    if (s_rate != AM_BT_RATE) {
+        if (s_resamp.ch != bt_ch || s_resamp.in_rate != s_rate) {
+            resampler_reset(s_rate, AM_BT_RATE, bt_ch);
+        }
+        out_frames = resample_block(conv_in, frames, s_res, AM_CONV_FRAMES);
+        out = s_res;
+    }
+    size_t bytes = out_frames * bt_ch * sizeof(int16_t);
+    size_t sent = 0;
+    while (sent < bytes) {
+        if (s_abort_write || s_output != AUDIO_OUTPUT_BT) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        sent += xStreamBufferSend(s_ring, (const uint8_t *)out + sent, bytes - sent, pdMS_TO_TICKS(20));
+    }
+    return ESP_OK;
+}

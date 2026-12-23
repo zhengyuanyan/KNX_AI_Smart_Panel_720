@@ -125,6 +125,9 @@ static int s_reconnect_count;
 static bool s_a2d_ready;
 static bool s_auto_pending;
 static int s_idle_beats;
+/* PCM source of the local player (see bt_audio.h): when set, the A2DP stream
+ * carries its PCM instead of the notification tone / test melody. */
+static bt_audio_pcm_source_t s_pcm_source;
 
 static void bt_audio_sm_hdlr(uint16_t event, void *param);
 static void bt_audio_stack_up_hdlr(uint16_t event, void *param);
@@ -538,13 +541,30 @@ static void bt_audio_a2d_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
     bt_app_work_dispatch(bt_audio_sm_hdlr, (uint16_t)event, param, sizeof(esp_a2d_cb_param_t), NULL, NULL);
 }
 
-/* PCM data request from the A2DP source task: the notification tone (from
- * the W25Q128) plays once per connection, followed by silence; without a tone
- * file the built-in melody is streamed instead. */
+/* PCM data request from the A2DP source task: whichever PCM source is
+ * registered (the MP3 player while it plays over Bluetooth) fills the buffer,
+ * anything it cannot deliver is padded with silence so the stream never
+ * underruns. Without a player the notification tone (from the W25Q128) plays
+ * once per connection, followed by silence; without a tone file the built-in
+ * melody is streamed instead. */
 static int32_t bt_audio_a2d_data_cb(uint8_t *buf, int32_t len)
 {
     if (buf == NULL || len <= 0) {
         return 0;
+    }
+    bt_audio_pcm_source_t source = s_pcm_source;
+    if (source != NULL) {
+        int32_t got = source(buf, len);
+        if (got < 0) {
+            got = 0;
+        }
+        if (got > len) {
+            got = len;
+        }
+        if (got < len) {
+            memset(buf + got, 0, (size_t)(len - got));
+        }
+        return len;
     }
     const uint8_t channels = s_channels;
     const size_t frames = (size_t)len / 2u / channels;
@@ -1325,6 +1345,16 @@ bool bt_audio_streaming(void)
 bool bt_audio_is_started(void)
 {
     return s_stack_up;
+}
+
+void bt_audio_set_pcm_source(bt_audio_pcm_source_t source)
+{
+    s_pcm_source = source;
+}
+
+uint8_t bt_audio_stream_channels(void)
+{
+    return s_channels;
 }
 
 const char *bt_audio_state_name(void)

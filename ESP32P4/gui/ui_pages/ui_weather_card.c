@@ -45,6 +45,7 @@ static const char *TAG = "ui_weather";
 
 typedef struct {
     lv_obj_t *card;
+    lv_coord_t width; /* card width in px, 0 = follow the page width */
     lv_obj_t *anim_box;
     ui_lottie_t *lottie;
     weather_kind_t kind;
@@ -130,7 +131,8 @@ static lv_obj_t *tile_row(lv_obj_t *parent)
 
 static lv_coord_t tile_width(int cols)
 {
-    return pg_grid_cell_width(pg_card_inner_width(), cols, WC_GAP);
+    lv_coord_t inner = s_card.width > 0 ? pg_card_content_width(s_card.width) : pg_card_inner_width();
+    return pg_grid_cell_width(inner, cols, WC_GAP);
 }
 
 /* ---------------- animation ---------------- */
@@ -277,13 +279,14 @@ void ui_weather_card_refresh(void)
 
 /* ---------------- create / destroy ---------------- */
 
-lv_obj_t *ui_weather_card_create(lv_obj_t *parent)
+lv_obj_t *ui_weather_card_create(lv_obj_t *parent, lv_coord_t width)
 {
     if (parent == NULL) {
         return NULL;
     }
     memset(&s_card, 0, sizeof(s_card));
     s_card.kind = WEATHER_KIND_COUNT;
+    s_card.width = width;
     const ui_theme_t *th = ui_theme_get();
     weather_card_t *c = &s_card;
 
@@ -292,6 +295,9 @@ lv_obj_t *ui_weather_card_create(lv_obj_t *parent)
         return NULL;
     }
     c->card = card;
+    if (width > 0) {
+        lv_obj_set_width(card, width);
+    }
     lv_obj_set_style_pad_row(card, WC_GAP, 0);
 
     /* Head: location, temperature, description on the left, animation right. */

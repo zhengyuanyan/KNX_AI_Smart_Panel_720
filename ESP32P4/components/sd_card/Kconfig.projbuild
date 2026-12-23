@@ -1,0 +1,70 @@
+menu "Board: SD card (SPI mode)"
+
+    comment "The SD card runs over SPI, not SDMMC: the SDMMC host controller of the"
+    comment "ESP32-P4 has a single clock divider shared by both slots, so a card on"
+    comment "slot 0 and the ESP-Hosted SDIO link to the ESP32-PICO-D4 (slot 1) cannot"
+    comment "run at the same time. SPI leaves the SDIO co-processor link untouched."
+    comment "Wiring: SD CMD (DI) = MOSI, SD DAT0 (DO) = MISO, SD CLK = SCLK, SD DAT3 = CS"
+
+    choice SD_CARD_SPI_BUS
+        prompt "SPI bus used by the SD card"
+        default SD_CARD_SPI_BUS_3
+        help
+            SPI3 is free on this panel. SPI2 (SD_CARD_SPI_BUS_2) is shared with
+            the W25Q128 font/weather flash and only usable when that flash keeps
+            a different CS.
+
+        config SD_CARD_SPI_BUS_2
+            bool "SPI2 (shared with the W25Q128 flash)"
+
+        config SD_CARD_SPI_BUS_3
+            bool "SPI3"
+    endchoice
+
+    config SD_CARD_CS_GPIO
+        int "SD card CS GPIO (SD DAT3)"
+        default 42
+
+    config SD_CARD_MOSI_GPIO
+        int "SD card MOSI GPIO (SD CMD / DI)"
+        default 44
+
+    config SD_CARD_MISO_GPIO
+        int "SD card MISO GPIO (SD DAT0 / DO)"
+        default 39
+
+    config SD_CARD_SCLK_GPIO
+        int "SD card SCLK GPIO (SD CLK)"
+        default 43
+
+    config SD_CARD_CD_GPIO
+        int "SD card CD (card detect) GPIO, -1 = none"
+        default 45
+
+    config SD_CARD_CD_ACTIVE_LOW
+        bool "CD is low when a card is inserted"
+        default y
+
+    config SD_CARD_PWR_EN_GPIO
+        int "SD card power enable GPIO, -1 = none"
+        default 46
+
+    config SD_CARD_PWR_EN_LEVEL
+        int "Power enable level (1 = high, 0 = low)"
+        range 0 1
+        default 1
+
+    config SD_CARD_MAX_FREQ_KHZ
+        int "SD card clock frequency limit (kHz)"
+        range 400 40000
+        default 10000
+
+    config SD_CARD_INTERNAL_PULLUP
+        bool "Enable the internal pull-ups of the SD data lines"
+        default y
+        help
+            SD over SPI needs pull-ups on CMD (MOSI), DAT0 (MISO) and DAT3 (CS).
+            The internal pull-ups are enough for the short wires of a panel; turn
+            this off when the board has external resistors.
+
+endmenu

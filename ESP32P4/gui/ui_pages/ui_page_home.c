@@ -21,6 +21,7 @@
 #include "ui_pages_common.h"
 #include "ui_settings_sheet.h"
 #include "ui_weather_card.h"
+#include "ui_music_card.h"
 #include "weather_service.h"
 
 #define HOME_TILE_PAD 12 /* tile inner padding */
@@ -205,12 +206,37 @@ static uint8_t resolve_field(const dm_ui_home_item_t *item)
     return field_id >= 0 ? (uint8_t)field_id : 0xFF;
 }
 
-static void build_weather(lv_obj_t *root)
+/* Weather card on the left, music player card on the right, same height. */
+static void build_media_row(lv_obj_t *root)
 {
-    if (ui_weather_card_create(root) != NULL) {
+    lv_coord_t row_w = pg_content_width();
+    lv_coord_t gap = PG_GRID_GAP;
+    lv_coord_t weather_w = ((row_w - gap) * 3) / 5;
+    lv_coord_t music_w = row_w - gap - weather_w;
+
+    lv_obj_t *row = pg_flat(root);
+    if (row == NULL) {
+        return;
+    }
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_column(row, gap, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+
+    lv_obj_t *weather = ui_weather_card_create(row, weather_w);
+    if (weather != NULL) {
         /* The card is on screen: ask for an update when the cached data is
          * old (weather_service rate-limits the request itself). */
         weather_service_refresh();
+    }
+    lv_obj_t *music = ui_music_card_create(row, music_w);
+    if (weather != NULL && music != NULL) {
+        lv_obj_update_layout(row);
+        lv_coord_t hw = lv_obj_get_height(weather);
+        lv_coord_t hm = lv_obj_get_height(music);
+        lv_coord_t h = hw > hm ? hw : hm;
+        lv_obj_set_height(weather, h);
+        lv_obj_set_height(music, h);
     }
 }
 
@@ -478,7 +504,7 @@ static lv_obj_t *home_create(ui_page_t *page, lv_obj_t *parent)
     }
 
     if (scroll != NULL) {
-        build_weather(scroll);
+        build_media_row(scroll);
         build_environment(scroll);
         build_navigation_functions(scroll);
         if (s_ctx.item_count == 0 && s_ctx.tile_count == 0) {
@@ -508,6 +534,7 @@ static void home_destroy(ui_page_t *page)
     }
     s_scroll = NULL;
     ui_weather_card_destroy();
+    ui_music_card_destroy();
     ui_settings_sheet_detach();
     memset(&s_ctx, 0, sizeof(s_ctx));
 }
@@ -517,6 +544,7 @@ static void home_on_show(ui_page_t *page)
     (void)page;
     refresh_all();
     ui_weather_card_refresh();
+    ui_music_card_refresh();
     weather_service_refresh();
 }
 
@@ -530,6 +558,8 @@ static void home_on_event(ui_page_t *page, const ui_event_t *evt)
         refresh_all();
     } else if (evt->type == UI_EVENT_WEATHER) {
         ui_weather_card_refresh();
+    } else if (evt->type == UI_EVENT_MUSIC) {
+        ui_music_card_refresh();
     }
 }
 

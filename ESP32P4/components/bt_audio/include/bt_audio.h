@@ -82,6 +82,19 @@ bool bt_audio_is_started(void);
 /* Short text for the UI: idle / scanning / ready / connecting / ... */
 const char *bt_audio_state_name(void);
 
+/* ---------------- PCM source of the local player ----------------
+ *
+ * While a source is registered the A2DP stream carries its PCM (16-bit, 44.1
+ * kHz, bt_audio_stream_channels() channels) instead of the notification tone.
+ * The callback runs in the Bluetooth task: it fills up to `len` bytes and
+ * returns how many it wrote; the rest of the buffer is sent as silence. */
+typedef int32_t (*bt_audio_pcm_source_t)(uint8_t *buf, int32_t len);
+void bt_audio_set_pcm_source(bt_audio_pcm_source_t source);
+/* Channel count of the negotiated A2DP stream: 2 = stereo, 1 = mono. */
+uint8_t bt_audio_stream_channels(void);
+/* Sample rate of the A2DP stream (the source runs at 44.1 kHz). */
+#define BT_AUDIO_STREAM_RATE 44100
+
 #ifdef __cplusplus
 }
 #endif

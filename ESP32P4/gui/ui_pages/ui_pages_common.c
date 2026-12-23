@@ -26,6 +26,12 @@ lv_coord_t pg_card_inner_width(void)
     return w > 0 ? w : pg_content_width();
 }
 
+lv_coord_t pg_card_content_width(lv_coord_t card_w)
+{
+    lv_coord_t w = card_w - 2 * PG_CARD_PAD;
+    return w > 0 ? w : card_w;
+}
+
 lv_coord_t pg_grid_cell_width(lv_coord_t inner_w, int cols, lv_coord_t gap)
 {
     if (cols < 1) {

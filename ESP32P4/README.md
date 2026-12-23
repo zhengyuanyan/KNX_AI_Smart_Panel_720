@@ -15,10 +15,13 @@
 │ weather_service  Open-Meteo 天气（首页天气卡片）                     │
 │ wifi_hosted   协处理器 EN 电源 + Wi-Fi STA + 协处理器信息             │
 │ bt_audio      hosted BT + Bluedroid + A2DP Source + 提示音           │
+│ audio_manager 本机 ES8389 / 蓝牙 A2DP 输出路由（环形缓冲 + 重采样）    │
+│ mp3_player    SD 卡 MP3 解码播放（esp_audio_codec）                  │
 │ font_storage  W25Q128 (LittleFS) 字库 + 天气动画；sys_storage 内部资源 │
-└──────┬──────────────────────┬─────────────────────┬──────────────┘
-   MIPI-DSI / I2C            UART1 TPUart         SDIO + EN
-   FL7702NI + FT6336U      NCN5120 → KNX TP     ESP32-PICO-D4（Wi-Fi/BT）
+└──────┬───────────────┬──────────────┬──────────────┬──────────────┘
+   MIPI-DSI / I2C   UART1 TPUart   SDIO + EN      SPI3 + I2S + I2C
+   FL7702NI+FT6336U NCN5120→KNX   ESP32-PICO-D4  SD 卡 / ES8389+TC8002D
+                                  （Wi-Fi/BT）
 ```
 
 ## 1. 硬件与引脚（`sdkconfig.defaults`）
@@ -30,6 +33,8 @@
 | W25Q128 字库盘（SPI2） | 16 MB SPI NOR（JEDEC 0xEF4018；兼容旧板 8 MB W25Q64），/CS GPIO7、DI GPIO8、CLK GPIO9、DO GPIO10、/WP GPIO11、/HOLD GPIO6，20 MHz，0x0B 快速读 |
 | KNX TPUart（NCN5120） | UART1 TX GPIO50 / RX GPIO51（19200 → 38400 8E1）；SAVE 输入 GPIO52（低有效）；编程按钮 GPIO49（低有效）；编程 LED 由界面自绘（`CONFIG_KNX_PROG_LED_GPIO=-1`） |
 | 协处理器 SDIO（slot 1） | CLK GPIO33、CMD GPIO30、D0 GPIO29、D1 GPIO28、D2 GPIO32、D3 GPIO31；EN GPIO27（低 = 断电）；4 位，20 MHz |
+| SD 卡（SPI3，非 SDMMC） | SD CMD(DI) = GPIO44 → MOSI、SD DAT0(DO) = GPIO39 → MISO、SD CLK = GPIO43 → SCLK、SD DAT3 = GPIO42 → CS；CD = GPIO45（低有效）、电源使能 = GPIO46；10 MHz，内部上拉。**必须走 SPI**：P4 的 SDMMC 主机只有一个时钟分频器供两个 slot 共用，slot 1 是协处理器的 SDIO 链路，用 SDMMC slot 0（识别时降频 400 kHz）会把 Wi-Fi/蓝牙链路打死（见 `components/sd_card/sd_card.c`） |
+| 音频 DAC ES8389 + TC8002D | I2C0：SDA GPIO19 / SCL GPIO18（地址 0x20）；I2S0：MCLK GPIO17、SCLK GPIO16、LRCK GPIO14、DSDIN GPIO15（ASDOUT GPIO13 未用）；功放 SHUTDOWN = GPIO20（高 = 开）。ES8389 用内部 PLL（`use_mclk=false`，支持 8/16/44.1/48/96 kHz），16 bit 立体声 |
 | 日志 / 烧录 | USB-Serial/JTAG（USB1，GPIO24/25），115200 8N1 |
 
 ## 2. 目录结构
@@ -39,14 +44,18 @@
 | `main/app_main.c` | 启动流程（见第 3 节）、`radio_restore_task`（开机恢复 Wi-Fi/蓝牙）、`weather_service_start()`、KNX/设备模型自检、堆统计日志 |
 | `gui/ui_core` | LVGL 任务（栈在 PSRAM）、`lv_mem_psram.c`（LVGL 堆放 PSRAM 的自定义分配器）、MIPI-DSI + PPA 刷新（draw buffer 在内部 SRAM）、触摸输入、背光、无触控熄屏、深浅主题（`ui_theme`）、跨任务事件队列（`ui_event`）、`firmware_version.h` |
 | `gui/ui_nav` | 页面注册表、前进/返回栈、标题栏状态（时间/日期、KNX 在线、Wi-Fi/蓝牙图标） |
-| `gui/ui_pages` | `home`（天气卡片 + XML 首页环境项 + 功能入口，主页下拉打开设置面板）、`ui_weather_card.c`（首页天气卡片，Lottie 动画从 W25Q128 读）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 网络 / KNX / 系统信息）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗、软键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
+| `gui/ui_pages` | `home`（天气卡片 + 音乐播放卡片并排 + XML 首页环境项 + 功能入口，主页下拉打开设置面板）、`ui_weather_card.c`（首页天气卡片，Lottie 动画从 W25Q128 读）、`ui_music_card.c`（首页音乐播放卡片：曲目/进度/上一首/播放暂停/下一首/音量/输出切换）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 网络 / KNX / 系统信息）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗、软键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
 | `gui/ui_widgets` | 自绘控件库：`ui_switch`、`ui_button`、`ui_card`、`ui_device_card`、`ui_slider`、`ui_gauge`、`ui_chart`、`ui_temperature`、`ui_air_quality`、`ui_icon`、`ui_dialog`、`ui_popup`、`ui_navigation`、`ui_status_bar`、`ui_lottie`（ThorVG 矢量动画，固定帧率） |
 | `components/weather_service` | 用 ETS 经纬度（`地点经纬度设置`）请求 Open-Meteo：当前天气 + 今日/昨日最高最低温 + 今日紫外线 + PM2.5，15 分钟刷新一次，结果经 `UI_EVENT_WEATHER` 通知界面 |
 | `components/device_model` | 由 `KNX_Smart_Panel_720.xml` 生成的房间/设备/字段模型（`device_model_xml.c`）、分组对象绑定与面板级对象（时间/日期/屏幕/接近感应等 `dm_system_*`）、`device_model_ui.c` 把模型映射成控件（含天气卡片用的经纬度 `dm_ui_location()`） |
 | `components/knx_service` | KNX 协议栈封装（C API）、EEPROM 仿真、分组对象读写与 DPT 编解码（`knx_dpt.c`）、`third_party/` 内为 OpenKNX/knx V2.4.0 与 OpenKNX/tpuart 1.1.0（GPLv3） |
 | `components/knx_app` | 应用侧参数访问：`knxprod.h`（由 `tools/make_knxprod.py` 从 `KNX_Smart_Panel_720.h` 生成）、未编程时使用 XML 默认参数镜像 |
 | `components/wifi_hosted` | 协处理器电源管理（EN）、Wi-Fi STA（扫描/连接/重连/凭据 NVS）、协处理器芯片与固件信息（`wifi_hosted_cp_info`） |
-| `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`） |
+| `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`）、PCM 源钩子（`bt_audio_set_pcm_source()`，音乐播放时由 audio_manager 供数据） |
+| `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放、音量 |
+| `components/sd_card` | SD 卡（SPI3 模式，`esp_driver_sdspi` + FATFS，UTF-8 文件名）：CD 检测、上电使能（两种极性都试）、挂载/卸载、容量查询；无卡时 5 s 重试并静音驱动日志 |
+| `components/audio_manager` | 输出路由（本机 ES8389 / 蓝牙 A2DP）：单声道↔立体声、重采样到 44.1 kHz（蓝牙）、PSRAM 64 KB 环形缓冲给 A2DP 数据回调、音量（本机 = 寄存器，蓝牙 = 软件增益） |
+| `components/mp3_player` | SD 卡 MP3 播放：扫描 `/sdcard/mp3` 与 `/sdcard`、ID3v2/ID3v1 标题与歌手、时长估算、`esp_audio_codec` 简单解码器逐帧解码播放、上一首/下一首/跳转/音量，状态经 `UI_EVENT_MUSIC` 通知界面；所有缓冲与任务栈在 PSRAM |
 | `components/font_storage` | W25Q128 上的 LittleFS 卷（原始 lfs API + `esp_flash`，卷容量按芯片实际容量（16 MB）建立；容量与旧卷不符时自动格式化并重新灌入字库），开机把内部 `/littlefs/fonts`（字库）和 `/littlefs/weather`（天气 Lottie 动画，`.json`）同步到 W25Q128（每个目录各自一份大小 + CRC32 清单），提供按需读字形、`font_storage_open()` 读动画 JSON 与 `font_storage_write_file()` |
 | `components/resource_manager` | `font_manager.c`：把 W25Q128 注册成 LVGL 文件驱动 `L:`（按需读取字形），并给每个字体内置字形位图缓存（512 项 LRU，A8 mask 存 PSRAM） |
 | `components/system_service` | `sys_storage.c`：挂载内部 `littlefs` 分区到 `/littlefs` |
@@ -67,14 +76,18 @@
 6. `knx_service_start()` 创建 `knx_stack` 任务（PSRAM 栈），并跑 `knx_selftest_task`（KNX / 设备模型自检）
 7. `wifi_hosted_init()` 只把协处理器 EN 拉低（断电）；`radio_restore_task` 2 s 后按 NVS 里保存的开关状态启动 Wi-Fi / 蓝牙
 8. `weather_service_start()` 起 `weather` 任务（PSRAM 栈）：等 Wi-Fi 连上 → SNTP 对时 → 请求 Open-Meteo（见第 6 节）
-9. 等首帧渲染后打开背光（80%），打印 `Phase 3 boot complete, fw=..., heap: internal ... / PSRAM ...`
+9. `audio_manager_init()`（ES8389 + PSRAM 缓冲）→ `mp3_player_start()`（挂 SD 卡探测、起 `mp3_player` 任务，PSRAM 栈）
+10. 等首帧渲染后打开背光（80%），打印 `Phase 3 boot complete, fw=..., heap: internal ... / PSRAM ...`
 
 ## 4. 界面
 
 * 页面由 `KNX_Smart_Panel_720.xml` 决定：`home`（天气卡片 + 首页环境项 + 4 个功能入口）、`page1..n`
   （每个 XML 功能页一个，单通道或 Icon 宫格）、`channel`（从功能页 `ui_nav_push` 进入的设备控制页）。
+* 首页第一行是并排的两张卡片（`lv_obj_update_layout()` 后拉齐高度）：左侧天气卡片（约占 3/5 宽），
+  右侧音乐播放卡片（`gui/ui_pages/ui_music_card.c`，2/5 宽）。
 * 首页天气卡片（`gui/ui_pages/ui_weather_card.c`，位于「环境」之上）：
-  * 左上定位图标 + ETS「地点经纬度设置」（`Latitude_longitude_setting_location`，默认 `Beijing, China`），
+  * 左上定位图标 + ETS「地点经纬度设置」（`Latitude_longitude_setting_location`，默认 `Beijing, China`；
+    文本不是中文时 `weather_service` 用 BigDataCloud 反向地理编码取中文地名，实测显示 `北京市西城区`），
     大号当前温度（`th->font.number`），两行说明（`今天天气阴` + `比昨天高 2.9° ↑`），
     右上角是当前天气的 **Lottie 矢量动画**（`gui/ui_widgets/ui_lottie.c` + LVGL 自带 ThorVG，
     动画文件在 W25Q128 的 `/weather/weather_{sunny,partly_cloudy,cloudy,rainy,snowy,thunderstorm,foggy,windy}.json`）；
@@ -85,7 +98,16 @@
   * 动画由自己的定时器按 **12 fps** 渲染（`lv_lottie` 自带的 `lv_anim` 会在每个 LVGL 动画 tick
     ——8 ms 刷新周期下最多 125 次/秒——重画，太占 CPU 并拖慢滑动），不可见时不渲染；
     离开首页时卡片连同动画对象、帧缓冲、JSON 缓冲一起释放。
-* 主题切换（`ui_nav` 的 `theme_changed_cb` → `rebuild_all()`）会重建当前页面，天气卡片随之按新配色重建。
+* 首页音乐播放卡片（`gui/ui_pages/ui_music_card.c`）：
+  * 标题（ID3 `TIT2`，无标签时用文件名）、歌手（`TPE1`，无则 `未知艺术家`）；
+  * 播放进度滑块（值 = 秒，拖动松手 `mp3_player_seek()`），下面左右两端是已播/总时长 `m:ss`；
+  * 一行三个按钮：上一首 / 圆形播放暂停（主色圆形 + 白三角，`LV_SYMBOL_PLAY/PAUSE`）/ 下一首；
+  * 音量一行：喇叭图标 + 音量滑块（0–100，`mp3_player_set_volume()`）；
+  * 底部一枚可点的输出条：`输出：本机扬声器（点击切换）` ↔ `输出：蓝牙音箱（点击切换）`
+    （`audio_manager_set_output()`；没有连上蓝牙音箱时提示并保持本机输出）；
+  * 进度每 500 ms 轮询刷新（拖动中不覆盖手指位置），曲目/状态变化由 `UI_EVENT_MUSIC` 立刻刷新；
+  * 没有 SD 卡时显示 `未检测到 SD 卡` / `插入装有 MP3 的 SD 卡`。
+* 主题切换（`ui_nav` 的 `theme_changed_cb` → `rebuild_all()`）会重建当前页面，两张卡片随之按新配色重建。
 * 底部导航栏（`ui_navigation`，最多 8 项 = 首页 + 7 个功能页）只列出 XML 功能页里
   `Show_in_bottom_menu`（ETS「是否在屏幕下菜单栏显示」）为使能的页面。
   * 不使能的页面不占菜单栏位置：由功能页图标（81..95）或首页「快捷功能」等链接打开时走
@@ -136,6 +158,24 @@
   里的 XML 默认值）。WMO 天气码映射到 8 种动画与中文描述；15 分钟刷新一次，失败 60 s 重试，
   首页显示/切换回来时若数据超过 60 s 也立即刷新。响应是扁平 JSON，用一个只取所需数字/数组的小扫描器解析，
   不引入 JSON 依赖。请求在 `weather` 任务里跑（PSRAM 栈 8 KB），结果经 `UI_EVENT_WEATHER` 送到界面任务。
+* 位置中文名：ETS 的「地点」文本不含中文时，`weather` 任务再请求一次
+  `api.bigdatacloud.net/data/reverse-geocode-client?...&localityLanguage=zh`
+  （`city` + `locality`，相同则只留一个，实测 `北京市西城区`），结果按经纬度缓存（变化 > 0.01° 才重新请求），
+  失败则回退 ETS 文本 / 经纬度。
+* 音乐（`components/mp3_player` + `components/audio_manager`）：
+  * 音源是 SD 卡上的 `*.mp3`（先扫 `/sdcard/mp3`，再扫 `/sdcard` 根目录，最多 64 首，
+    文件名与 ID3 均为 UTF-8：`CONFIG_FATFS_API_ENCODING_UTF_8=y`）。
+  * 解码用 `espressif/esp_audio_codec` 2.7.0 的简单解码器（`esp_audio_simple_dec_*`），Kconfig 只打开
+    `AUDIO_DECODER_MP3_SUPPORT`，其它解码器/编码器全部关掉以省 flash（镜像体积约 2.9 MB，分区余量 31%）。
+  * 输出两路：本机（ES8389 + TC8002D，`board_es8389`）或蓝牙 A2DP 音箱（`bt_audio`）。
+    `audio_manager` 接受解码器给出的 PCM（16 bit、1/2 声道、任意采样率）：本机把单声道复制成立体声后
+    阻塞写 I2S（写入节拍自然限速解码）；蓝牙则转换声道 + 线性插值重采样到 44.1 kHz，
+    写入 64 KB PSRAM 环形缓冲（`xStreamBufferCreateWithCaps`），由 `bt_audio_a2d_data_cb` 通过
+    `bt_audio_set_pcm_source()` 钩子每帧取走（不足部分补静音），音量在那里做平方曲线软件增益。
+  * 暂停时不写 PCM（蓝牙环自然放空静音），跳转按「字节比例 × 时长」定位后 `esp_audio_simple_dec_reset()`；
+    一首放完自动接下一首；播放中蓝牙音箱断开/切换输出会自动回落到本机。
+  * 缓冲全部在 PSRAM：解码输入 4 KB + PCM 8 KB（可扩容）、`audio_manager` 转换缓冲 2×32 KB、
+    环形缓冲 64 KB、曲目表 ~10 KB、`mp3_player` 任务栈 12 KB。
 * 蓝牙：hosted BT（`CONFIG_BT_CONTROLLER_DISABLED=y`，控制器在协处理器上），P4 上跑 Bluedroid +
   A2DP Source + AVRCP；`A2DP profile ready` 之后才发起连接；已配对设备直接 paging，连不上才扫描；
   连接成功播放提示音（W25Q128 `/audio/tone.wav`，一次后静音）。
@@ -157,6 +197,7 @@
 | `lvgl`（core 1，优先级 5） | 32 KB，**PSRAM** | `xTaskCreatePinnedToCoreWithCaps()`；失败回退内部 RAM。天气卡片的 Lottie 动画在 LVGL Locker 内由 ThorVG 解析 + 光栅化，需要比普通控件深得多的栈（12 KB 时加载动画会 `Stack protection fault`） |
 | `knx_stack`（优先级 5） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`，自删用 `vTaskDeleteWithCaps()` |
 | `weather`（优先级 3） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`；HTTPS 请求与 JSON 解析，不占 UI 任务时间 |
+| `mp3_player`（优先级 5） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`；SD 卡探测/挂载、MP3 解码与播放、命令队列（播放/暂停/上一首/下一首/跳转/重扫） |
 | `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off` 的 NVS 写入（`xTaskNotifyGive` 唤醒） |
 | `knx_flash` | 4 KB，内部 RAM | 代理 `/littlefs/knx_eeprom.bin` 读写，4 KB 内部缓冲分块拷贝 |
 | `net_job` / `wifi_scan` / `radio_restore` | 内部 RAM | Wi-Fi / 蓝牙开关动作与开机恢复 |
@@ -170,8 +211,11 @@
 
 | 时刻 | 内部 RAM 空闲 | PSRAM 空闲 |
 | :--- | ---: | ---: |
-| `Phase 3 boot complete` | ≈ 325 KB（最大连续块 278 KB） | 30.95 MB |
-| `heap after radios`（Wi-Fi + Bluedroid 起来后） | ≈ 250 KB（最大连续块 200 KB） | 30.88 MB |
+| `Phase 3 boot complete` | ≈ 316 KB（最大连续块 270 KB） | 30.76 MB |
+| `heap after radios`（Wi-Fi + Bluedroid 起来后） | ≈ 210–240 KB（最大连续块 160–196 KB） | 30.69 MB |
+
+（加入 ES8389 + 蓝牙 A2DP PCM 缓冲 + MP3 解码器后，内部 RAM 比上一版少约 10 KB：
+MP3 解码器实例在内部 RAM，其余音频缓冲（转换、环形、PCM、曲目表）都在 PSRAM。）
 
 （启用 ThorVG/Lottie 后内部 RAM 比之前少了约 37 KB：ThorVG 的静态数据 + LVGL 的 SW 绘制线程栈
 `CONFIG_LV_DRAW_THREAD_STACK_SIZE=32768` —— ThorVG 打开时 LVGL 要求该栈至少 32 KB。HTTPS 的
@@ -220,8 +264,9 @@ idf.py build
 python tools\build_littlefs.py --src resources\fs --output resources\littlefs.bin --size 8M
 ```
 
-首次构建会由 `main/idf_component.yml` 拉取 `lvgl/lvgl` 9.6.1、`joltwallet/littlefs` 1.23.4、
-`espressif/esp_hosted` 3.1.0 到 `managed_components/`（已在 `.gitignore` 中）。
+首次构建会由 `main/idf_component.yml` 与各组件的 `idf_component.yml` 拉取 `lvgl/lvgl` 9.6.1、
+`joltwallet/littlefs` 1.23.4、`espressif/esp_hosted` 3.1.0、`espressif/esp_codec_dev` 1.6.2（ES8389）、
+`espressif/esp_audio_codec` 2.7.0（MP3 解码）到 `managed_components/`（已在 `.gitignore` 中）。
 
 烧录（ESP32-P4 USB-Serial/JTAG，示例 COM6，`sdkconfig.defaults` 已把 flash 设为 32 MB）：
 
@@ -246,6 +291,9 @@ ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `
 | :--- | :--- |
 | Board: FL7702NI | `BOARD_LCD_PWR_GPIO`/`_ON_LEVEL`、`BOARD_LCD_RST_GPIO`、`BOARD_LCD_BL_GPIO`/`_ON_LEVEL`/`_PWM_FREQ_HZ`、`BOARD_DSI_LANE_BITRATE_MBPS`（750 Mbps）、`BOARD_DPI_CLK_MHZ`（60 MHz，帧率 ≈ 78 Hz）、`BOARD_TOUCH_I2C_SDA/SCL/FREQ`、`BOARD_TOUCH_ADDR/INT/RST`、`BOARD_TOUCH_POLL_MS`、`BOARD_TOUCH_SWAP_XY/MIRROR_X/MIRROR_Y` |
 | Board: W25Q128 | `BOARD_W25Q128_CS/MOSI/CLK/MISO/WP/HOLD_GPIO`、`BOARD_W25Q128_SPI_FREQ_MHZ`、`BOARD_W25Q128_FAST_READ` |
+| Board: ES8389 | `BOARD_ES8389_I2C_PORT`、`_I2C_SDA_GPIO`（19）、`_I2C_SCL_GPIO`（18）、`_MCLK_GPIO`（17）、`_SCLK_GPIO`（16）、`_DSDIN_GPIO`（15）、`_LRCK_GPIO`（14）、`_PA_SHUTDOWN_GPIO`（20）、`_PA_SHUTDOWN_LEVEL`（1） |
+| Board: SD card | `SD_CARD_SPI_BUS_2/_3`（默认 SPI3）、`SD_CARD_CS/MOSI/MISO/SCLK_GPIO`（42/44/39/43）、`SD_CARD_CD_GPIO`（45）+ `_CD_ACTIVE_LOW`、`SD_CARD_PWR_EN_GPIO`（46）+ `_PWR_EN_LEVEL`、`SD_CARD_MAX_FREQ_KHZ`（10000）、`SD_CARD_INTERNAL_PULLUP` |
+| Audio codec | `CODEC_ES8389_SUPPORT=y`，其余 `CODEC_*_SUPPORT=n`；`AUDIO_DECODER_MP3_SUPPORT=y`，其余 `AUDIO_DECODER_*` / `AUDIO_SIMPLE_DEC_*` / `AUDIO_ENCODER_*` 全关；`FATFS_API_ENCODING_UTF_8=y` |
 | KNX Service | `KNX_TPUART_CHIP_NCN5120` / `KNX_TPUART_CHIP_TPUART2`、`KNX_TPUART_UART_PORT`、`KNX_TPUART_TX/RX/SAVE_GPIO`、`KNX_PROG_BUTTON_GPIO`、`KNX_PROG_LED_GPIO`、`KNX_EEPROM_PATH` |
 | UI Core | `UI_DISPLAY_ROTATION_0/90/180/270`（默认 180） |
 | Wi-Fi | `WIFI_HOSTED_SSID`/`PASSWORD`（默认空，通过界面设置）、`WIFI_HOSTED_MAX_RETRY` |
@@ -260,19 +308,29 @@ ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `
 ```
 I (12804) ui_core: LVGL task started, stack in PSRAM RAM
 I (13444) knx_service: started: ... UART1 TX=50 RX=51 SAVE=52 online=0, task stack in PSRAM RAM
-I (13547) app_main: Phase 3 boot complete, fw=1.0.0 touch=ready knx=offline
-I (13547) app_main: heap: internal 361859 B free (largest block 319488 B), PSRAM 30745904 B free
-I (13945) knx_service: self-test PASSED: ... PA=15.15.255 configured=0 online=0 KOs=0 EEPROM=32768 bytes
-I (17360) wifi_hosted: co-processor: ESP32 (chip id 0x0000), ESP-Hosted 3.1.0
-I (21011) app_main: heap after radios: internal 286903 B free (largest 241664 B), PSRAM 30679788 B free
-I (24581) weather: weather updated for Beijing, China (39.933, 116.333): -1.0 C, feels -6.0 C, 30 %, wind
-    2.6 m/s from 5 deg, code 3, 今天天气阴, today -6.4..4.6 C (yesterday max 1.7 C), UV 2.5, PM2.5 299.0 (ok)
+I (13876) board_es8389: ES8389 ready: I2C0 SDA=19 SCL=18, I2S MCLK=17 SCLK=16 LRCK=14 DSDIN=15, PA=GPIO20 (high = on)
+I (13877) audio_manager: ready: local ES8389, PSRAM buffers (convert 2 x 32 KB, BT ring 64 KB), volume 70%
+I (13878) mp3_player: MP3 player ready (buffers + stack in PSRAM, 12 KB stack)
+I (13978) app_main: Phase 3 boot complete, fw=1.0.0 touch=ready knx=offline
+I (13978) app_main: heap: internal 316803 B free (largest block 270336 B), PSRAM 30757344 B free
+I (14436) knx_service: self-test PASSED: ... PA=15.15.255 configured=0 online=0 KOs=0 EEPROM=32768 bytes
+I (17748) wifi_hosted: co-processor: ESP32 (chip id 0x0000), ESP-Hosted 3.1.0
+I (21416) app_main: heap after radios: internal 208391 B free (largest 163840 B), PSRAM 30692040 B free
+I (24780) weather: position name: 北京市西城区
+I (27752) weather: weather updated for 北京市西城区 (39.933, 116.333): -1.4 C, feels -6.4 C, 32 %, wind
+    2.5 m/s from 16 deg, code 3, 今天天气阴, today -6.4..4.6 C (yesterday max 1.7 C), UV 2.5, PM2.5 275.7 (ok)
+I (29150) sd_card: SD card mounted at /sdcard: SD32G 29784 MB (29700 MB free), SPI3 CS=GPIO42 MOSI=GPIO44
+    MISO=GPIO39 SCLK=GPIO43, 10000 kHz
 ```
 
 * `knx_service: self-test`：DPT 编解码往返 + 栈/平台状态；`device_model: ... self-test`：XML 模型与 ETS 参数自检。
 * `heap ...`：内部 RAM / PSRAM 余量与最大连续块（判断是否有人把大块内存放在内部 RAM）。
 * 常见日志含义：`no KNX EEPROM image ... starting with blank memory`（首次运行，ETS 需编程）；
-  `co-processor parked (EN=GPIO27 low)`（协处理器关断，正常）；`A2DP profile ready`（蓝牙可连接）。
+  `co-processor parked (EN=GPIO27 low)`（协处理器关断，正常）；`A2DP profile ready`（蓝牙可连接）；
+  `sd_card: SD card not responding ..., probing again every 5 s`（卡槽里没卡或卡不响应，驱动日志已静音，
+  插入卡后 5 s 内自动挂载并打印 `SD card mounted`）；`sd_card: power enable GPIO46 works with low = on`（卡槽电源开关极性）。
+* SD 卡使用说明：把 MP3 放在卡的 `/mp3` 目录（或根目录）即可，UTF-8 文件名与中文 ID3 标签可正常显示；
+  音乐卡片上的输出条可切换本机扬声器 / 蓝牙音箱（需先连上蓝牙音箱）。
 
 ## 11. 相关文档
 

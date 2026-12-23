@@ -1,0 +1,44 @@
+menu "Board: ES8389 audio codec + TC8002D amplifier"
+
+    config BOARD_ES8389_I2C_PORT
+        int "I2C master port of the codec control interface"
+        default 0
+
+    config BOARD_ES8389_I2C_SDA_GPIO
+        int "ES8389 I2C SDA GPIO"
+        default 19
+
+    config BOARD_ES8389_I2C_SCL_GPIO
+        int "ES8389 I2C SCL GPIO"
+        default 18
+
+    config BOARD_ES8389_MCLK_GPIO
+        int "ES8389 MCLK GPIO"
+        default 17
+
+    config BOARD_ES8389_SCLK_GPIO
+        int "ES8389 SCLK (bit clock) GPIO"
+        default 16
+
+    config BOARD_ES8389_DSDIN_GPIO
+        int "ES8389 DSDIN (DAC data from the P4) GPIO"
+        default 15
+
+    config BOARD_ES8389_LRCK_GPIO
+        int "ES8389 LRCK (word select) GPIO"
+        default 14
+
+    config BOARD_ES8389_ASDOUT_GPIO
+        int "ES8389 ASDOUT (ADC data to the P4) GPIO"
+        default 13
+
+    config BOARD_ES8389_PA_SHUTDOWN_GPIO
+        int "TC8002D SHUTDOWN GPIO (amplifier enable)"
+        default 20
+
+    config BOARD_ES8389_PA_SHUTDOWN_LEVEL
+        int "TC8002D SHUTDOWN level that enables the amplifier (1 = high, 0 = low)"
+        range 0 1
+        default 1
+
+endmenu

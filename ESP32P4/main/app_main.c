@@ -18,6 +18,8 @@
 #include "wifi_hosted.h"
 #include "bt_audio.h"
 #include "weather_service.h"
+#include "audio_manager.h"
+#include "mp3_player.h"
 
 static const char *TAG = "app_main";
 
@@ -147,6 +149,17 @@ void app_main(void)
     err = weather_service_start();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "weather service not started: %s", esp_err_to_name(err));
+    }
+
+    /* Home page music card: ES8389 speaker / Bluetooth A2DP output and the MP3
+     * player of the SD card (all buffers and task stacks in PSRAM). */
+    err = audio_manager_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "audio manager not ready: %s", esp_err_to_name(err));
+    }
+    err = mp3_player_start();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "MP3 player not started: %s", esp_err_to_name(err));
     }
 
     // Give the LVGL task time to render the first frame before turning on the panel backlight.
