@@ -92,6 +92,21 @@ bool mp3_player_sd_present(void);
 /* True after 弹出SD卡 until the card is re-inserted or 文件夹 remounts it. */
 bool mp3_player_sd_ejected(void);
 
+/* Formats the card (FAT32, everything on it is erased). Queued to the player
+ * task: it blocks there for as long as the format takes, the UI polls
+ * mp3_player_format_state() and shows the result. */
+typedef enum {
+    MP3_FORMAT_IDLE = 0,
+    MP3_FORMAT_BUSY,
+    MP3_FORMAT_DONE,
+    MP3_FORMAT_FAILED,
+} mp3_format_state_t;
+
+void mp3_player_format(void);
+mp3_format_state_t mp3_player_format_state(void);
+/* Forgets the DONE / FAILED result once the UI has shown it. */
+void mp3_player_format_clear(void);
+
 #ifdef __cplusplus
 }
 #endif

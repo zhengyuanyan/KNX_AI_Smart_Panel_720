@@ -28,6 +28,7 @@
 #define MC_KNOB_ROOM    (UI_SLIDER_KNOB_PAD + UI_SLIDER_KNOB_SHADOW + 2)
 #define MC_BAR_ROOM     6 /* vertical room of the knob-less progress bar */
 #define MC_ACTION_H     44
+#define MC_RESULT_MS    4000 /* how long the format result stays on the card */
 
 typedef struct {
     lv_obj_t *card;
@@ -40,6 +41,7 @@ typedef struct {
     lv_obj_t *volume;
     lv_obj_t *output;
     lv_obj_t *eject;
+    lv_obj_t *format;
     lv_timer_t *timer;
     uint32_t duration_s; /* range of the progress slider */
 } music_card_t;
@@ -47,6 +49,8 @@ typedef struct {
 static music_card_t s_card;
 static bool s_created;
 static bool s_syncing; /* true while the UI writes a slider value itself */
+static lv_obj_t *s_confirm; /* "format the card?" dialog, on the top layer */
+static uint32_t s_result_until; /* keep the format result on screen until then */
 
 static void fmt_time(char *buf, size_t len, uint32_t seconds)
 {
@@ -91,7 +95,25 @@ void ui_music_card_refresh(void)
     bool has_track = track.path[0] != '\0';
     bool ready = mp3_player_sd_ready();
 
-    if (has_track) {
+    /* The running format (and its result for a few seconds) takes the state
+     * line over. */
+    mp3_format_state_t fmt = mp3_player_format_state();
+    if (s_result_until != 0 && (int32_t)(lv_tick_get() - s_result_until) >= 0) {
+        s_result_until = 0;
+        mp3_player_format_clear();
+        fmt = MP3_FORMAT_IDLE;
+    }
+
+    if (fmt == MP3_FORMAT_BUSY) {
+        label_set_if_changed(c->title, "正在格式化 SD 卡…");
+        label_set_if_changed(c->artist, "");
+    } else if (fmt == MP3_FORMAT_DONE || fmt == MP3_FORMAT_FAILED) {
+        label_set_if_changed(c->title, fmt == MP3_FORMAT_DONE ? "SD 卡格式化完成" : "SD 卡格式化失败");
+        label_set_if_changed(c->artist, fmt == MP3_FORMAT_DONE ? "请重新拷入 MP3" : "");
+        if (s_result_until == 0) {
+            s_result_until = lv_tick_get() + MC_RESULT_MS;
+        }
+    } else if (has_track) {
         label_set_if_changed(c->title, track.title);
         label_set_if_changed(c->artist, track.artist[0] != '\0' ? track.artist : "未知艺术家");
     } else if (!ready) {
@@ -101,7 +123,7 @@ void ui_music_card_refresh(void)
         if (mp3_player_sd_ejected()) {
             state = "SD 卡已弹出";
         } else if (mp3_player_sd_present()) {
-            state = "SD 卡无法读取";
+            state = "SD 卡无法读取（可点格式化）";
         } else {
             state = "未检测到 SD 卡";
         }
@@ -152,6 +174,14 @@ void ui_music_card_refresh(void)
             lv_obj_remove_state(c->eject, LV_STATE_DISABLED);
         } else {
             lv_obj_add_state(c->eject, LV_STATE_DISABLED);
+        }
+    }
+    /* Formatting needs a card in the slot and must not be started twice. */
+    if (c->format != NULL) {
+        if (mp3_player_sd_present() && fmt != MP3_FORMAT_BUSY) {
+            lv_obj_remove_state(c->format, LV_STATE_DISABLED);
+        } else {
+            lv_obj_add_state(c->format, LV_STATE_DISABLED);
         }
     }
 }
@@ -221,6 +251,100 @@ static void folder_cb(lv_event_t *e)
     }
     const char *dir = mp3_player_current_dir();
     ui_music_files_open((dir != NULL && dir[0] != '\0') ? dir : MP3_ROOT_DIR);
+}
+
+/* ---------------- formatting ---------------- */
+
+static void format_confirm_close(void)
+{
+    if (s_confirm != NULL) {
+        lv_obj_delete(s_confirm);
+        s_confirm = NULL;
+    }
+}
+
+static void format_no_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        format_confirm_close();
+    }
+}
+
+static void format_yes_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) {
+        return;
+    }
+    format_confirm_close();
+    ui_music_files_close(); /* the browser reads the card: close it before erasing */
+    mp3_player_format();
+    ui_music_card_refresh();
+}
+
+/* Destructive action: always asks first. */
+static void format_confirm_open(void)
+{
+    const ui_theme_t *th = ui_theme_get();
+    if (s_confirm != NULL) {
+        return;
+    }
+    lv_obj_t *dlg = lv_obj_create(lv_layer_top());
+    if (dlg == NULL) {
+        return;
+    }
+    lv_obj_remove_style_all(dlg);
+    lv_obj_set_size(dlg, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(dlg, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(dlg, LV_OPA_50, 0);
+    lv_obj_set_flex_flow(dlg, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(dlg, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(dlg, th->metrics.screen_pad, 0);
+    lv_obj_set_scrollable(dlg, false);
+    s_confirm = dlg;
+
+    lv_obj_t *card = lv_obj_create(dlg);
+    if (card == NULL) {
+        return;
+    }
+    lv_obj_remove_style_all(card);
+    lv_obj_set_size(card, LV_PCT(80), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(card, th->color.surface, 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, th->metrics.card_radius, 0);
+    lv_obj_set_style_pad_all(card, th->metrics.card_pad, 0);
+    lv_obj_set_style_pad_row(card, 10, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollable(card, false);
+
+    lv_obj_t *title = pg_label(card, &th->text_title, "格式化 SD 卡");
+    if (title != NULL) {
+        lv_obj_set_width(title, LV_PCT(100));
+        lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    lv_obj_t *body = pg_label(card, &th->text_small, "卡上的全部文件将被删除，并重建为 FAT32。");
+    if (body != NULL) {
+        lv_obj_set_width(body, LV_PCT(100));
+        lv_obj_set_style_text_align(body, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(body, th->color.text_muted, 0);
+    }
+    lv_obj_t *footer = pg_row(card);
+    if (footer != NULL) {
+        lv_obj_set_height(footer, 52);
+        pg_pill(footer, "取消", false, format_no_cb, NULL);
+        pg_pill(footer, "格式化", true, format_yes_cb, NULL);
+    }
+}
+
+static void format_cb(lv_event_t *e)
+{
+    if (pg_busy() || lv_event_get_code(e) != LV_EVENT_CLICKED) {
+        return;
+    }
+    if (!mp3_player_sd_present() || mp3_player_format_state() == MP3_FORMAT_BUSY) {
+        return;
+    }
+    format_confirm_open();
 }
 
 static void progress_cb(lv_event_t *e)
@@ -340,11 +464,13 @@ static lv_obj_t *action_button(lv_obj_t *parent, const char *symbol, const char 
     if (cb != NULL) {
         lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
     }
-    lv_obj_t *icon = lv_label_create(btn);
-    if (icon != NULL) {
-        lv_obj_set_style_text_font(icon, th->font.icon, 0);
-        lv_obj_set_style_text_color(icon, th->color.primary, 0);
-        lv_label_set_text(icon, symbol);
+    if (symbol != NULL) {
+        lv_obj_t *icon = lv_label_create(btn);
+        if (icon != NULL) {
+            lv_obj_set_style_text_font(icon, th->font.icon, 0);
+            lv_obj_set_style_text_color(icon, th->color.primary, 0);
+            lv_label_set_text(icon, symbol);
+        }
     }
     lv_obj_t *label = lv_label_create(btn);
     if (label != NULL) {
@@ -380,15 +506,16 @@ lv_obj_t *ui_music_card_create(lv_obj_t *parent, lv_coord_t width)
      * the weather card next to it. */
     lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-    /* Card actions: eject the SD card (left) / browse its folders (right). */
+    /* Card actions: eject the SD card / browse its folders / format it. */
     lv_obj_t *actions = pg_flat(card);
     if (actions != NULL) {
         lv_obj_set_size(actions, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_style_pad_column(actions, 8, 0);
+        lv_obj_set_style_pad_column(actions, 6, 0);
         lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(actions, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        c->eject = action_button(actions, LV_SYMBOL_EJECT, "弹出SD卡", eject_cb);
+        c->eject = action_button(actions, LV_SYMBOL_EJECT, "弹出", eject_cb);
         action_button(actions, LV_SYMBOL_DIRECTORY, "文件夹", folder_cb);
+        c->format = action_button(actions, NULL, "格式化", format_cb);
     }
 
     c->title = pg_label(card, &th->text_title, "音乐播放器");
@@ -527,7 +654,9 @@ void ui_music_card_destroy(void)
         lv_timer_delete(s_card.timer);
         s_card.timer = NULL;
     }
+    format_confirm_close();
     ui_music_files_close();
     s_created = false;
+    s_result_until = 0;
     memset(&s_card, 0, sizeof(s_card));
 }

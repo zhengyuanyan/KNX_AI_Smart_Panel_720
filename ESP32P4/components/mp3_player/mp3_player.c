@@ -39,6 +39,7 @@ typedef enum {
     CMD_EJECT,
     CMD_OPEN_DIR,
     CMD_PLAY_PATH,
+    CMD_FORMAT,
 } mp3_cmd_t;
 
 /* Queue item: the command plus an optional path (folder / file). */
@@ -60,6 +61,7 @@ static volatile bool s_sd_ready;
 static uint8_t s_volume = 70;
 static char s_dir[128] = MP3_ROOT_DIR; /* folder the playlist was scanned from */
 static bool s_eject_blocked;           /* card ejected: wait for a re-insert */
+static volatile mp3_format_state_t s_format_state = MP3_FORMAT_IDLE;
 
 /* Player task private state */
 static FILE *s_fp;
@@ -431,6 +433,35 @@ static void eject_card(void)
     post_event(1);
 }
 
+/* Erases the card and writes a fresh FAT32 filesystem on it (player task only:
+ * it blocks for tens of seconds while the FAT is written). */
+static void format_card(void)
+{
+    close_stream();
+    s_state = MP3_STATE_STOPPED;
+    s_position_ms = 0;
+    s_duration_s = 0;
+    s_index = -1;
+    s_count = 0;
+    s_sd_ready = false;
+    s_eject_blocked = false;
+    s_format_state = MP3_FORMAT_BUSY;
+    post_event(1);
+
+    esp_err_t err = sd_card_format();
+    s_dir[0] = '\0';
+    if (err == ESP_OK) {
+        s_sd_ready = true;
+        scan_card();
+        s_format_state = MP3_FORMAT_DONE;
+        ESP_LOGI(TAG, "SD card formatted: %u MB free, %d MP3 file(s)", (unsigned)sd_card_free_mb(), s_count);
+    } else {
+        s_format_state = MP3_FORMAT_FAILED;
+        ESP_LOGE(TAG, "SD card format failed: %s", esp_err_to_name(err));
+    }
+    post_event(1);
+}
+
 static void sd_check(void)
 {
     int32_t now = now_ms();
@@ -746,6 +777,9 @@ static void handle_cmd(const mp3_msg_t *msg)
     case CMD_EJECT:
         eject_card();
         break;
+    case CMD_FORMAT:
+        format_card();
+        break;
     case CMD_OPEN_DIR:
         open_dir(msg->path[0] != '\0' ? msg->path : MP3_ROOT_DIR, NULL);
         break;
@@ -1042,4 +1076,21 @@ bool mp3_player_sd_present(void)
 bool mp3_player_sd_ejected(void)
 {
     return s_eject_blocked;
+}
+
+void mp3_player_format(void)
+{
+    send_cmd(CMD_FORMAT, NULL);
+}
+
+mp3_format_state_t mp3_player_format_state(void)
+{
+    return s_format_state;
+}
+
+void mp3_player_format_clear(void)
+{
+    if (s_format_state == MP3_FORMAT_DONE || s_format_state == MP3_FORMAT_FAILED) {
+        s_format_state = MP3_FORMAT_IDLE;
+    }
 }

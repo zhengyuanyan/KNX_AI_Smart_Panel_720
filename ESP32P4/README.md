@@ -54,9 +54,9 @@
 | `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`）、PCM 源钩子（`bt_audio_set_pcm_source()`，音乐播放时由 audio_manager 供数据） |
 | `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放（SHUTDOWN 低 = 开）、MP3 音量与触控音量**各自独立**、触控声音会话 `board_es8389_touch_open/write/idle/close()`（codec 只在第一次触摸时配置一次；相邻触摸之间只开关功放 `touch_idle()`，并使能功放前让 DAC 输出静音 15 ms —— 避免每次点击都通过 I2C 重新配置 codec / 反复关断 I2S 时钟造成的爆音与杂音） |
 | `components/touch_sound` | 触控声音：第一次触摸时给 TC8002D 上电（SHUTDOWN 拉低）→ 播放 `/audio/touch_click.wav`（W25Q128 上，源文件 `resources/fs/audio/touch_click.wav`，44.1 kHz/16 bit/立体声 100 ms；缺失时回退 35 ms 合成音）；触摸期间功放**保持开启**，最后一次点击 500 ms 后只关断功放（`IDLE_CLOSE_MS`，codec 保持已配置；在设置里关掉开关或 MP3 开始播放时才释放 DAC）；开关与音量存 NVS（`panel/touch_snd`、`panel/touch_vol`）。播放任务栈在 **PSRAM**，NVS 写入另起 2.5 KB 内部 RAM 小任务（写 flash 时 cache 关闭，PSRAM 栈不能碰） |
-| `components/sd_card` | SD 卡（SPI3 模式，`esp_driver_sdspi` + FATFS，UTF-8 文件名）：CD 检测、上电使能（两种极性都试）、挂载/卸载、容量查询；挂载失败 15 s 重试、每次插入最多 3 次（`SD_CARD_MAX_ATTEMPTS`），之后卡槽保持断电直到拔插或点「文件夹」，期间静音驱动日志 |
+| `components/sd_card` | SD 卡（SPI3，**自带的只读块驱动** + FatFs 自定义磁盘 `ff_diskio_register`，UTF-8 文件名）：CMD0/8/41/58/59/9/16/17，**不走 `sdmmc_card_init()`**（它会强制读 ACMD13 SD 状态寄存器，卡不回就整个挂载失败，而块读写其实都正常）；上电/断电顺序、信号线拉低、CD 检测、容量查询；挂载失败 15 s 重试、每次插入最多 3 次（`SD_CARD_MAX_ATTEMPTS`），之后卡槽保持断电直到拔插或点「文件夹」；失败时打印实际文件系统类型（FAT 损坏 / exFAT / NTFS / 无）；**`sd_card_format()`** 用 `f_mkfs(FM_FAT32)` 重建分区表 + FAT32（只在格式化期间允许写块，平时磁盘接口拒绝写入） |
 | `components/audio_manager` | 输出路由（本机 ES8389 / 蓝牙 A2DP）：单声道↔立体声、重采样到 44.1 kHz（蓝牙）、PSRAM 64 KB 环形缓冲给 A2DP 数据回调、音量（本机 = 寄存器，蓝牙 = 软件增益） |
-| `components/mp3_player` | SD 卡 MP3 播放：扫描 `/sdcard/mp3` 与 `/sdcard`、ID3v2/ID3v1 标题与歌手、时长估算、`esp_audio_codec` 简单解码器逐帧解码播放、上一首/下一首/跳转/音量，状态经 `UI_EVENT_MUSIC` 通知界面；所有缓冲与任务栈在 PSRAM |
+| `components/mp3_player` | SD 卡 MP3 播放（含 `CMD_FORMAT`：在播放任务里格式化卡后自动重新挂载并重扫）：扫描 `/sdcard/mp3` 与 `/sdcard`、ID3v2/ID3v1 标题与歌手、时长估算、`esp_audio_codec` 简单解码器逐帧解码播放、上一首/下一首/跳转/音量，状态经 `UI_EVENT_MUSIC` 通知界面；所有缓冲与任务栈在 PSRAM |
 | `components/font_storage` | W25Q128 上的 LittleFS 卷（原始 lfs API + `esp_flash`，卷容量按芯片实际容量（16 MB）建立；容量与旧卷不符时自动格式化并重新灌入字库），开机把内部 `/littlefs/fonts`（字库）和 `/littlefs/weather`（天气 Lottie 动画，`.json`）同步到 W25Q128（每个目录各自一份大小 + CRC32 清单），提供按需读字形、`font_storage_open()` 读动画 JSON 与 `font_storage_write_file()` |
 | `components/resource_manager` | `font_manager.c`：把 W25Q128 注册成 LVGL 文件驱动 `L:`（按需读取字形），并给每个字体内置字形位图缓存（512 项 LRU，A8 mask 存 PSRAM） |
 | `components/system_service` | `sys_storage.c`：挂载内部 `littlefs` 分区到 `/littlefs` |
@@ -118,7 +118,10 @@
   * 底部一枚可点的输出条：`输出：本机扬声器（点击切换）` ↔ `输出：蓝牙音箱（点击切换）`
     （`audio_manager_set_output()`；没有连上蓝牙音箱时提示并保持本机输出）；
   * 进度每 500 ms 轮询刷新（拖动中不覆盖手指位置），曲目/状态变化由 `UI_EVENT_MUSIC` 立刻刷新；
-  * 无卡时只显示一行状态 `未检测到 SD 卡`；点过「弹出SD卡」显示 `SD 卡已弹出`；卡在槽里但挂载失败（FAT 损坏 / exFAT）显示 `SD 卡无法读取`（不再显示第二行提示）。
+  * 操作行三个按钮：`⏏ 弹出` / `📁 文件夹` / `格式化`（格式化要二次确认；卡槽里没卡或正在格式化时按钮置灰；期间标题显示
+    `正在格式化 SD 卡…`，结束后显示 `SD 卡格式化完成` / `SD 卡格式化失败` 约 4 s）。
+  * 无卡时只显示一行状态 `未检测到 SD 卡`；点过「弹出」显示 `SD 卡已弹出`；卡在槽里但挂载失败（FAT 损坏 / exFAT）显示
+    `SD 卡无法读取（可点格式化）`（不再显示第二行提示）。
     卡片也不再被拉伸到天气卡片的高度：`build_media_row()` 里两张卡片各按内容高度排布，音乐卡片更紧凑。
 * 主题切换（`ui_nav` 的 `theme_changed_cb` → `rebuild_all()`）会重建当前页面，两张卡片随之按新配色重建。
 * 底部导航栏（`ui_navigation`，最多 8 项 = 首页 + 7 个功能页）只列出 XML 功能页里

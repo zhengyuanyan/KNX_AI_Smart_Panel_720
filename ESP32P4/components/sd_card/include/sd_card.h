@@ -47,6 +47,13 @@ void sd_card_unmount(void);
  * (the user asked for it, e.g. by tapping 文件夹). */
 void sd_card_retry_reset(void);
 
+/* Erases the card and writes a fresh FAT32 filesystem (partition table + one
+ * volume, two FATs), then mounts it. Writes exactly the same blocks FatFs's
+ * f_mkfs() produces, nothing else - normal operation stays read-only. Blocks
+ * for as long as the card needs (tens of seconds for a large card), so it must
+ * run from a worker task, not from the UI. */
+esp_err_t sd_card_format(void);
+
 /* FatFS capacity of the mounted card (0 when not mounted). */
 uint32_t sd_card_size_mb(void);
 uint32_t sd_card_free_mb(void);
