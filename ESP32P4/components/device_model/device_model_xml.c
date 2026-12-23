@@ -135,6 +135,7 @@ const uint8_t dm_xml_param_defaults[DM_XML_PARAM_SIZE] = {
     [50] = 0x38,
     [51] = 0x74,
     [52] = 0x14,
+    [53] = 27, /* Time_difference_from_Universal_Time_UTC: 27 = UTC +08:00 */
     [240] = 0x42,
     [241] = 0x65,
     [242] = 0x69,

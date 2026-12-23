@@ -1,5 +1,7 @@
 #include "freertos/FreeRTOS.h"
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include "freertos/task.h"
 #include "esp_err.h"
@@ -70,13 +72,28 @@ static void knx_selftest_task(void *arg)
     vTaskDelete(NULL);
 }
 
+/* Local time zone of the status bar clock, from the ETS parameter "Time
+ * difference from Universal Time (UTC+)" of the Coordinates location setting
+ * block (device_model). POSIX TZ strings count the offset the other way round:
+ * UTC+8 is "UTC-8", UTC-3:30 is "UTC3:30". No daylight saving rule is applied. */
+static void apply_timezone(void)
+{
+    int16_t minutes = dm_ui_timezone_minutes();
+    int16_t abs_min = (int16_t)(minutes < 0 ? -minutes : minutes);
+    char tz[24];
+    snprintf(tz, sizeof(tz), "UTC%c%d", minutes < 0 ? '+' : '-', (int)(abs_min / 60));
+    if (abs_min % 60 != 0) {
+        size_t len = strlen(tz);
+        snprintf(tz + len, sizeof(tz) - len, ":%02d", (int)(abs_min % 60));
+    }
+    setenv("TZ", tz, 1);
+    tzset();
+    ESP_LOGI(TAG, "time zone from the device model: UTC%+d:%02d (TZ=%s)", minutes / 60,
+             (int)(abs_min % 60), tz);
+}
+
 void app_main(void)
 {
-    /* Local time zone for the NTP clock of the status bar (China Standard
-     * Time, no daylight saving). */
-    setenv("TZ", "CST-8", 1);
-    tzset();
-
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -123,6 +140,7 @@ void app_main(void)
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "device model load failed: %s", esp_err_to_name(err));
         }
+        apply_timezone(); /* the clock of the status bar follows the ETS parameter */
     }
 
     ESP_ERROR_CHECK(ui_core_init(&board));

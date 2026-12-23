@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -23,9 +24,14 @@ static const char *TAG = "touch_sound";
 #define NVS_STACK     2560       /* internal RAM */
 #define TASK_PRIO     4
 #define MIN_GAP_MS    80 /* ignore retriggers while a click is still sounding */
+/* The codec and the TC8002D amplifier stay on this long after the last click:
+ * keying the amplifier for every single click is what made the panel pop. The
+ * amplifier is off again as soon as the finger rests. */
+#define IDLE_CLOSE_MS 500
 
 #define NOTIFY_PLAY   BIT0
 #define NOTIFY_SAVE   BIT1
+#define NOTIFY_IDLE   BIT2
 
 /* Touch sound file: bundled in the internal resource image ("/littlefs/...")
  * and kept on the W25Q128 volume at "/audio/touch_click.wav", like the
@@ -222,6 +228,32 @@ static bool parse_wav(const uint8_t *buf, size_t len, click_sample_t *out)
     return false;
 }
 
+/* Fallback when neither the W25Q128 nor the resource image has the WAV: a short
+ * 2.2 kHz sine with an exponential decay (a soft "tick"). */
+#define CLICK_SYNTH_MS   35
+#define CLICK_SYNTH_HZ   2200.0f
+#define CLICK_SYNTH_DECAY 0.0025f
+
+static void synth_click(void)
+{
+    size_t frames = (size_t)(CLICK_RATE / 1000) * CLICK_SYNTH_MS;
+    int16_t *pcm = (int16_t *)psram_alloc(frames * 2 * sizeof(int16_t));
+    if (pcm == NULL) {
+        return;
+    }
+    float env = 1.0f;
+    for (size_t i = 0; i < frames; i++) {
+        float v = sinf(2.0f * (float)M_PI * CLICK_SYNTH_HZ * (float)i / (float)CLICK_RATE) * env;
+        int16_t s = (int16_t)(v * 26000.0f);
+        pcm[i * 2] = s;
+        pcm[i * 2 + 1] = s;
+        env *= (1.0f - CLICK_SYNTH_DECAY);
+    }
+    s_sample.pcm = pcm;
+    s_sample.bytes = frames * 2 * sizeof(int16_t);
+    s_sample.rate = CLICK_RATE;
+}
+
 static void load_sample(void)
 {
     size_t len = 0;
@@ -235,6 +267,7 @@ static void load_sample(void)
     if (raw == NULL) {
         ESP_LOGW(TAG, "no touch sound file (%s / %s): using the built-in click", CLICK_W25Q128_PATH,
                  CLICK_SOURCE_PATH);
+        synth_click();
         return;
     }
     bool ok = parse_wav(raw, len, &s_sample);
@@ -242,24 +275,34 @@ static void load_sample(void)
     if (ok) {
         ESP_LOGI(TAG, "touch sound: %s, %u ms, %u frames", CLICK_W25Q128_PATH,
                  (unsigned)(s_sample.bytes / 4 * 1000 / CLICK_RATE), (unsigned)(s_sample.bytes / 4));
+    } else {
+        synth_click();
     }
 }
 
 /* ---------------- tasks ---------------- */
 
-/* Sound task (PSRAM stack): plays the click and keys the amplifier. */
+/* Sound task (PSRAM stack): plays the click PCM for each touch. The amplifier
+ * is switched off again when no click arrived for IDLE_CLOSE_MS (the codec stays
+ * configured, so the next touch only has to wake the amplifier). */
 static void sound_task(void *arg)
 {
     (void)arg;
     for (;;) {
         uint32_t flags = 0;
-        xTaskNotifyWait(0, NOTIFY_PLAY, &flags, portMAX_DELAY);
+        BaseType_t got = xTaskNotifyWait(0, NOTIFY_PLAY | NOTIFY_IDLE, &flags, pdMS_TO_TICKS(IDLE_CLOSE_MS));
         if (flags & NOTIFY_PLAY) {
-            if (s_sample.pcm != NULL) {
-                board_es8389_play_pcm(s_sample.pcm, s_sample.bytes, s_sample.rate, s_volume);
-            } else {
-                board_es8389_play_click(s_volume);
+            if (s_sample.pcm != NULL && s_enabled && s_volume > 0 &&
+                board_es8389_touch_open(s_sample.rate, s_volume) == ESP_OK) {
+                board_es8389_touch_write(s_sample.pcm, s_sample.bytes);
             }
+            continue;
+        }
+        if (got == pdFALSE) {
+            board_es8389_touch_idle(); /* amplifier off, codec stays ready */
+        }
+        if (flags & NOTIFY_IDLE) {
+            board_es8389_touch_close(); /* sound switched off: DAC off as well */
         }
     }
 }
@@ -325,7 +368,7 @@ esp_err_t touch_sound_init(void)
         s_nvs_task = NULL;
     }
     s_inited = true;
-    ESP_LOGI(TAG, "ready: %s, volume %u%% (sound task stack in PSRAM, TC8002D keyed on per click)",
+    ESP_LOGI(TAG, "ready: %s, volume %u%% (sound task stack in PSRAM, TC8002D on while touching)",
              s_enabled ? "on" : "off", (unsigned)s_volume);
     return ESP_OK;
 }
@@ -349,6 +392,9 @@ void touch_sound_set_enabled(bool on)
         return;
     }
     s_enabled = on;
+    if (!on && s_task != NULL) {
+        xTaskNotify(s_task, NOTIFY_IDLE, eSetBits); /* amplifier off right away */
+    }
     save_async();
 }
 

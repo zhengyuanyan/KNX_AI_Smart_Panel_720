@@ -37,9 +37,15 @@ esp_err_t sd_card_init(void);
 bool sd_card_is_present(void);
 bool sd_card_is_mounted(void);
 
-/* Powers the card, initialises it and mounts the FAT filesystem. */
+/* Powers the card, initialises it and mounts the FAT filesystem. Failing
+ * attempts are spaced out (SD_CARD_RETRY_MS) and capped (SD_CARD_MAX_ATTEMPTS)
+ * per insertion, so the socket is not power cycled forever. */
 esp_err_t sd_card_mount(void);
 void sd_card_unmount(void);
+
+/* Allows the next sd_card_mount() attempt again after the cap was reached
+ * (the user asked for it, e.g. by tapping 文件夹). */
+void sd_card_retry_reset(void);
 
 /* FatFS capacity of the mounted card (0 when not mounted). */
 uint32_t sd_card_size_mb(void);

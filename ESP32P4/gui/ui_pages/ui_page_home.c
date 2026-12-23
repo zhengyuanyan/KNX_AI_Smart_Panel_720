@@ -230,15 +230,9 @@ static void build_media_row(lv_obj_t *root)
          * old (weather_service rate-limits the request itself). */
         weather_service_refresh();
     }
-    lv_obj_t *music = ui_music_card_create(row, music_w);
-    if (weather != NULL && music != NULL) {
-        lv_obj_update_layout(row);
-        lv_coord_t hw = lv_obj_get_height(weather);
-        lv_coord_t hm = lv_obj_get_height(music);
-        lv_coord_t h = hw > hm ? hw : hm;
-        lv_obj_set_height(weather, h);
-        lv_obj_set_height(music, h);
-    }
+    /* Both cards keep their own content height: the music card stays compact
+     * instead of being stretched to the height of the weather card. */
+    (void)ui_music_card_create(row, music_w);
 }
 
 static void build_environment(lv_obj_t *root)

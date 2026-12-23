@@ -231,6 +231,12 @@ typedef struct {
 
 void dm_ui_location(dm_ui_location_t *out);
 
+/* Time zone of the panel, read from the ETS parameter "Time difference from
+ * Universal Time (UTC+)" (G_UTC enum, XML default 27 = UTC+8): minutes east of
+ * UTC, e.g. 480 for UTC+8 and -210 for UTC-3:30. The status bar clock uses it
+ * for the local time of the NTP sync. */
+int16_t dm_ui_timezone_minutes(void);
+
 /* Exercises the model locally (write -> read back) and reports KNX state. */
 bool device_model_selftest(void);
 

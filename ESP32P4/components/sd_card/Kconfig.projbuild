@@ -60,12 +60,12 @@ menu "Board: SD card (SPI mode)"
     config SD_CARD_PWR_EN_LEVEL
         int "Power enable level (1 = high, 0 = low)"
         range 0 1
-        default 1
+        default 0
 
     config SD_CARD_MAX_FREQ_KHZ
         int "SD card clock frequency limit (kHz)"
         range 400 40000
-        default 10000
+        default 4000
 
     config SD_CARD_INTERNAL_PULLUP
         bool "Enable the internal pull-ups of the SD data lines"

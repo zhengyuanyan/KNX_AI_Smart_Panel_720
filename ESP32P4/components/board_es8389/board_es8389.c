@@ -1,6 +1,6 @@
-#include <math.h>
 #include <string.h>
-#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
@@ -21,10 +21,24 @@ static const audio_codec_gpio_if_t *s_gpio_if;
 static const audio_codec_if_t *s_codec_if;
 static const audio_codec_data_if_t *s_data_if;
 static esp_codec_dev_handle_t s_codec_dev;
+/* Who owns the DAC right now. Only one of the two can be active: the music
+ * stream (audio_manager) or the touch sound session. */
+typedef enum {
+    OWNER_NONE = 0,
+    OWNER_MUSIC,
+    OWNER_TOUCH,
+} dac_owner_t;
+
+/* Settling time between the codec configuration and the amplifier enable: the
+ * DAC output is at digital silence by then, which keeps the TC8002D from
+ * amplifying the DC step of its own power-up (the audible "pop"). */
+#define ES8389_PA_SETTLE_MS 15
+
 static bool s_ready;
-static bool s_opened;
+static dac_owner_t s_owner = OWNER_NONE;
 static uint32_t s_sample_rate;
-static uint8_t s_volume = 70;
+static uint8_t s_volume = 70;       /* music / stream volume */
+static uint8_t s_touch_volume = 60; /* touch sound volume, independent */
 static bool s_pa_on;
 
 /* TC8002D /SHUTDOWN: low = amplifier on, high = shut down (Kconfig). */
@@ -231,21 +245,21 @@ bool board_es8389_is_ready(void)
     return s_ready;
 }
 
-esp_err_t board_es8389_open(uint32_t sample_rate)
+static void hw_close(void)
 {
-    if (!s_ready) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (sample_rate == 0) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (s_opened) {
-        if (s_sample_rate == sample_rate) {
-            return ESP_OK;
-        }
-        board_es8389_close();
-    }
+    esp_codec_dev_close(s_codec_dev);
+    board_es8389_pa_set(false); /* amplifier off again */
+    s_owner = OWNER_NONE;
+}
 
+/* Configures the codec for 16-bit stereo at `sample_rate` and switches the
+ * amplifier on afterwards. No owner bookkeeping: the callers (the music stream
+ * and the touch sound session) do that. */
+static esp_err_t hw_open(uint32_t sample_rate, uint8_t volume)
+{
+    if (s_owner != OWNER_NONE) {
+        hw_close();
+    }
     esp_codec_dev_sample_info_t fs = {
         .bits_per_sample = 16,
         .channel = 2,
@@ -258,34 +272,56 @@ esp_err_t board_es8389_open(uint32_t sample_rate)
         ESP_LOGE(TAG, "esp_codec_dev_open(%u Hz) failed: %d", (unsigned)sample_rate, ret);
         return ESP_FAIL;
     }
-    esp_codec_dev_set_out_vol(s_codec_dev, s_volume);
-    board_es8389_pa_set(true); /* amplifier on while the DAC plays */
-    s_opened = true;
+    esp_codec_dev_set_out_vol(s_codec_dev, volume);
     s_sample_rate = sample_rate;
+    /* The I2S channel keeps feeding zeros (auto_clear), so the DAC output rests
+     * at silence while the amplifier wakes up. */
+    vTaskDelay(pdMS_TO_TICKS(ES8389_PA_SETTLE_MS));
+    board_es8389_pa_set(true); /* amplifier on while the DAC plays */
     ESP_LOGI(TAG, "DAC opened: %u Hz, 16 bit stereo, volume %u%%, TC8002D on", (unsigned)sample_rate,
-             (unsigned)s_volume);
+             (unsigned)volume);
+    return ESP_OK;
+}
+
+esp_err_t board_es8389_open(uint32_t sample_rate)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (sample_rate == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_owner == OWNER_MUSIC && s_sample_rate == sample_rate) {
+        esp_codec_dev_set_out_vol(s_codec_dev, s_volume);
+        return ESP_OK;
+    }
+    /* A pending touch sound session gives the DAC back to the stream. */
+    esp_err_t err = hw_open(sample_rate, s_volume);
+    if (err != ESP_OK) {
+        s_owner = OWNER_NONE;
+        return err;
+    }
+    s_owner = OWNER_MUSIC;
     return ESP_OK;
 }
 
 bool board_es8389_is_open(void)
 {
-    return s_opened;
+    return s_owner != OWNER_NONE;
 }
 
 esp_err_t board_es8389_close(void)
 {
-    if (!s_ready || !s_opened) {
+    if (!s_ready || s_owner != OWNER_MUSIC) {
         return ESP_OK;
     }
-    esp_codec_dev_close(s_codec_dev);
-    board_es8389_pa_set(false); /* amplifier off again */
-    s_opened = false;
+    hw_close();
     return ESP_OK;
 }
 
 esp_err_t board_es8389_write(const void *pcm, size_t len)
 {
-    if (!s_ready || !s_opened || pcm == NULL || len == 0) {
+    if (!s_ready || s_owner == OWNER_NONE || pcm == NULL || len == 0) {
         return ESP_ERR_INVALID_STATE;
     }
     int ret = esp_codec_dev_write(s_codec_dev, (void *)pcm, (int)len);
@@ -301,7 +337,9 @@ esp_err_t board_es8389_set_volume(uint8_t percent)
         percent = 100;
     }
     s_volume = percent;
-    if (s_ready) {
+    /* While the touch session holds the DAC the register carries the touch
+     * volume: the music volume is applied again on the next board_es8389_open(). */
+    if (s_ready && s_owner == OWNER_MUSIC) {
         esp_codec_dev_set_out_vol(s_codec_dev, s_volume);
     }
     return ESP_OK;
@@ -320,81 +358,71 @@ esp_err_t board_es8389_set_mute(bool mute)
     return esp_codec_dev_set_out_mute(s_codec_dev, mute) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
 }
 
-/* ---------------- touch click ---------------- */
 
-#define CLICK_RATE 44100
-#define CLICK_MS   35
-#define CLICK_HZ   2200.0f
-#define CLICK_FRAMES ((CLICK_RATE / 1000) * CLICK_MS)
-#define CLICK_DECAY 0.0025f /* exponential decay per sample */
+/* ---------------- touch sound session ---------------- */
 
-esp_err_t board_es8389_play_click(uint8_t volume_percent)
+esp_err_t board_es8389_touch_open(uint32_t sample_rate, uint8_t volume_percent)
 {
     if (!s_ready) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (s_opened) {
-        return ESP_ERR_INVALID_STATE; /* the MP3 player owns the DAC: no click */
+    if (sample_rate == 0) {
+        return ESP_ERR_INVALID_ARG;
     }
-    if (volume_percent == 0) {
-        return ESP_OK;
+    if (volume_percent > 100) {
+        volume_percent = 100;
     }
-    /* Synthesized once: a short 2.2 kHz sine with an exponential decay (a
-     * soft "tick"), interleaved stereo. Kept in PSRAM, written in two halves
-     * so the I2S DMA never runs dry in the middle. */
-    static int16_t *click;
-    if (click == NULL) {
-        click = heap_caps_malloc(CLICK_FRAMES * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (click == NULL) {
-            return ESP_ERR_NO_MEM;
+    s_touch_volume = volume_percent;
+    if (s_owner == OWNER_MUSIC) {
+        return ESP_ERR_INVALID_STATE; /* the stream owns the DAC: no touch sound */
+    }
+    if (s_owner == OWNER_TOUCH) {
+        if (s_sample_rate != sample_rate) {
+            hw_close();
+        } else {
+            esp_codec_dev_set_out_vol(s_codec_dev, s_touch_volume);
+            if (!s_pa_on) {
+                /* The codec is already configured and its output rests at
+                 * silence: only the amplifier has to wake up. */
+                vTaskDelay(pdMS_TO_TICKS(ES8389_PA_SETTLE_MS));
+                board_es8389_pa_set(true);
+            }
+            return ESP_OK;
         }
-        float env = 1.0f;
-        for (int i = 0; i < CLICK_FRAMES; i++) {
-            float v = sinf(2.0f * (float)M_PI * CLICK_HZ * (float)i / (float)CLICK_RATE) * env;
-            int16_t s = (int16_t)(v * 26000.0f);
-            click[i * 2] = s;
-            click[i * 2 + 1] = s;
-            env *= (1.0f - CLICK_DECAY);
-        }
     }
-
-    uint8_t saved_volume = s_volume;
-    s_volume = volume_percent;
-    esp_err_t err = board_es8389_open(CLICK_RATE); /* also switches the PA on */
+    esp_err_t err = hw_open(sample_rate, s_touch_volume);
     if (err != ESP_OK) {
-        s_volume = saved_volume;
         return err;
     }
-    board_es8389_write(click, CLICK_FRAMES * 2 * sizeof(int16_t));
-    board_es8389_close(); /* PA off again */
-    s_volume = saved_volume;
+    s_owner = OWNER_TOUCH;
     return ESP_OK;
 }
 
-/* Plays one short buffer of 16-bit stereo PCM at `sample_rate` with its own
- * volume, switching the DAC and the amplifier on just for it and off again
- * afterwards (used for the WAV touch sound). The volume of the music stream
- * (s_volume) is restored, so the two volumes stay independent. */
-esp_err_t board_es8389_play_pcm(const void *pcm, size_t len, uint32_t sample_rate, uint8_t volume_percent)
+esp_err_t board_es8389_touch_write(const void *pcm, size_t len)
 {
-    if (!s_ready) {
+    if (s_owner != OWNER_TOUCH) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (s_opened) {
-        return ESP_ERR_INVALID_STATE; /* the MP3 player owns the DAC: no touch sound */
+    return board_es8389_write(pcm, len);
+}
+
+/* Between two touches: amplifier off, codec stays configured (reconfiguring it
+ * over I2C for every click is what made the panel pop). */
+void board_es8389_touch_idle(void)
+{
+    if (s_ready && s_owner == OWNER_TOUCH) {
+        board_es8389_pa_set(false);
     }
-    if (pcm == NULL || len == 0 || volume_percent == 0) {
-        return ESP_OK;
+}
+
+void board_es8389_touch_close(void)
+{
+    if (s_ready && s_owner == OWNER_TOUCH) {
+        hw_close(); /* codec and amplifier off */
     }
-    uint8_t saved_volume = s_volume;
-    s_volume = volume_percent;
-    esp_err_t err = board_es8389_open(sample_rate); /* also switches the PA on */
-    if (err != ESP_OK) {
-        s_volume = saved_volume;
-        return err;
-    }
-    err = board_es8389_write(pcm, len);
-    board_es8389_close(); /* PA off again */
-    s_volume = saved_volume;
-    return err;
+}
+
+bool board_es8389_touch_is_open(void)
+{
+    return s_owner == OWNER_TOUCH;
 }

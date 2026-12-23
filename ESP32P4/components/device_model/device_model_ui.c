@@ -14,6 +14,7 @@
  * been programmed, otherwise from the XML default parameter image
  * (dm_xml_param_defaults, registered by device_model_load_xml()). */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "esp_log.h"
 #include "device_model.h"
@@ -221,6 +222,31 @@ static void load_location(void)
     }
 }
 
+/* UTC offsets of the ETS parameter "Time difference from Universal Time (UTC+)"
+ * (8-bit enum G_UTC, values 0..32), in minutes east of UTC. */
+static const int16_t k_utc_offsets[] = {
+    -12 * 60, -11 * 60, -10 * 60, -9 * 60, -8 * 60, -7 * 60, -6 * 60, /*  0.. 6 */
+    -5 * 60,  -4 * 60,  -4 * 60,  -210,   -180,    -120,    -60,      /*  7..13 */
+    0,        60,       120,      180,    210,     240,     270,      /* 14..20 */
+    300,      330,      345,      360,    390,     420,     480,      /* 21..27 */
+    540,      570,      600,      660,    720,                        /* 28..32 */
+};
+
+static int16_t s_utc_minutes;
+
+/* Time zone: lets the status bar clock show the local time that ETS configured
+ * in the "Coordinates location setting" parameter block. */
+static void load_timezone(void)
+{
+    uint8_t v = (uint8_t)ParamTime_difference_from_Universal_Time_UTC;
+    if (v < sizeof(k_utc_offsets) / sizeof(k_utc_offsets[0])) {
+        s_utc_minutes = k_utc_offsets[v];
+    } else {
+        ESP_LOGW(TAG, "UTC offset %u out of range: using UTC+8", (unsigned)v);
+        s_utc_minutes = 8 * 60;
+    }
+}
+
 static void load_structure(void)
 {
     uint8_t kind = ParamDisplay_function;
@@ -257,10 +283,13 @@ void dm_ui_refresh(void)
     s_ets = knx_app_param_is_ets();
     load_structure();
     load_location();
-    ESP_LOGI(TAG, "UI structure from %s: %d home item(s), %d page(s), nav %u/%u/%u/%u, location \"%s\" %.4f, %.4f",
+    load_timezone();
+    ESP_LOGI(TAG, "UI structure from %s: %d home item(s), %d page(s), nav %u/%u/%u/%u, location \"%s\" %.4f, %.4f, "
+                  "UTC%+d:%02d",
              s_ets ? "ETS parameters" : "XML default parameters", s_home_count, s_page_count,
              (unsigned)s_nav[0], (unsigned)s_nav[1], (unsigned)s_nav[2], (unsigned)s_nav[3], s_location.name,
-             (double)s_location.latitude, (double)s_location.longitude);
+             (double)s_location.latitude, (double)s_location.longitude, s_utc_minutes / 60,
+             abs(s_utc_minutes % 60));
 }
 
 bool dm_ui_uses_ets(void)
@@ -307,4 +336,9 @@ void dm_ui_location(dm_ui_location_t *out)
     if (out != NULL) {
         *out = s_location;
     }
+}
+
+int16_t dm_ui_timezone_minutes(void)
+{
+    return s_utc_minutes;
 }

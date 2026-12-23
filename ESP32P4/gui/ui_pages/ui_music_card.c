@@ -55,6 +55,20 @@ static void fmt_time(char *buf, size_t len, uint32_t seconds)
 
 /* ---------------- refresh ---------------- */
 
+/* lv_label_set_text() always invalidates the label, even when the text did not
+ * change; the 2 Hz refresh would then redraw the whole card for nothing. */
+static void label_set_if_changed(lv_obj_t *label, const char *text)
+{
+    if (label == NULL || text == NULL) {
+        return;
+    }
+    const char *cur = lv_label_get_text(label);
+    if (cur != NULL && strcmp(cur, text) == 0) {
+        return;
+    }
+    lv_label_set_text(label, text);
+}
+
 static void slider_set(lv_obj_t *slider, int32_t value)
 {
     if (slider == NULL) {
@@ -78,16 +92,16 @@ void ui_music_card_refresh(void)
     bool ready = mp3_player_sd_ready();
 
     if (has_track) {
-        lv_label_set_text(c->title, track.title);
-        lv_label_set_text(c->artist, track.artist[0] != '\0' ? track.artist : "未知艺术家");
+        label_set_if_changed(c->title, track.title);
+        label_set_if_changed(c->artist, track.artist[0] != '\0' ? track.artist : "未知艺术家");
     } else if (!ready) {
-        /* Card ejected (still in the slot) or not there at all. */
-        bool present = mp3_player_sd_present();
-        lv_label_set_text(c->title, present ? "SD 卡已弹出" : "未检测到 SD 卡");
-        lv_label_set_text(c->artist, present ? "点「文件夹」重新挂载" : "插入装有 MP3 的 SD 卡");
+        /* Card ejected (still in the slot) or not there at all: only the state
+         * line, no second row - the card stays as compact as it gets. */
+        label_set_if_changed(c->title, mp3_player_sd_present() ? "SD 卡已弹出" : "未检测到 SD 卡");
+        label_set_if_changed(c->artist, "");
     } else {
-        lv_label_set_text(c->title, "未选择曲目");
-        lv_label_set_text(c->artist, "点「文件夹」选择 MP3 目录");
+        label_set_if_changed(c->title, "未选择曲目");
+        label_set_if_changed(c->artist, "");
     }
 
     uint32_t dur = mp3_player_duration_s();
@@ -98,28 +112,31 @@ void ui_music_card_refresh(void)
     char buf[16];
     if (!dragging) {
         fmt_time(buf, sizeof(buf), pos);
-        lv_label_set_text(c->elapsed, buf);
+        label_set_if_changed(c->elapsed, buf);
         fmt_time(buf, sizeof(buf), dur);
-        lv_label_set_text(c->total, buf);
+        label_set_if_changed(c->total, buf);
         if (c->duration_s != dur) {
             c->duration_s = dur;
             lv_slider_set_range(c->progress, 0, dur > 0 ? (int32_t)dur : 1);
         }
-        slider_set(c->progress, (int32_t)(pos > dur && dur > 0 ? dur : pos));
+        int32_t want = (int32_t)(pos > dur && dur > 0 ? dur : pos);
+        if (lv_slider_get_value(c->progress) != want) {
+            slider_set(c->progress, want);
+        }
     } else if (c->duration_s != dur) {
         fmt_time(buf, sizeof(buf), dur);
-        lv_label_set_text(c->total, buf);
+        label_set_if_changed(c->total, buf);
     }
 
     mp3_player_state_t state = mp3_player_state();
-    lv_label_set_text(c->play_icon, state == MP3_STATE_PLAYING ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    label_set_if_changed(c->play_icon, state == MP3_STATE_PLAYING ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
     if (lv_slider_get_value(c->volume) != (int32_t)mp3_player_volume()) {
         lv_slider_set_value(c->volume, mp3_player_volume(), LV_ANIM_OFF);
     }
 
     char out_text[72];
     snprintf(out_text, sizeof(out_text), "输出：%s（点击切换）", audio_manager_output_name(audio_manager_output()));
-    lv_label_set_text(c->output, out_text);
+    label_set_if_changed(c->output, out_text);
 
     /* Eject only makes sense while a card is mounted. */
     if (c->eject != NULL) {
@@ -351,9 +368,9 @@ lv_obj_t *ui_music_card_create(lv_obj_t *parent, lv_coord_t width)
         lv_obj_set_width(card, width);
     }
     lv_obj_set_style_pad_row(card, 6, 0);
-    /* The home page stretches the card to the height of the weather card next
-     * to it: spread the rows over that height. */
-    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    /* Content height: the card is as tall as its rows, it is not stretched to
+     * the weather card next to it. */
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     /* Card actions: eject the SD card (left) / browse its folders (right). */
     lv_obj_t *actions = pg_flat(card);

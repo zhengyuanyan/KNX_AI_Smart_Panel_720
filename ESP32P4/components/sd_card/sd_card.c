@@ -18,9 +18,15 @@
 static const char *TAG = "sd_card";
 
 /* A card that does not answer (no card in the socket while card detect says
- * "present", dirty contacts, ...) is retried at this interval. The SD driver
- * logs an error block per attempt, so those tags are muted while re-probing. */
-#define SD_CARD_RETRY_MS 5000
+ * "present", dirty contacts, ...) is retried at this interval, a limited number
+ * of times. Endless power cycling of the socket is what upset the 3.3 V rail
+ * (the ESP-Hosted SDIO link to the Wi-Fi co-processor died with it) and the
+ * card itself: after SD_CARD_MAX_ATTEMPTS the socket stays unpowered until the
+ * card is removed, and the next insertion starts a fresh try. */
+#define SD_CARD_RETRY_MS 15000
+#define SD_CARD_MAX_ATTEMPTS 3
+#define SD_CARD_PWR_SETTLE_MS 250 /* supply on -> card ready for CMD0 */
+#define SD_CARD_PWR_OFF_MS 120    /* supply off -> card fully discharged */
 #define SD_CARD_BUS_MAX_TRANSFER 4096
 
 #if CONFIG_SD_CARD_SPI_BUS_2
@@ -33,11 +39,10 @@ static bool s_inited;
 static bool s_mounted;
 static sdmmc_card_t *s_card;
 static TickType_t s_next_try;
-static bool s_quiet;
 static uint32_t s_fail_count;
 static int s_pwr_level = CONFIG_SD_CARD_PWR_EN_LEVEL; /* level of "power on" */
 static bool s_bus_owned; /* this component initialized the SPI bus */
-static bool s_pwr_flipped;
+static bool s_gave_up;   /* too many failed attempts for this insertion */
 
 static void power_set(bool on)
 {
@@ -48,18 +53,31 @@ static void power_set(bool on)
 #endif
 }
 
-static void driver_logs(bool quiet)
+/* With the socket unpowered every card input that is driven high feeds the card
+ * through its ESD diodes (the SPI clock, MOSI and chip select idle high). That
+ * half-powered state is what leaves a card unreadable afterwards, so all card
+ * lines are held low as long as the supply is off. `park == false` releases
+ * them again for the SPI bus and the unused DAT1 / DAT2. */
+static void pins_park(bool park)
 {
-    static const char *tags[] = {"sdmmc_sd", "sdmmc_common", "sdmmc_io", "sdmmc_periph", "vfs_fat_sdmmc",
-                                 "SD_HOST", "sdspi_host", "sdspi_transaction", "sdspi_crc"};
-    if (quiet == s_quiet) {
-        return;
+    const int lines[] = {
+        CONFIG_SD_CARD_MOSI_GPIO, CONFIG_SD_CARD_MISO_GPIO, CONFIG_SD_CARD_SCLK_GPIO, CONFIG_SD_CARD_CS_GPIO,
+        CONFIG_SD_CARD_DAT1_GPIO, CONFIG_SD_CARD_DAT2_GPIO,
+    };
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+        if (lines[i] < 0) {
+            continue;
+        }
+        gpio_reset_pin((gpio_num_t)lines[i]);
+        if (park) {
+            gpio_set_level((gpio_num_t)lines[i], 0);
+            gpio_set_direction((gpio_num_t)lines[i], GPIO_MODE_OUTPUT);
+        } else {
+            gpio_set_direction((gpio_num_t)lines[i], GPIO_MODE_INPUT);
+        }
     }
-    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
-        esp_log_level_set(tags[i], quiet ? ESP_LOG_NONE : ESP_LOG_ERROR);
-    }
-    s_quiet = quiet;
 }
+
 
 esp_err_t sd_card_init(void)
 {
@@ -82,25 +100,7 @@ esp_err_t sd_card_init(void)
     }
     power_set(false);
 #endif
-    /* DAT1 / DAT2 are not used in SPI mode; keep them pulled up as the SD
-     * specification asks for the unused data lines. */
-#if CONFIG_SD_CARD_DAT1_GPIO >= 0 || CONFIG_SD_CARD_DAT2_GPIO >= 0
-    {
-        gpio_config_t unused = {
-            .pull_up_en = GPIO_PULLUP_ENABLE,
-            .pull_down_en = GPIO_PULLDOWN_DISABLE,
-            .mode = GPIO_MODE_INPUT,
-            .intr_type = GPIO_INTR_DISABLE,
-        };
-#if CONFIG_SD_CARD_DAT1_GPIO >= 0
-        unused.pin_bit_mask |= 1ULL << CONFIG_SD_CARD_DAT1_GPIO;
-#endif
-#if CONFIG_SD_CARD_DAT2_GPIO >= 0
-        unused.pin_bit_mask |= 1ULL << CONFIG_SD_CARD_DAT2_GPIO;
-#endif
-        gpio_config(&unused);
-    }
-#endif
+    pins_park(true); /* card lines low while the socket is unpowered */
 #if CONFIG_SD_CARD_CD_GPIO >= 0
     gpio_config_t cd = {
         .pin_bit_mask = 1ULL << CONFIG_SD_CARD_CD_GPIO,
@@ -156,13 +156,16 @@ static esp_err_t mount_once(void)
     };
     esp_err_t err = spi_bus_initialize(host.slot, &bus_cfg, SDSPI_DEFAULT_DMA);
     if (err == ESP_ERR_INVALID_STATE) {
-        s_bus_owned = false; /* bus already up: only one SPI host here */
-    } else if (err != ESP_OK) {
+        /* A previous attempt left the bus up: drop it so that the pins are
+         * configured again (they were parked low while the card was unpowered). */
+        spi_bus_free(host.slot);
+        err = spi_bus_initialize(host.slot, &bus_cfg, SDSPI_DEFAULT_DMA);
+    }
+    if (err != ESP_OK) {
         ESP_LOGE(TAG, "spi_bus_initialize failed: %s", esp_err_to_name(err));
         return err;
-    } else {
-        s_bus_owned = true;
     }
+    s_bus_owned = true;
 
     sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
     slot_config.host_id = (spi_host_device_t)host.slot;
@@ -185,6 +188,16 @@ static esp_err_t mount_once(void)
     return err;
 }
 
+/* Switches the socket supply off in the safe order: bus released and its lines
+ * low first, then the rail down. */
+static void power_off_clean(void)
+{
+    pins_park(true);
+    vTaskDelay(pdMS_TO_TICKS(5));
+    power_set(false);
+    vTaskDelay(pdMS_TO_TICKS(SD_CARD_PWR_OFF_MS)); /* card discharges before any retry */
+}
+
 esp_err_t sd_card_mount(void)
 {
     if (s_mounted) {
@@ -194,60 +207,77 @@ esp_err_t sd_card_mount(void)
         return ESP_FAIL;
     }
     if (!sd_card_is_present()) {
+        /* Nothing in the slot: forget the previous failures, the next insertion
+         * starts fresh. */
+        s_fail_count = 0;
+        s_gave_up = false;
         return ESP_ERR_NOT_FOUND;
+    }
+    if (s_gave_up) {
+        return ESP_ERR_NOT_FOUND; /* used up its attempts: wait for a re-insertion */
     }
     TickType_t now = xTaskGetTickCount();
     if (s_fail_count > 0 && now < s_next_try) {
         return ESP_ERR_TIMEOUT; /* still waiting for the next probe */
     }
 
-    /* The power switch of the socket may be high- or low-active: probe with the
-     * configured polarity and, when the card stays silent, with the inverted
-     * one; the polarity that works is kept for the following mounts. */
-    esp_err_t err = ESP_FAIL;
-    for (int attempt = 0; attempt < 2; attempt++) {
-        int level = s_pwr_level;
-        power_set(true);
-        vTaskDelay(pdMS_TO_TICKS(50)); /* power rail + card settle */
+    /* The socket switch is low-active on this board (measured: GPIO46 low = card
+     * powered), hence CONFIG_SD_CARD_PWR_EN_LEVEL = 0. No polarity probing: every
+     * probe is a power cycle of the card, and a card that is cut off mid-way is
+     * what became unreadable. */
+    pins_park(false);
+    power_set(true);
+    vTaskDelay(pdMS_TO_TICKS(SD_CARD_PWR_SETTLE_MS)); /* supply + card power-on reset */
 
-        err = mount_once();
-        if (err == ESP_OK) {
-            if (level != CONFIG_SD_CARD_PWR_EN_LEVEL) {
-                ESP_LOGW(TAG, "power enable GPIO%d works with %s = on (see CONFIG_SD_CARD_PWR_EN_LEVEL)",
-                         CONFIG_SD_CARD_PWR_EN_GPIO, level ? "high" : "low");
-            }
-            s_fail_count = 0;
-            driver_logs(false);
-            s_mounted = true;
-            ESP_LOGI(TAG, "SD card mounted at %s: %s %u MB (%u MB free), SPI%d CS=GPIO%d MOSI=GPIO%d MISO=GPIO%d "
-                          "SCLK=GPIO%d, %d kHz",
-                     SD_CARD_MOUNT_POINT, s_card->cid.name, (unsigned)(s_card->csd.capacity / (1024 * 1024 / 512)),
-                     (SD_CARD_SPI_HOST == SPI2_HOST ? 2 : 3), CONFIG_SD_CARD_CS_GPIO, CONFIG_SD_CARD_MOSI_GPIO,
-                     CONFIG_SD_CARD_MISO_GPIO, CONFIG_SD_CARD_SCLK_GPIO, CONFIG_SD_CARD_MAX_FREQ_KHZ);
-            return ESP_OK;
-        }
-        power_set(false);
-        if (!s_pwr_flipped) {
-            s_pwr_flipped = true;
-            s_pwr_level = !CONFIG_SD_CARD_PWR_EN_LEVEL;
-            vTaskDelay(pdMS_TO_TICKS(20));
-        }
+    esp_err_t err = mount_once();
+    if (err == ESP_OK) {
+        s_fail_count = 0;
+        s_gave_up = false;
+        s_mounted = true;
+        ESP_LOGI(TAG, "SD card mounted at %s: %s %u MB (%u MB free), SPI%d CS=GPIO%d MOSI=GPIO%d MISO=GPIO%d "
+                      "SCLK=GPIO%d, %d kHz",
+                 SD_CARD_MOUNT_POINT, s_card->cid.name, (unsigned)(s_card->csd.capacity / (1024 * 1024 / 512)),
+                 (SD_CARD_SPI_HOST == SPI2_HOST ? 2 : 3), CONFIG_SD_CARD_CS_GPIO, CONFIG_SD_CARD_MOSI_GPIO,
+                 CONFIG_SD_CARD_MISO_GPIO, CONFIG_SD_CARD_SCLK_GPIO, CONFIG_SD_CARD_MAX_FREQ_KHZ);
+        return ESP_OK;
     }
+    power_off_clean();
 
     s_fail_count++;
-    s_next_try = xTaskGetTickCount() + pdMS_TO_TICKS(SD_CARD_RETRY_MS);
-    driver_logs(true);
-    if (s_fail_count == 1 || s_fail_count == 3) {
-        ESP_LOGW(TAG, "SD card not responding (%s), card detect %s; probing again every %d s", esp_err_to_name(err),
-                 sd_card_is_present() ? "present" : "absent", SD_CARD_RETRY_MS / 1000);
-    }
-    if (s_fail_count == 3) {
-        ESP_LOGW(TAG, "check the wiring: SD CMD -> GPIO%d (MOSI), SD DAT0 -> GPIO%d (MISO), SD CLK -> GPIO%d, "
-                      "SD DAT3 -> GPIO%d (CS), CD -> GPIO%d, power enable -> GPIO%d",
-                 CONFIG_SD_CARD_MOSI_GPIO, CONFIG_SD_CARD_MISO_GPIO, CONFIG_SD_CARD_SCLK_GPIO,
-                 CONFIG_SD_CARD_CS_GPIO, CONFIG_SD_CARD_CD_GPIO, CONFIG_SD_CARD_PWR_EN_GPIO);
+    if (s_fail_count >= SD_CARD_MAX_ATTEMPTS) {
+        s_gave_up = true;
+        if (err == ESP_FAIL) {
+            /* The card answered all SD commands (OCR, CID, CSD, block reads), so
+             * the failure is the filesystem, not the hardware. */
+            ESP_LOGW(TAG, "SD card readable at the SD level but no FAT filesystem on it (mount failed %u times): "
+                          "format the card as FAT32 on a PC and insert it again (exFAT is not supported)",
+                     (unsigned)s_fail_count);
+        } else {
+            ESP_LOGW(TAG, "SD card not responding (%s) after %u attempts: socket stays off until the card is "
+                          "removed and inserted again (or 弹出SD卡 / 文件夹 is used)",
+                     esp_err_to_name(err), (unsigned)s_fail_count);
+            ESP_LOGW(TAG, "if the driver log above ends in 'sdmmc_init_sd_ssr ... 0x107' the card identifies "
+                          "itself (OCR/CID/CSD) but cannot return its status register: the card is damaged, "
+                          "try another one");
+            ESP_LOGW(TAG, "otherwise check the wiring: SD CMD -> GPIO%d (MOSI), SD DAT0 -> GPIO%d (MISO), "
+                          "SD CLK -> GPIO%d, SD DAT3 -> GPIO%d (CS), CD -> GPIO%d, power enable -> GPIO%d",
+                     CONFIG_SD_CARD_MOSI_GPIO, CONFIG_SD_CARD_MISO_GPIO, CONFIG_SD_CARD_SCLK_GPIO,
+                     CONFIG_SD_CARD_CS_GPIO, CONFIG_SD_CARD_CD_GPIO, CONFIG_SD_CARD_PWR_EN_GPIO);
+        }
+    } else {
+        s_next_try = xTaskGetTickCount() + pdMS_TO_TICKS(SD_CARD_RETRY_MS);
+        ESP_LOGW(TAG, "SD card not responding (%s), card detect present; trying again in %d s (attempt %u of %u)",
+                 esp_err_to_name(err), SD_CARD_RETRY_MS / 1000, (unsigned)s_fail_count,
+                 (unsigned)SD_CARD_MAX_ATTEMPTS);
     }
     return err;
+}
+
+void sd_card_retry_reset(void)
+{
+    s_fail_count = 0;
+    s_gave_up = false;
+    s_next_try = 0;
 }
 
 void sd_card_unmount(void)
@@ -261,8 +291,9 @@ void sd_card_unmount(void)
     if (s_bus_owned) {
         spi_bus_free(SD_CARD_SPI_HOST);
     }
-    power_set(false);
-    ESP_LOGI(TAG, "SD card unmounted");
+    power_off_clean(); /* lines low, then the supply off: no half-powered card */
+    sd_card_retry_reset();
+    ESP_LOGI(TAG, "SD card unmounted (socket power off)");
 }
 
 uint32_t sd_card_size_mb(void)

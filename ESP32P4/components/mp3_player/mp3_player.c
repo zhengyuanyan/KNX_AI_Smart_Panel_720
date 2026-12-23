@@ -19,7 +19,9 @@
 static const char *TAG = "mp3_player";
 
 #define MP3_TASK_STACK   (12 * 1024) /* PSRAM */
-#define MP3_TASK_PRIO    5
+/* Below the LVGL task (priority 5): the decoder shares the CPU with the UI and
+ * must not make page switches or scrolling stutter. */
+#define MP3_TASK_PRIO    4
 #define MP3_IN_CHUNK     (4 * 1024)  /* compressed input buffer, PSRAM */
 #define MP3_PCM_BYTES    (8 * 1024)  /* decoded PCM buffer, PSRAM */
 #define MP3_ID3_MAX      (2048)      /* ID3v2 bytes inspected for title/artist */
@@ -737,6 +739,7 @@ static void handle_cmd(const mp3_msg_t *msg)
          * so the card is powered and mounted again. */
         s_eject_blocked = false;
         s_last_sd_check_ms = 0;
+        sd_card_retry_reset();
         scan_card();
         post_event(1);
         break;
