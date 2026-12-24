@@ -12,6 +12,8 @@ idf_component_register(
         "ui_settings_sheet.c"
         "ui_network.c"
         "ui_task_list.c"
+        "ui_ime_keyboard.c"
+        "ui_ime_pinyin_dict.c"
     INCLUDE_DIRS "include"
     REQUIRES
         lvgl

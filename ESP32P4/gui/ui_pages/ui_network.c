@@ -20,6 +20,7 @@
 #include "wifi_hosted.h"
 #include "bt_audio.h"
 #include "ui_network.h"
+#include "ui_ime_keyboard.h"
 
 #define TAG "ui_network"
 
@@ -369,6 +370,7 @@ void ui_network_kb_open(const char *ssid)
         lv_obj_delete(dlg);
         return;
     }
+    lv_obj_set_height(card, LV_SIZE_CONTENT); /* the keyboard has a fixed height */
     snprintf(s_net.kb_ssid, sizeof(s_net.kb_ssid), "%s", ssid);
 
     char title[64];
@@ -396,12 +398,9 @@ void ui_network_kb_open(const char *ssid)
     lv_obj_set_style_border_color(ta, th->color.outline, 0);
     s_net.kb_ta = ta;
 
-    lv_obj_t *keyboard = lv_keyboard_create(card);
+    /* 中文拼音 26 键 / English QWERTY / 数字 / 符号 键盘，密码默认英文 */
+    lv_obj_t *keyboard = ui_ime_keyboard_create(card, ta, false);
     if (keyboard != NULL) {
-        lv_obj_set_width(keyboard, LV_PCT(100));
-        lv_obj_set_flex_grow(keyboard, 1);
-        lv_obj_set_style_text_font(keyboard, th->font.body, 0);
-        lv_keyboard_set_textarea(keyboard, ta);
         lv_obj_add_event_cb(keyboard, kb_event_cb, LV_EVENT_READY, NULL);
         lv_obj_add_event_cb(keyboard, kb_event_cb, LV_EVENT_CANCEL, NULL);
     }

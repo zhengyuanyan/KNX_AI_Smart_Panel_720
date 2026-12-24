@@ -89,6 +89,11 @@ bool board_es8389_pa_is_on(void)
     return s_pa_on;
 }
 
+/* TC8002D /SHUTDOWN is initialised last (see board_es8389_init()) and without
+ * a glitch: the output latch is loaded with the "amplifier off" level before
+ * the output driver is enabled. The reset default of the latch is low, i.e.
+ * "amplifier on", so configuring the pin first would switch the TC8002D on for
+ * a moment while the codec is already powered - that is the pop at boot. */
 static void pa_init(void)
 {
 #if CONFIG_BOARD_ES8389_PA_SHUTDOWN_GPIO >= 0
@@ -99,7 +104,8 @@ static void pa_init(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
-    gpio_config(&pa);
+    board_es8389_pa_set(false); /* latch the "off" level ... */
+    gpio_config(&pa);           /* ... then enable the output driver */
     board_es8389_pa_set(false); /* amplifier off while nothing plays */
 #endif
 }
@@ -253,6 +259,9 @@ esp_err_t board_es8389_init(void)
     esp_codec_dev_vol_curve_t curve = {.vol_map = vol_map, .count = 2};
     esp_codec_dev_set_vol_curve(s_codec_dev, &curve);
 
+    /* The amplifier pin is set up last, once the codec (I2C, I2S, codec
+     * power-up, volume curve) is quiet: the TC8002D stays shut down through
+     * the whole bring-up, so nothing is amplified before the first sound. */
     pa_init();
     s_ready = true;
     ESP_LOGI(TAG, "ES8389 ready: I2C%d SDA=%d SCL=%d, I2S MCLK=%d SCLK=%d LRCK=%d DSDIN=%d, PA=GPIO%d (%s, off)",

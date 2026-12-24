@@ -30,7 +30,7 @@
 | 模块 | 引脚 / 参数 |
 | :--- | :--- |
 | 屏 FL7702NI 720×720 MIPI-DSI | 电源 GPIO22（低有效）、复位 GPIO47、背光 PWM GPIO21（高有效，20 kHz）；DSI 750 Mbps/lane，DPI 60 MHz（240 MHz 时钟源 4 分频，正好 60 MHz，帧率 ≈ 78 Hz），LVGL 渲染 RGB565、PPA 硬件 180° 旋转写入 PSRAM 里的 RGB888 帧缓冲 |
-| 触摸 FT6336U | 软件 I2C：SDA GPIO35 / SCL GPIO36，400 kHz；INT GPIO26、RST GPIO23、地址 0x38；轮询 6 ms |
+| 触摸 FT6336U | 软件 I2C：SDA GPIO35 / SCL GPIO36，400 kHz；INT GPIO26、RST GPIO23、地址 **0x48**（`CONFIG_BOARD_TOUCH_ADDR`）；轮询 6 ms |
 | W25Q128 字库盘（SPI2） | 16 MB SPI NOR（JEDEC 0xEF4018；兼容旧板 8 MB W25Q64），/CS GPIO7、DI GPIO8、CLK GPIO9、DO GPIO10、/WP GPIO11、/HOLD GPIO6，20 MHz，0x0B 快速读 |
 | KNX TPUart（NCN5120） | UART1 TX GPIO50 / RX GPIO51（19200 → 38400 8E1）；SAVE 输入 GPIO52（低有效）；编程按钮 GPIO49（低有效）；编程 LED 由界面自绘（`CONFIG_KNX_PROG_LED_GPIO=-1`） |
 | 协处理器 SDIO（slot 1） | CLK GPIO33、CMD GPIO30、D0 GPIO29、D1 GPIO28、D2 GPIO32、D3 GPIO31；EN GPIO27（低 = 断电）；**1 位，4 MHz**（`CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_1=y` + `CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=4000`；4 位在这块板子上连枚举都过不去，2 MHz 反而更差）。协处理器用 EN 做真正的上电复位（`CP_POWER_OFF_MS` 拉低 300 ms → 放开 900 ms 后再探测），并设 `CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY`：ESP-Hosted 先探测已启动的协处理器，探测失败才用它自己那个 10 ms 的 EN 脉冲再试一次。**已查清的问题**：链路断开时协处理器本身是活的（串口日志正常、Wi-Fi 还在），断的是 SDIO 总线——先是一次数据 CRC 错（0x109），之后所有命令超时（0x107），SDMMC slot 1 就此卡死，连 `esp_hosted_deinit()` 都不再返回。所以关掉 `CONFIG_ESP_HOSTED_HOST_TRANSPORT_RESTART_ON_FAILURE`（不再由 ESP-Hosted 自己 `abort()`），并且**不再因为链路失效而重启面板**：`wifi_hosted.c` 收到 `EH_HOST_EVENT_TRANSPORT_FAILURE` 只把状态标成失效（`s_link_dead`）并打一条日志，Wi-Fi/蓝牙停用，界面、KNX、音频继续正常工作（`esp_hosted_deinit()` 在传输死掉后不会返回，所以链路死时 `wifi_stop()`/`cp_power_down()` 也跳过所有会和协处理器说话的调用，避免卡死 UI 任务）；建链失败同理，只打日志让面板继续跑。**最关键的稳定化改动是关掉 Wi-Fi 省电**（`esp_wifi_set_ps(WIFI_PS_NONE)`）：省电模式下协处理器 Wi-Fi 在第一笔数据前后要进出 modem sleep，SDIO 链路每次都是在这个点断的；关掉以后 9 次启动里 8 次链路一直保持，两次 2 分钟长跑都没断。另外 Wi-Fi 发射功率限到 13 dBm（`CONFIG_WIFI_HOSTED_TX_POWER_QDBM=52`）以减小 3.3 V 瞬态压降。**遗留**：SDIO 走线（杜邦/排线）本身是薄弱环节（espressif/esp-hosted 文档也这么写），偶发断链仍可能发生，但只是 Wi-Fi/蓝牙停用、面板不再重启；换短而牢的走线、保证共地、别再让协处理器同时被面板和它的 USB-UART 板供电 |
@@ -45,7 +45,7 @@
 | `main/app_main.c` | 启动流程（见第 3 节）、`radio_restore_task`（开机恢复 Wi-Fi/蓝牙）、`weather_service_start()`、KNX/设备模型自检、堆统计日志 |
 | `gui/ui_core` | LVGL 任务（栈在 PSRAM）、`lv_mem_psram.c`（LVGL 堆放 PSRAM 的自定义分配器）、MIPI-DSI + PPA 刷新（draw buffer 在内部 SRAM）、触摸输入、背光、无触控熄屏、深浅主题（`ui_theme`）、跨任务事件队列（`ui_event`）、`firmware_version.h` |
 | `gui/ui_nav` | 页面注册表、前进/返回栈、标题栏状态（时间/日期、KNX 在线、Wi-Fi/蓝牙图标；时间来自 KNX 时间对象，未配置时用 SNTP/NTP 系统时间，时区由 ETS「Coordinates location setting」里的 `Time difference from Universal Time (UTC+)` 参数决定（`dm_ui_timezone_minutes()`，XML 默认 27 = UTC+8，`app_main` 里 `apply_timezone()` 换算成 POSIX TZ），`ui_pages.c` 每秒检查一次且只在变化时刷标签） |
-| `gui/ui_pages` | `home`（左列天气卡片 + 其下并排的内部温度/内部湿度卡片（两者宽度之和 = 天气卡片宽度，三张卡片总高 = 音乐卡片高度）+ 右侧音乐播放卡片 + 功能入口，主页下拉打开设置面板）、`ui_weather_card.c`（首页天气卡片，Lottie 动画从 W25Q128 读）、`ui_music_card.c`（首页音乐播放卡片：曲目/进度/上一首/播放暂停/下一首/音量/输出切换）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 网络 / KNX / 系统信息）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗、软键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
+| `gui/ui_pages` | `home`（左列天气卡片 + 其下并排的内部温度/内部湿度卡片（两者宽度之和 = 天气卡片宽度，三张卡片总高 = 音乐卡片高度）+ 右侧音乐播放卡片 + 功能入口，主页下拉打开设置面板）、`ui_weather_card.c`（首页天气卡片，Lottie 动画从 W25Q128 读）、`ui_music_card.c`（首页音乐播放卡片：曲目/进度/上一首/播放暂停/下一首/音量/输出切换）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 网络 / KNX / 系统信息）、`ui_task_list.c`（设置里点开的任务栈弹窗）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗）、`ui_ime_keyboard.c` + `ui_ime_pinyin_dict.c`（搜狗风格的软键盘：中文拼音 26 键 + LVGL lv_ime_pinyin 候选条、英文 QWERTY、数字键盘、特殊符号键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
 | `gui/ui_widgets` | 自绘控件库：`ui_switch`、`ui_button`、`ui_card`、`ui_device_card`、`ui_slider`、`ui_gauge`、`ui_chart`、`ui_temperature`、`ui_air_quality`、`ui_icon`、`ui_dialog`、`ui_popup`、`ui_navigation`、`ui_status_bar`、`ui_lottie`（ThorVG 矢量动画，固定帧率） |
 | `components/weather_service` | 用 ETS 经纬度（`地点经纬度设置`）请求 Open-Meteo：当前天气 + 今日/昨日最高最低温 + 今日紫外线 + PM2.5，15 分钟刷新一次，结果经 `UI_EVENT_WEATHER` 通知界面 |
 | `components/device_model` | 由 `KNX_Smart_Panel_720.xml` 生成的房间/设备/字段模型（`device_model_xml.c`）、分组对象绑定与面板级对象（时间/日期/屏幕/接近感应等 `dm_system_*`）、`device_model_ui.c` 把模型映射成控件（含天气卡片用的经纬度 `dm_ui_location()`） |
@@ -53,7 +53,7 @@
 | `components/knx_app` | 应用侧参数访问：`knxprod.h`（由 `tools/make_knxprod.py` 从 `KNX_Smart_Panel_720.h` 生成）、未编程时使用 XML 默认参数镜像 |
 | `components/wifi_hosted` | 协处理器电源管理（EN）、Wi-Fi STA（扫描/连接/重连/凭据 NVS）、协处理器芯片与固件信息（`wifi_hosted_cp_info`） |
 | `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`）、PCM 源钩子（`bt_audio_set_pcm_source()`，音乐播放时由 audio_manager 供数据） |
-| `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放（SHUTDOWN 低 = 开）、MP3 音量与触控音量**各自独立**、功放使能开关 `board_es8389_set_amp_enabled()`（由设置里的「静音」控制，SHUTDOWN 不再随触摸/播放反复开关；不静音时 DAC 常驻 44.1 kHz 输出静音，功放输入始终是确定电平）、空闲/触控会话 `board_es8389_touch_open/write/close()`（codec 只在第一次使用时配置一次） |
+| `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放（SHUTDOWN 低 = 开）、MP3 音量与触控音量**各自独立**、功放使能开关 `board_es8389_set_amp_enabled()`（由设置里的「静音」控制，SHUTDOWN 不再随触摸/播放反复开关；不静音时 DAC 常驻 44.1 kHz 输出静音，功放输入始终是确定电平）、空闲/触控会话 `board_es8389_touch_open/write/close()`（codec 只在第一次使用时配置一次）。音量走**感知曲线** `board_es8389_volume_db()`：0 = 静音，1..100 = -30…0 dB（约 0.3 dB/步，`ES8389_VOLUME_RANGE_DB`），用 `esp_codec_dev_set_vol_curve()` 装进编解码器，蓝牙软件增益用同一条曲线的 `board_es8389_volume_gain()`。**SHUTDOWN 引脚在 `board_es8389_init()` 的最后才配置**：先把输出锁存写成「关断」电平再打开输出驱动，引脚不会出现低电平毛刺（低 = 开功放，复位默认就是低），避免开机时把编解码器上电瞬态放大成破音 |
 | `components/touch_sound` | 触控声音：播放 `/audio/touch_click.wav`（W25Q128 上，源文件 `resources/fs/audio/touch_click.wav`，44.1 kHz/16 bit/立体声 100 ms；缺失时回退 35 ms 合成音）；功放由设置里的「静音」开关统一控制（不再随触摸开关）；开关与音量存 NVS（`panel/touch_snd`、`panel/touch_vol`）。播放任务栈在 **PSRAM**，NVS 写入另起 2.5 KB 内部 RAM 小任务（写 flash 时 cache 关闭，PSRAM 栈不能碰） |
 | `components/sd_card` | SD 卡（**SDMMC slot 0、4 位**，按 IDF 官方 `sd_card` 示例：`SDMMC_HOST_DEFAULT()` + `SDMMC_SLOT_CONFIG_DEFAULT()` + `esp_vfs_fat_sdmmc_mount()`，UTF-8 文件名，挂载点 `/sdcard`）：上电/断电顺序（LDO_VO4 + GPIO46 MOSFET）、信号线拉低、CD 检测；容量与剩余空间用 `esp_vfs_fat_info()`；`sdmmc_host_init()` 是单例（协处理器可能已经建过控制器），卸载时只摘掉 slot 0（`sdmmc_host_deinit_slot(0)`），**不会 deinit 整个控制器**（那会把 slot 1 的 SDIO 链路一起拆掉）；挂载失败 15 s 重试、每次插入最多 3 次（`SD_CARD_MAX_ATTEMPTS`），之后卡槽保持断电直到拔插或点「文件夹」；**`sd_card_format()`** 用官方的 `esp_vfs_fat_sdcard_format()` 重建 FAT（FAT 坏到挂不上时走 `esp_vfs_fat_sdmmc_mount(format_if_mount_failed=true)` 官方路径），不再自己写分区表/FAT |
 | `components/audio_manager` | 输出路由（本机 ES8389 / 蓝牙 A2DP）：单声道↔立体声、重采样到 44.1 kHz（蓝牙）、PSRAM 64 KB 环形缓冲给 A2DP 数据回调、音量（本机 = 寄存器，蓝牙 = 软件增益） |
@@ -145,6 +145,16 @@
     默认关，存 NVS `panel/log_sd`）、**串口日志**开关（`panel_log_set_uart()`，USB 串口输出，默认开，量产后可关掉，
     存 NVS `panel/log_uart`）、接近感应开关（ETS 参数）。
   * 网络：Wi-Fi / 蓝牙开关、AP 列表 + 密码软键盘、蓝牙「已配对设备 / 附近设备」列表（可取消配对）。
+  * Wi-Fi 密码软键盘（`gui/ui_pages/ui_ime_keyboard.c`，搜狗风格四套键盘，底行 `符` / `123` / `中·英` 切换）：
+    * **中文拼音 26 键** = LVGL 9.6 的 `lv_ime_pinyin`（26 键模式 + `ui_ime_pinyin_dict.c` 的简体词库，
+      396 个音节、常用字在前）：打字母 → 键盘上方候选条列出候选字（`<` `>` 翻页）→ 点候选上屏；
+      不在中文模式时 IME 不参与，字母直接输入；
+    * **英文 QWERTY**（shift 键 = LVGL 的 `LV_SYMBOL_UP` 图标，切大写/回小写；中文模式下按它直接跳到大写英文），
+      密码对话框默认英文；
+    * **数字键盘**（1–9、0、`.`、`@`）与**特殊符号键盘**（三行 ASCII 标点：`!@#$%^&*()`、
+      `-_=+[]{}\|`、`~<>/?:;"'`）；
+    * 布局与全部按键处理都在 `ui_ime_keyboard.c`（`lv_keyboard` 自带的按键处理被替换掉），
+      弹窗关闭时（`LV_EVENT_DELETE`）键盘状态复位。
   * KNX：总线状态、物理地址、编程模式按钮（按钮中央 LED 反馈，绿色 = 编程模式，同步硬件按钮 GPIO49）。
   * 系统信息：固件、固件版本、芯片、协处理器（`ESP32-PICO-D4 · ESP32`）、协处理器固件（`ESP-Hosted 3.1.0`）、运行时间、内部 RAM、PSRAM、**任务栈**（行内摘要 `N 个任务 · 内部 x KB · 点此查看 ›`，点开是全屏弹窗 `ui_task_list.c`）、字库存储、KNX 总线、复位原因、显示、LVGL 版本。
   * 任务栈弹窗（`gui/ui_pages/ui_task_list.c`）：`lv_layer_top()` 模态，按栈大小降序列出**所有**任务（当前 32 个）；
@@ -166,7 +176,7 @@
 
 ## 5. KNX
 
-* 栈：OpenKNX/knx V2.4.0（`Bau07B0`，TP1）+ OpenKNX/tpuart 1.1.0，掩码版本 0x07B0，应用号 44292（`M-00FA_A-AD04-04-0000`）。
+* 栈：OpenKNX/knx V2.4.0（`Bau07B0`，TP1）+ OpenKNX/tpuart 1.1.0，掩码版本 0x07B0（`MV-07B0`），应用号 44292（`M-00FA_A-AD04-05-0000`，`ApplicationVersion` 5，`ReplacesVersions="1 2 3 4"`）。
 * EEPROM 仿真：`CONFIG_KNX_EEPROM_PATH="/littlefs/knx_eeprom.bin"`，32 KB，镜像常驻 PSRAM；
   读写由内部 RAM 栈的临时任务 `knx_flash` 按 4 KB 分块执行（原因见第 7 节）。
 * 编程模式：界面按钮或 GPIO49 按钮翻转 `progMode`；LED 由界面自绘。`SAVE`（GPIO52）拉低时
@@ -208,12 +218,15 @@
     `AUDIO_SIMPLE_PLAYER_RESAMPLE_DEST_RATE=44100`、`ESP_AUDIO_SIMPLE_PLAYER_CH_CVT_EN=y` 打开，
     所以回调里永远是 44.1 kHz 立体声 16 bit；HTTP / embed flash IO 关掉省 flash。
   * 输出两路：本机（ES8389 + TC8002D，`board_es8389`）或蓝牙 A2DP 音箱（`bt_audio`）。
-    功放 TC8002D 只在**本机发声**时打开：`board_es8389_open()` 把 SHUTDOWN 拉低、`board_es8389_close()`
-    拉高；播蓝牙时本机通路不打开，功放保持关断（闲置时同样关断，避免底噪与耗电）。
+    功放 TC8002D 的使能由设置里的**「静音」开关**统一控制（`board_es8389_set_amp_enabled()`，存 NVS
+    `panel/amp_mute`）：不静音时本机通路一旦打开就保持 DAC 常驻 44.1 kHz 输出静音，功放输入始终是确定电平，
+    SHUTDOWN 不再随每次触摸/播放反复开关；静音时 SHUTDOWN 拉高（硬件静音）并关掉空闲会话；播蓝牙时本机通路
+    不打开。打开 DAC 后先等 15 ms（`ES8389_PA_SETTLE_MS`）再放开功放，避免上电瞬态被放大。
     `audio_manager` 接受解码器给出的 PCM（16 bit、1/2 声道、任意采样率）：本机把单声道复制成立体声后
     阻塞写 I2S（写入节拍自然限速解码）；蓝牙则转换声道 + 线性插值重采样到 44.1 kHz，
     写入 64 KB PSRAM 环形缓冲（`xStreamBufferCreateWithCaps`），由 `bt_audio_a2d_data_cb` 通过
-    `bt_audio_set_pcm_source()` 钩子每帧取走（不足部分补静音），音量在那里做平方曲线软件增益。
+    `bt_audio_set_pcm_source()` 钩子每帧取走（不足部分补静音），音量在那里用同一个感知曲线做软件增益
+    （`board_es8389_volume_gain()`，见下面「音量」一条）。
   * 暂停/继续 = `esp_audio_simple_player_pause()/resume()`（GMF 任务挂起，不再回调 PCM）；
     跳转 = 暂停管线 → `esp_gmf_pipeline_seek()` 把文件定位到「字节比例 × 时长」→ 复位解码器
     （`esp_gmf_element_process_reset`）→ 继续；一首放完（`ESP_ASP_STATE_FINISHED`）自动接下一首，
@@ -246,7 +259,7 @@
 | `weather`（优先级 3） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`；HTTPS 请求与 JSON 解析，不占 UI 任务时间 |
 | `mp3_player`（优先级 4，低于 LVGL 任务） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`；SD 卡探测/挂载、命令队列（播放/暂停/上一首/下一首/跳转/重扫）、轮询 GMF 播放器状态 |
 | `mp3_player` 里的 GMF 管线任务（优先级 4） | 12 KB，**PSRAM** | `esp_audio_simple_player_new()` 创建（`task_stack_in_ext`）；跑 `io_file → aud_dec → aud_rate_cvt → aud_ch_cvt`，PCM 回调里写 `audio_manager`（I2S 阻塞写给出实时节拍） |
-| `touch_snd`（优先级 4） | 4 KB，**PSRAM** | `xTaskCreateWithCaps()`；播触控提示音（`board_es8389_touch_open/write`，空闲 500 ms 后关断功放） |
+| `touch_snd`（优先级 4） | 4 KB，**PSRAM** | `xTaskCreateWithCaps()`；播触控提示音（`board_es8389_touch_open/write`，DAC 会话保持打开，功放只跟设置里的「静音」开关走，不再按每次点击开关） |
 | `touch_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做触控声音开关/音量的 NVS 写入（内部 RAM 栈才能碰 flash） |
 | `panel_log`（优先级 2） | 6 KB，**PSRAM** | `xTaskCreateWithCaps()`；每 500 ms 把 PSRAM 环形缓冲里的日志追加写入 `/sdcard/log/panel_N.log`（写卡不关 flash cache，PSRAM 栈安全） |
 | `panel_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做本地/串口日志开关的 NVS 写入（写 flash 关 cache，PSRAM 栈不能碰） |
@@ -281,8 +294,8 @@
 
 | 时刻 | 内部 RAM 空闲 | PSRAM 空闲 |
 | :--- | ---: | ---: |
-| `Phase 3 boot complete` | ≈ 313 KB（最大连续块 270 KB） | 30.76 MB |
-| `heap after radios`（Wi-Fi + Bluedroid 起来后） | ≈ 210–240 KB（最大连续块 160–196 KB） | 30.69 MB |
+| `heap: internal ...`（启动末尾，`Phase 3 boot complete` 之后） | ≈ 300 KB（最大连续块 256 KB） | 30.68 MB |
+| `heap after radios`（Wi-Fi + Bluedroid 起来后） | ≈ 195–240 KB（最大连续块 150–196 KB） | 30.61 MB |
 
 （加入 ES8389 + 蓝牙 A2DP PCM 缓冲 + MP3 解码器后，内部 RAM 比上一版少约 10 KB：
 MP3 解码器实例在内部 RAM，其余音频缓冲（转换、环形、PCM、曲目表）都在 PSRAM。）
@@ -371,7 +384,7 @@ ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `
 | Wi-Fi | `WIFI_HOSTED_SSID`/`PASSWORD`（默认空，通过界面设置）、`WIFI_HOSTED_MAX_RETRY` |
 | Bluetooth audio | `BT_AUDIO_DEVICE_NAME`（默认 `KNX_Panel_720`）、`BT_AUDIO_SCAN_ON_BOOT` |
 | Font storage | `FONT_STORAGE_VERIFY_ON_BOOT`（开机会校验 W25Q128 字库 CRC32） |
-| LVGL | `LV_USE_LOTTIE` / `LV_USE_THORVG` / `LV_USE_THORVG_INTERNAL` / `LV_USE_VECTOR_GRAPHIC`（`sdkconfig.defaults` 已打开，天气卡片动画用；改动 `LV_DRAW_THREAD_STACK_SIZE` 需 ≥ 32 KB） |
+| LVGL | `LV_USE_LOTTIE` / `LV_USE_THORVG` / `LV_USE_THORVG_INTERNAL` / `LV_USE_VECTOR_GRAPHIC`（`sdkconfig.defaults` 已打开，天气卡片动画用；改动 `LV_DRAW_THREAD_STACK_SIZE` 需 ≥ 32 KB）；软键盘拼音输入法：`LV_USE_IME_PINYIN=y`、`LV_IME_PINYIN_USE_K9_MODE=n`（只用 26 键）、`LV_IME_PINYIN_CAND_TEXT_NUM=6`、`LV_IME_PINYIN_USE_DEFAULT_DICT=n`（词库用 `ui_ime_pinyin_dict.c`） |
 
 ## 10. 日志与自检
 
@@ -381,21 +394,20 @@ ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `
 I (12804) ui_core: LVGL task started, stack in PSRAM RAM
 I (13444) knx_service: started: ... UART1 TX=50 RX=51 SAVE=52 online=0, task stack in PSRAM RAM
 I (13876) board_es8389: ES8389 ready: I2C0 SDA=19 SCL=18, I2S MCLK=17 SCLK=16 LRCK=14 DSDIN=15, PA=GPIO20 (low = on, off)
-I (13877) audio_manager: ready: local ES8389, PSRAM buffers (convert 2 x 32 KB, BT ring 64 KB), volume 70%
+I (13877) audio_manager: ready: local ES8389, PSRAM buffers (convert 2 x 32 KB, BT ring 64 KB), volume 70%, amplifier on
 I (13884) touch_sound: touch sound: /audio/touch_click.wav, 100 ms, 4410 frames
-I (13884) touch_sound: ready: on, volume 60% (sound task stack in PSRAM, TC8002D keyed on per click)
-I (13885) mp3_player: MP3 player ready (buffers + stack in PSRAM, 12 KB stack)
+I (13884) touch_sound: ready: on, volume 60% (sound task stack in PSRAM, TC8002D followed by the 静音 switch)
+I (13885) mp3_player: MP3 player ready (ESP-GMF esp_audio_simple_player, tasks + buffers in PSRAM)
 I (13985) app_main: Phase 3 boot complete, fw=1.0.0 touch=ready knx=offline
-I (13985) app_main: heap: internal 310435 B free (largest block 270336 B), PSRAM 30731948 B free
+I (13985) app_main: heap: internal 307227 B free (largest block 262144 B), PSRAM 30682864 B free
 I (14436) knx_service: self-test PASSED: ... PA=15.15.255 configured=0 online=0 KOs=0 EEPROM=32768 bytes
-I (16030) board_es8389: DAC opened: 44100 Hz, 16 bit stereo, volume 60%, TC8002D on     <- 触控提示音开始（DAC 与功放只在这里打开一次，空闲 500 ms 后关闭）
+I (16030) board_es8389: DAC opened: 44100 Hz, 16 bit stereo, volume 60%, TC8002D on     <- 第一次发声（触控提示音或音乐）时打开 DAC，等 15 ms 再放开功放；之后 DAC 常驻静音
 I (17748) wifi_hosted: co-processor: ESP32 (chip id 0x0000), ESP-Hosted 3.1.0
-I (21416) app_main: heap after radios: internal 208391 B free (largest 163840 B), PSRAM 30692040 B free
+I (21416) app_main: heap after radios: internal 224035 B free (largest 184320 B), PSRAM 30609868 B free
 I (24780) weather: position name: 北京市西城区
 I (27752) weather: weather updated for 北京市西城区 (39.933, 116.333): -1.4 C, feels -6.4 C, 32 %, wind
     2.5 m/s from 16 deg, code 3, 今天天气阴, today -6.4..4.6 C (yesterday max 1.7 C), UV 2.5, PM2.5 275.7 (ok)
 I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB free), SDMMC slot 0, 4-bit CLK=GPIO43 CMD=GPIO44 D0..D3=GPIO39..42, 4000 kHz
-    MISO=GPIO39 SCLK=GPIO43, 4000 kHz
 ```
 
 * `knx_service: self-test`：DPT 编解码往返 + 栈/平台状态；`device_model: ... self-test`：XML 模型与 ETS 参数自检。

@@ -34,6 +34,14 @@ CONFIG_LV_USE_LOTTIE=y
 # (8 KB is enough for the software renderer alone).
 CONFIG_LV_DRAW_THREAD_STACK_SIZE=32768
 
+# Pinyin IME of the on-screen keyboard (gui/ui_pages/ui_ime_keyboard.c): 26-key
+# mode only, the simplified dictionary is ui_ime_pinyin_dict.c instead of the
+# built-in one (which is traditional/Japanese).
+CONFIG_LV_USE_IME_PINYIN=y
+CONFIG_LV_IME_PINYIN_USE_K9_MODE=n
+CONFIG_LV_IME_PINYIN_CAND_TEXT_NUM=6
+CONFIG_LV_IME_PINYIN_USE_DEFAULT_DICT=n
+
 # MIPI DPI pixel clock: the DPI clock source is PLL_F240M, 60 MHz = 240/4 exactly
 # (78 Hz frame rate with the panel timing below; 50 MHz was rounded down to 48 MHz).
 CONFIG_BOARD_DPI_CLK_MHZ=60
