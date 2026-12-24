@@ -378,6 +378,7 @@ I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB fre
     没插卡 / 卡被弹出时不写（数据留在缓冲里，满了整行丢弃并在文件开头记一条 `... bytes of log dropped`）；
     卡被拔掉时下一次写入失败即关闭文件，重新插卡后自动继续。
   * 两个开关都存 NVS（`panel/log_sd`、`panel/log_uart`），关掉串口日志前先打印 `panel_log: serial log off`。
+  * 过滤掉 Bluedroid 的一条刷屏日志 `BT_L2CAP: l2cab is_cong_cback_context`（A2DP 播放时 L2CAP 每解一次拥塞就打一条：AVDT 在拥塞回调里塞包、L2CAP 拒绝发送，数据在下一次 TX-complete 再走，无害；每秒约 10 条会刷满串口和 SD 日志），其它 BT_L2CAP 错误照常输出。
 * `heap ...`：内部 RAM / PSRAM 余量与最大连续块（判断是否有人把大块内存放在内部 RAM）。
 * 常见日志含义：`no KNX EEPROM image ... starting with blank memory`（首次运行，ETS 需编程）；
   `co-processor parked (EN=GPIO27 low)`（协处理器关断，正常）；`A2DP profile ready`（蓝牙可连接）；

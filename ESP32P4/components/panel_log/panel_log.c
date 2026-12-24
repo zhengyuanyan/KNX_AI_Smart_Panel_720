@@ -87,10 +87,25 @@ static size_t ring_pop(uint8_t *dst, size_t max)
     return n;
 }
 
+/* Bluedroid prints this on every L2CAP un-congestion while an A2DP stream runs:
+ * AVDT flushes its pending media packets from inside the congestion callback,
+ * where L2CAP refuses to transmit (the packets go out on the next TX-complete
+ * instead). Harmless, but at ~10 lines per second it floods the console and
+ * would fill the SD log too, so the message is dropped completely.
+ * The text is a literal of the stack's own format string, so it can be matched
+ * without formatting (no cost for every other log line). */
+static bool log_is_noise(const char *fmt)
+{
+    return strstr(fmt, "l2cab is_cong_cback_context") != NULL;
+}
+
 /* The hook every ESP_LOG line of the firmware passes through. It must stay
  * cheap and allocation free: it runs in whichever task logged. */
 static int log_hook(const char *fmt, va_list args)
 {
+    if (log_is_noise(fmt)) {
+        return 0;
+    }
     va_list copy;
     va_copy(copy, args);
     int written = 0;
