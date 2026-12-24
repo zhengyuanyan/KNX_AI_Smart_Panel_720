@@ -114,7 +114,10 @@
   * 播放进度条（**无旋钮**：滑块 `LV_PART_KNOB` 尺寸 0 + 全透明，只剩 10 px 轨道与主色进度；
     值 = 秒，拖动松手 `mp3_player_seek()`），下面左右两端是已播/总时长 `m:ss`；
   * 一行三个按钮：上一首 / 圆形播放暂停（主色圆形 + 白三角，`LV_SYMBOL_PLAY/PAUSE`）/ 下一首；
-  * 音量一行：喇叭图标 + 音量滑块（0–100，带旋钮，`mp3_player_set_volume()`）——
+  * 音量一行：喇叭图标 + 音量滑块（0–100，带旋钮，`mp3_player_set_volume()`）——**音量走感知曲线**，不是线性幅度：`board_es8389_volume_db(percent)` 给出 `-30 dB … 0 dB`（`ES8389_VOLUME_RANGE_DB = 30`，约 0.3 dB/步，0 = 静音），
+    由 `esp_codec_dev_set_vol_curve()` 装进编解码器（默认曲线是 `-50…0 dB`，滑块下半段几乎听不见），
+    蓝牙 A2DP 的软件增益用同一个 `board_es8389_volume_gain(percent)`（`audio_manager.c` 的 `bt_pcm_pull()`），
+    触控提示音的音量也走 `board_es8389_volume_db()`，三处手感一致；
     **与触控音量互不影响**（MP3 音量走 `audio_manager_set_volume()` → ES8389 寄存器 / 蓝牙软件增益，
     触控提示音走 `board_es8389_touch_*()` 用自己的 `touch_vol` 值，MP3 播放占用 DAC 时触控声音自动跳过）；
   * 底部一枚可点的输出条：`输出：本机扬声器（点击切换）` ↔ `输出：蓝牙音箱（点击切换）`
@@ -143,7 +146,15 @@
     存 NVS `panel/log_uart`）、接近感应开关（ETS 参数）。
   * 网络：Wi-Fi / 蓝牙开关、AP 列表 + 密码软键盘、蓝牙「已配对设备 / 附近设备」列表（可取消配对）。
   * KNX：总线状态、物理地址、编程模式按钮（按钮中央 LED 反馈，绿色 = 编程模式，同步硬件按钮 GPIO49）。
-  * 系统信息：固件、固件版本、芯片、协处理器（`ESP32-PICO-D4 · ESP32`）、协处理器固件（`ESP-Hosted 3.1.0`）、运行时间、内部 RAM、PSRAM、LVGL/KNX 任务栈位置、字库存储、KNX 总线、复位原因、显示、LVGL 版本。
+  * 系统信息：固件、固件版本、芯片、协处理器（`ESP32-PICO-D4 · ESP32`）、协处理器固件（`ESP-Hosted 3.1.0`）、运行时间、内部 RAM、PSRAM、**任务栈**（行内摘要 `N 个任务 · 内部 x KB · 点此查看 ›`，点开是全屏弹窗 `ui_task_list.c`）、字库存储、KNX 总线、复位原因、显示、LVGL 版本。
+  * 任务栈弹窗（`gui/ui_pages/ui_task_list.c`）：`lv_layer_top()` 模态，按栈大小降序列出**所有**任务（当前 32 个）；
+    每行左侧任务名 + 明细 `栈 x KB PSRAM/内部 RAM · 已用 x KB · 峰值余量 x KB · 优先级 n · Core x`，
+    右侧 `状态 CPU%`；每秒刷新一次（任务集合变化时才重建行，只改文本时不动控件）。
+    数据来源：`uxTaskGetSystemState()`（`CONFIG_FREERTOS_USE_TRACE_FACILITY`）、
+    `ulRunTimeCounter`（`CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS` + `..._USING_ESP_TIMER`，U64 计数）算 CPU 占用，
+    `xCoreID`（`CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID`）显示核（`tskNO_AFFINITY` 显示「任意」），
+    栈大小取 `heap_caps_get_containing_block_size(pxStackBase)`（任务栈本身就是一块堆块），
+    峰值余量取 `usStackHighWaterMark`（字节），`esp_ptr_external_ram(pxStackBase)` 判断 PSRAM / 内部 RAM。
 * 滑块（`ui_slider.c` + `ui_theme.c` 的 `slider_*` 样式，几何常数在 `ui_theme.h`）：
   10 px 圆角轨道（已填充部分为主色）、直径 40 px 的白色圆形旋钮（上下渐变 + 细边框 + 下方柔和投影，
   立体感），滑块宽度 = 卡片内容宽度（`LV_PCT(100)`，卡片尺寸变化时自动跟随）。
@@ -241,7 +252,25 @@
 | `panel_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做本地/串口日志开关的 NVS 写入（写 flash 关 cache，PSRAM 栈不能碰） |
 | `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off` 的 NVS 写入（`xTaskNotifyGive` 唤醒） |
 | `knx_flash` | 4 KB，内部 RAM | 代理 `/littlefs/knx_eeprom.bin` 读写，4 KB 内部缓冲分块拷贝 |
-| `net_job` / `wifi_scan` / `radio_restore` | 内部 RAM | Wi-Fi / 蓝牙开关动作与开机恢复 |
+| `wifi_scan`（优先级 4） | 4 KB，**PSRAM** | `xTaskCreateWithCaps()`；`wifi_hosted_wifi_scan()` 扫描 AP，只做无线操作、不碰主 flash |
+| `net_job` / `radio_restore` / `link_recovery` / `knx_link` / `touch_poll` / `knx_selftest` | 内部 RAM | Wi-Fi / 蓝牙开关动作、开机恢复、UI↔KNX 状态桥、触摸轮询、KNX 自检（`knx_selftest` 读 KNX 存储、`link_recovery` 会重写协处理器 NVS，都必须用内部 RAM 栈） |
+
+**开机阶段的任务栈不要搬 PSRAM**：实测把 `touch_poll`（3 KB）和 `knx_link`（3 KB）的栈放到 PSRAM 后，
+约 20% 的开机会在**首次 PPA 刷屏**时 panic（`Guru Meditation … Load access fault`，栈回溯落在
+`dma2d_default_isr` / `ppa_transaction_done_cb` / `shared_intr_isr`），原因是 IDF 的 PPA/DMA2D 驱动结构体用
+`MALLOC_CAP_DEFAULT` 分配，落在了 PSRAM（`ppa_priv.h` 的 `PPA_MEM_ALLOC_CAPS`），中断里读这些结构体时一旦
+撞上 flash cache 被关闭的窗口就会缺页；这两个 3 KB 的栈搬回内部 RAM 后连续 20+ 次开机不再复现。
+`touch_snd`、`panel_log`、`knx_stack`、`lvgl`、`weather`、`mp3_player` 这些 PSRAM 栈任务本身不做主 flash 操作，保持 PSRAM。
+
+任务栈弹窗自己的数据都在 PSRAM：任务快照 `s_rows`/`TaskStatus` 数组，以及只在弹窗打开期间存在的界面上下文
+（`tl_ctx_t`，含 40 个任务名的快照）；内部 RAM 里的常驻开销只剩 FreeRTOS 统计字段（每个 TCB 约 12 B）
+和一个指针。实测开机内部 RAM 空闲 307 KB（上一版 308 KB）。
+
+任务栈弹窗需要 FreeRTOS 的统计功能（`sdkconfig.defaults` 已打开）：
+`CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS` + `CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64`（
+71 分钟后 32 位计数会溢出）+ `CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER`（用 esp_timer 计数，
+不加额外的定时器开销）、`CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID`、`CONFIG_FREERTOS_USE_TRACE_FACILITY`、
+`CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS`（`uxTaskGetSystemState()` 需要前两者，栈里有 `uxTaskNumber`）。
 
 **PSRAM 栈任务不能触发主 flash 访问**：NVS / 内部 littlefs 读写时 flash cache 被关闭，整片 PSRAM
 不可访问，IDF 会在 `spi_flash_disable_interrupts_caches_and_other_cpu()` 中断言失败 panic。

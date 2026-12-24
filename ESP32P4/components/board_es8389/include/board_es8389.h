@@ -61,6 +61,15 @@ bool board_es8389_pa_is_on(void);
 esp_err_t board_es8389_set_volume(uint8_t percent);
 uint8_t board_es8389_volume(void);
 
+/* Perceptual volume curve of the panel, shared by the music player, the touch
+ * sound and the Bluetooth software gain: percent 0 = mute, 1..100 = -30 .. 0 dB
+ * linear in dB (0.3 dB per step), so every slider step is the same loudness
+ * ratio. The default esp_codec_dev curve spans 50 dB, which leaves the lower
+ * half of both sliders below what the panel speaker can still play. */
+float board_es8389_volume_db(uint8_t percent);
+/* The same curve as a linear amplitude gain (0.0 .. 1.0). */
+float board_es8389_volume_gain(uint8_t percent);
+
 esp_err_t board_es8389_set_mute(bool mute);
 
 /* Amplifier enable, the 静音 switch of the settings page. While enabled the

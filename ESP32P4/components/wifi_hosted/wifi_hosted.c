@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
+#include "freertos/idf_additions.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -132,7 +133,8 @@ static void transport_failure_handler(void *arg, esp_event_base_t base, int32_t 
              (unsigned)(LINK_DEAD_RECOVERY_MS / 1000));
     if (!s_link_recovery_scheduled) {
         s_link_recovery_scheduled = true;
-        if (xTaskCreate(link_dead_recovery_task, "link_recovery", 3072, NULL, 3, NULL) != pdPASS) {
+        if (xTaskCreateWithCaps(link_dead_recovery_task, "link_recovery", 3072, NULL, 3, NULL,
+                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
             s_link_recovery_scheduled = false;
         }
     }
@@ -668,7 +670,8 @@ esp_err_t wifi_hosted_wifi_scan(void)
         return ESP_OK;
     }
     s_scanning = true;
-    if (xTaskCreate(wifi_scan_task, "wifi_scan", 4096, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreateWithCaps(wifi_scan_task, "wifi_scan", 4096, NULL, 4, NULL,
+                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         s_scanning = false;
         return ESP_ERR_NO_MEM;
     }

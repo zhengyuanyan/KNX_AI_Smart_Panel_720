@@ -31,6 +31,7 @@
 #include "touch_sound.h"
 #include "panel_log.h"
 #include "ui_network.h"
+#include "ui_task_list.h"
 #include "ui_settings_sheet.h"
 
 #define SETTINGS_BRIGHTNESS_DEFAULT 80
@@ -320,6 +321,32 @@ static lv_obj_t *info_row(lv_obj_t *parent, const char *name, const char *value)
     return label;
 }
 
+/* Info row that opens a dialog when tapped (value text on the right). */
+static lv_obj_t *info_row_link(lv_obj_t *parent, const char *name, lv_event_cb_t cb)
+{
+    const ui_theme_t *th = ui_theme_get();
+    lv_obj_t *row = pg_row(parent);
+    if (row == NULL) {
+        return NULL;
+    }
+    lv_obj_set_height(row, SHEET_ROW_HEIGHT - 12);
+    lv_obj_set_clickable(row, true);
+    lv_obj_add_event_cb(row, cb, LV_EVENT_CLICKED, NULL);
+    pg_label(row, &th->text, name);
+    lv_obj_t *label = pg_label(row, &th->text_small, "");
+    if (label != NULL) {
+        pg_label_fill(label);
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_RIGHT, 0);
+    }
+    return label;
+}
+
+static void task_list_row_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        ui_task_list_open();
+    }
+}
 static lv_obj_t *switch_row(lv_obj_t *parent, const char *name, bool on, lv_event_cb_t cb, void *user_data)
 {
     const ui_theme_t *th = ui_theme_get();
@@ -475,9 +502,9 @@ static void refresh_system_info(void)
         label_set_if_changed(s_ctx.sys_cp_fw, buf);
     }
     if (s_ctx.sys_stacks != NULL) {
-        snprintf(buf, sizeof(buf), "LVGL %s · KNX %s", ui_core_lvgl_stack_in_psram() ? "PSRAM" : "内部 RAM",
-                 knx_service_stack_in_psram() ? "PSRAM" : "内部 RAM");
-        label_set_if_changed(s_ctx.sys_stacks, buf);
+        char tasks[96];
+        ui_task_list_summary(tasks, sizeof(tasks));
+        label_set_if_changed(s_ctx.sys_stacks, tasks);
     }
     if (s_ctx.sys_flash != NULL) {
         if (font_storage_is_ready()) {
@@ -706,7 +733,7 @@ static void build_system_info(lv_obj_t *root)
     s_ctx.sys_uptime = info_row(card, "运行时间", "--");
     s_ctx.sys_ram = info_row(card, "内部 RAM", "--");
     s_ctx.sys_psram = info_row(card, "PSRAM", "--");
-    s_ctx.sys_stacks = info_row(card, "LVGL/KNX 任务栈", "--");
+    s_ctx.sys_stacks = info_row_link(card, "任务栈", task_list_row_cb);
     s_ctx.sys_flash = info_row(card, "字库存储", "--");
     s_ctx.sys_knx = info_row(card, "KNX 总线", "--");
     info_row(card, "复位原因", reset_reason_text(esp_reset_reason()));

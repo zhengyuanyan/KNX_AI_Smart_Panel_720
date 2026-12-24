@@ -11,6 +11,7 @@ idf_component_register(
         "ui_music_files.c"
         "ui_settings_sheet.c"
         "ui_network.c"
+        "ui_task_list.c"
     INCLUDE_DIRS "include"
     REQUIRES
         lvgl

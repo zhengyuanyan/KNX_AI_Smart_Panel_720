@@ -145,8 +145,9 @@ static int32_t bt_pcm_pull(uint8_t *buf, int32_t len)
         return (int32_t)got;
     }
     if (vol < 100) {
-        /* Squared level: a linear slider then feels like a volume control. */
-        float gain = ((float)vol / 100.0f) * ((float)vol / 100.0f);
+        /* Same perceptual curve as the codec volume (board_es8389): linear in
+         * dB over 30 dB, so the slider feels linear on both outputs. */
+        float gain = board_es8389_volume_gain((uint8_t)vol);
         int16_t *samples = (int16_t *)buf;
         size_t count = got / sizeof(int16_t);
         for (size_t i = 0; i < count; i++) {

@@ -1,4 +1,5 @@
 #include <string.h>
+#include <math.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -47,6 +48,29 @@ static bool s_pa_on;
  * at silence between the sounds so the amplifier input is always defined.
  * While it is off the SHUTDOWN pin stays high (hardware mute). */
 static bool s_amp_enabled = true;
+
+/* Volume curve: 0 = mute, 1..100 = -30 .. 0 dB linear in dB (0.3 dB per step).
+ * See board_es8389.h. */
+#define ES8389_VOLUME_RANGE_DB 30.0f
+
+float board_es8389_volume_db(uint8_t percent)
+{
+    if (percent == 0) {
+        return -96.0f; /* mute */
+    }
+    if (percent > 100) {
+        percent = 100;
+    }
+    return -ES8389_VOLUME_RANGE_DB * (float)(100 - percent) / 100.0f;
+}
+
+float board_es8389_volume_gain(uint8_t percent)
+{
+    if (percent == 0) {
+        return 0.0f;
+    }
+    return powf(10.0f, board_es8389_volume_db(percent) / 20.0f);
+}
 
 /* TC8002D /SHUTDOWN: low = amplifier on, high = shut down (Kconfig). */
 void board_es8389_pa_set(bool on)
@@ -218,6 +242,16 @@ esp_err_t board_es8389_init(void)
         ESP_LOGE(TAG, "codec device creation failed");
         goto fail;
     }
+
+    /* Volume curve 0 = mute, 1..100 = -30 .. 0 dB (see board_es8389_volume_db()):
+     * the codec register then follows the same curve as the Bluetooth software
+     * gain, instead of the 50 dB default that silences the lower slider half. */
+    static esp_codec_dev_vol_map_t vol_map[2] = {
+        {.vol = 0, .db_value = -ES8389_VOLUME_RANGE_DB},
+        {.vol = 100, .db_value = 0.0f},
+    };
+    esp_codec_dev_vol_curve_t curve = {.vol_map = vol_map, .count = 2};
+    esp_codec_dev_set_vol_curve(s_codec_dev, &curve);
 
     pa_init();
     s_ready = true;
