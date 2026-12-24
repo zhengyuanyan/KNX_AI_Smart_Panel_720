@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_audio_simple_dec.h"
 #include "esp_audio_simple_dec_default.h"
+#include "esp_audio_dec_default.h"
 #include "audio_manager.h"
 #include "sd_card.h"
 #include "ui_event.h"
@@ -859,9 +860,17 @@ esp_err_t mp3_player_start(void)
         return ESP_ERR_NO_MEM;
     }
     s_seek_target_s = UINT32_MAX;
-    esp_audio_err_t aerr = esp_audio_simple_dec_register_default();
+    /* The MP3 decoder itself lives in the esp_audio_dec layer: without this the
+     * simple decoder finds "Decoder MP3 not registered" when it opens a file.
+     * (esp_audio_simple_dec_register_default() only adds the WAV/M4A/TS/OGG
+     * parsers of the simple decoder, none of which are enabled here.) */
+    esp_audio_err_t aerr = esp_audio_dec_register_default();
     if (aerr != ESP_AUDIO_ERR_OK) {
-        ESP_LOGW(TAG, "decoder registration returned %d", (int)aerr);
+        ESP_LOGW(TAG, "MP3 decoder registration returned %d", (int)aerr);
+    }
+    aerr = esp_audio_simple_dec_register_default();
+    if (aerr != ESP_AUDIO_ERR_OK) {
+        ESP_LOGW(TAG, "simple decoder registration returned %d", (int)aerr);
     }
     if (sd_card_init() != ESP_OK) {
         ESP_LOGW(TAG, "SD card init failed: no local MP3 playback");
