@@ -65,7 +65,7 @@ static bool s_inited;
 static bool s_mounted;
 static TickType_t s_next_try;
 static uint32_t s_fail_count;
-#if CONFIG_SD_CARD_PWR_LDO <= 0 && CONFIG_SD_CARD_PWR_EN_GPIO >= 0
+#if CONFIG_SD_CARD_PWR_EN_GPIO >= 0
 static int s_pwr_level = CONFIG_SD_CARD_PWR_EN_LEVEL; /* level of "power on" */
 #endif
 static bool s_gave_up;   /* too many failed attempts for this insertion */
@@ -82,31 +82,41 @@ static uint8_t s_ff[SD_CARD_SECTOR_SIZE + 32]; /* MOSI idle pattern, all 0xFF */
 
 /* ---------------- socket power ---------------- */
 
-static esp_ldo_channel_handle_t s_ldo; /* set while the card rail is up (LDO mode) */
+static esp_ldo_channel_handle_t s_ldo; /* VDD rail of the socket (feeds the MOSFET) */
+
+/* The socket VDD comes from an internal LDO of the ESP32-P4 (LDO_VO4, 3.3 V)
+ * through a MOSFET that GPIO46 switches: the LDO is acquired once at start-up
+ * and stays on, GPIO46 switches the card itself on and off. */
+static void ldo_init(void)
+{
+#if CONFIG_SD_CARD_PWR_LDO > 0
+    if (s_ldo != NULL) {
+        return;
+    }
+    esp_ldo_channel_config_t cfg = {
+        .chan_id = CONFIG_SD_CARD_PWR_LDO,
+        .voltage_mv = CONFIG_SD_CARD_PWR_LDO_MV,
+        .voltage_stable_delay_us = 2000,
+    };
+    esp_err_t err = esp_ldo_acquire_channel(&cfg, &s_ldo);
+    if (err != ESP_OK) {
+        s_ldo = NULL;
+        ESP_LOGE(TAG, "SD card VDD LDO_VO%d (%d mV) failed: %s", CONFIG_SD_CARD_PWR_LDO,
+                 CONFIG_SD_CARD_PWR_LDO_MV, esp_err_to_name(err));
+        return;
+    }
+#if CONFIG_SD_CARD_PWR_EN_GPIO >= 0
+    ESP_LOGI(TAG, "SD card VDD: LDO_VO%d %d mV, switched by the MOSFET on GPIO%d", CONFIG_SD_CARD_PWR_LDO,
+             CONFIG_SD_CARD_PWR_LDO_MV, CONFIG_SD_CARD_PWR_EN_GPIO);
+#else
+    ESP_LOGI(TAG, "SD card VDD: LDO_VO%d %d mV, no switch", CONFIG_SD_CARD_PWR_LDO, CONFIG_SD_CARD_PWR_LDO_MV);
+#endif
+#endif
+}
 
 static void power_set(bool on)
 {
-#if CONFIG_SD_CARD_PWR_LDO > 0
-    if (on) {
-        if (s_ldo != NULL) {
-            return; /* already powered */
-        }
-        esp_ldo_channel_config_t cfg = {
-            .chan_id = CONFIG_SD_CARD_PWR_LDO,
-            .voltage_mv = CONFIG_SD_CARD_PWR_LDO_MV,
-            .voltage_stable_delay_us = 2000,
-        };
-        esp_err_t err = esp_ldo_acquire_channel(&cfg, &s_ldo);
-        if (err != ESP_OK) {
-            s_ldo = NULL;
-            ESP_LOGE(TAG, "SD card LDO_VO%d (%d mV) failed: %s", CONFIG_SD_CARD_PWR_LDO, CONFIG_SD_CARD_PWR_LDO_MV,
-                     esp_err_to_name(err));
-        }
-    } else if (s_ldo != NULL) {
-        esp_ldo_release_channel(s_ldo);
-        s_ldo = NULL;
-    }
-#elif CONFIG_SD_CARD_PWR_EN_GPIO >= 0
+#if CONFIG_SD_CARD_PWR_EN_GPIO >= 0
     gpio_set_level((gpio_num_t)CONFIG_SD_CARD_PWR_EN_GPIO, on ? s_pwr_level : !s_pwr_level);
 #else
     (void)on;
@@ -766,7 +776,8 @@ esp_err_t sd_card_init(void)
     }
     memset(s_ff, 0xFF, sizeof(s_ff));
     esp_err_t err = ESP_OK;
-#if CONFIG_SD_CARD_PWR_LDO <= 0 && CONFIG_SD_CARD_PWR_EN_GPIO >= 0
+    ldo_init(); /* VDD rail of the socket, stays on */
+#if CONFIG_SD_CARD_PWR_EN_GPIO >= 0
     gpio_config_t pwr = {
         .pin_bit_mask = 1ULL << CONFIG_SD_CARD_PWR_EN_GPIO,
         .mode = GPIO_MODE_OUTPUT,
@@ -779,11 +790,7 @@ esp_err_t sd_card_init(void)
         ESP_LOGE(TAG, "power enable GPIO%d failed: %s", CONFIG_SD_CARD_PWR_EN_GPIO, esp_err_to_name(err));
         return err;
     }
-#endif
-    power_set(false); /* the rail is off until the card has to be mounted */
-#if CONFIG_SD_CARD_PWR_LDO > 0
-    ESP_LOGI(TAG, "SD card power: internal LDO_VO%d at %d mV (off until a card is mounted)",
-             CONFIG_SD_CARD_PWR_LDO, CONFIG_SD_CARD_PWR_LDO_MV);
+    power_set(false); /* the MOSFET keeps the card off until it has to be mounted */
 #endif
     pins_park(true); /* card lines low while the socket is unpowered */
 #if CONFIG_SD_CARD_CD_GPIO >= 0
@@ -876,13 +883,16 @@ esp_err_t sd_card_mount(void)
                           "removed and inserted again (or 弹出SD卡 / 文件夹 is used)",
                      esp_err_to_name(err), (unsigned)s_fail_count);
             ESP_LOGW(TAG, "check the wiring: SD CMD -> GPIO%d (MOSI), SD DAT0 -> GPIO%d (MISO), SD CLK -> "
-                          "GPIO%d, SD DAT3 -> GPIO%d (CS), CD -> GPIO%d, power -> %s",
+                          "GPIO%d, SD DAT3 -> GPIO%d (CS), CD -> GPIO%d, VDD -> %s",
                      CONFIG_SD_CARD_MOSI_GPIO, CONFIG_SD_CARD_MISO_GPIO, CONFIG_SD_CARD_SCLK_GPIO,
                      CONFIG_SD_CARD_CS_GPIO, CONFIG_SD_CARD_CD_GPIO,
-#if CONFIG_SD_CARD_PWR_LDO > 0
-                     "LDO_VO" XSTRINGIFY(CONFIG_SD_CARD_PWR_LDO) " (internal LDO)"
+#if CONFIG_SD_CARD_PWR_LDO > 0 && CONFIG_SD_CARD_PWR_EN_GPIO >= 0
+                     "LDO_VO" XSTRINGIFY(CONFIG_SD_CARD_PWR_LDO) " through the GPIO" XSTRINGIFY(
+                         CONFIG_SD_CARD_PWR_EN_GPIO) " MOSFET"
+#elif CONFIG_SD_CARD_PWR_EN_GPIO >= 0
+                     "GPIO" XSTRINGIFY(CONFIG_SD_CARD_PWR_EN_GPIO) " MOSFET switch"
 #else
-                     "GPIO power enable"
+                     "board rail (no switch)"
 #endif
             );
         }
