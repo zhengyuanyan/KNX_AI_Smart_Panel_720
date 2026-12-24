@@ -9,9 +9,10 @@
 #include "freertos/queue.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_audio_simple_dec.h"
-#include "esp_audio_simple_dec_default.h"
-#include "esp_audio_dec_default.h"
+#include "esp_audio_simple_player.h"
+#include "esp_audio_simple_player_advance.h"
+#include "esp_gmf_element.h"
+#include "esp_gmf_pipeline.h"
 #include "audio_manager.h"
 #include "sd_card.h"
 #include "ui_event.h"
@@ -19,13 +20,20 @@
 
 static const char *TAG = "mp3_player";
 
-#define MP3_TASK_STACK   (12 * 1024) /* PSRAM */
+#define MP3_TASK_STACK    (12 * 1024) /* PSRAM */
 /* Below the LVGL task (priority 5): the decoder shares the CPU with the UI and
  * must not make page switches or scrolling stutter. */
-#define MP3_TASK_PRIO    4
-#define MP3_IN_CHUNK     (4 * 1024)  /* compressed input buffer, PSRAM */
-#define MP3_PCM_BYTES    (8 * 1024)  /* decoded PCM buffer, PSRAM */
-#define MP3_ID3_MAX      (2048)      /* ID3v2 bytes inspected for title/artist */
+#define MP3_TASK_PRIO     4
+#define MP3_ASP_STACK     (12 * 1024) /* PSRAM, pipeline (decoder) task of the GMF player */
+#define MP3_ASP_PRIO      4
+#define MP3_ID3_MAX       (2048)      /* ID3v2 bytes inspected for title/artist */
+#define MP3_MAX_ERRORS    4           /* consecutive broken files before it gives up */
+
+/* The ESP-GMF player converts every stream to this format
+ * (CONFIG_AUDIO_SIMPLE_PLAYER_RESAMPLE_DEST_RATE / _CH_CVT_DEST), so the PCM
+ * callback always delivers 44.1 kHz / 16 bit / stereo. */
+#define MP3_OUT_RATE      44100
+#define MP3_OUT_CH        2
 
 typedef enum {
     CMD_NONE = 0,
@@ -64,18 +72,17 @@ static char s_dir[128] = MP3_ROOT_DIR; /* folder the playlist was scanned from *
 static bool s_eject_blocked;           /* card ejected: wait for a re-insert */
 static volatile mp3_format_state_t s_format_state = MP3_FORMAT_IDLE;
 
-/* Player task private state */
-static FILE *s_fp;
-static esp_audio_simple_dec_handle_t s_dec;
-static uint8_t *s_in_buf;
-static uint8_t *s_pcm_buf;
-static uint32_t s_pcm_cap;
-static uint32_t s_rate;
-static uint8_t s_channels;
-static uint64_t s_samples_out;
-static bool s_track_finished;
+/* Playback: the official ESP-GMF simple player (espressif/esp_audio_simple_player)
+ * does the file IO, the MP3 decoding and the resampling; its PCM callback feeds
+ * audio_manager. */
+static esp_asp_handle_t s_player;
+static char s_uri[160];               /* "file:///sdcard/..." of the loaded track */
+static volatile bool s_uri_active;    /* a track is loaded in the pipeline */
+static volatile uint32_t s_samples_out;
+static bool s_write_warned;         /* audio_manager_write failed once for this track */
+static uint32_t s_file_offset;        /* first MPEG frame (after the ID3v2 tag) */
 static uint32_t s_file_size;
-static uint32_t s_audio_offset;
+static int s_errors;                  /* consecutive broken files */
 static int64_t s_last_sd_check_ms;
 
 static int32_t now_ms(void)
@@ -499,19 +506,98 @@ static void sd_check(void)
     }
 }
 
-/* ---------------- playback ---------------- */
+/* ---------------- playback (official ESP-GMF simple player) ---------------- */
 
+/* Starts the PCM callback's sink: audio_manager routes 44.1 kHz stereo 16 bit to
+ * the panel speaker (ES8389) or to the Bluetooth A2DP ring. */
+static bool output_open(void)
+{
+    if (audio_manager_open(MP3_OUT_RATE, MP3_OUT_CH) != ESP_OK) {
+        ESP_LOGE(TAG, "audio output open failed");
+        return false;
+    }
+    return true;
+}
+
+/* PCM callback of the player: called from the GMF pipeline task with the
+ * decoded (and already resampled / channel converted) data. */
+static int pcm_out_cb(uint8_t *data, int data_size, void *ctx)
+{
+    (void)ctx;
+    if (data_size <= 0) {
+        return 0;
+    }
+    if (s_state == MP3_STATE_PLAYING) {
+        esp_err_t err = audio_manager_write(data, (size_t)data_size);
+        if (err != ESP_OK && !s_write_warned) {
+            s_write_warned = true;
+            ESP_LOGW(TAG, "audio output write failed: %s", esp_err_to_name(err));
+        }
+        s_samples_out += (uint32_t)data_size / (MP3_OUT_CH * 2);
+        s_position_ms = (uint32_t)((uint64_t)s_samples_out * 1000u / MP3_OUT_RATE);
+    }
+    return 0;
+}
+
+static int asp_event_cb(esp_asp_event_pkt_t *pkt, void *ctx)
+{
+    (void)ctx;
+    if (pkt != NULL && pkt->type == ESP_ASP_EVENT_TYPE_MUSIC_INFO && pkt->payload != NULL) {
+        const esp_asp_music_info_t *info = (const esp_asp_music_info_t *)pkt->payload;
+        ESP_LOGI(TAG, "stream: %d Hz, %d ch, %d bit, %d kbps", info->sample_rate, (int)info->channels,
+                 (int)info->bits, info->bitrate / 1000);
+    }
+    return 0;
+}
+
+static esp_asp_state_t player_state(void)
+{
+    esp_asp_state_t st = ESP_ASP_STATE_NONE;
+    if (s_player != NULL) {
+        esp_audio_simple_player_get_state(s_player, &st);
+    }
+    return st;
+}
+
+/* Stops the pipeline (when a track is loaded) and closes the audio output. */
 static void close_stream(void)
 {
-    if (s_fp != NULL) {
-        fclose(s_fp);
-        s_fp = NULL;
+    if (s_player != NULL && s_uri_active) {
+        esp_asp_state_t st = player_state();
+        if (st == ESP_ASP_STATE_RUNNING || st == ESP_ASP_STATE_PAUSED) {
+            esp_audio_simple_player_stop(s_player);
+        }
+        s_uri_active = false;
+        s_uri[0] = '\0';
     }
-    if (s_dec != NULL) {
-        esp_audio_simple_dec_close(s_dec);
-        s_dec = NULL;
-    }
+    s_samples_out = 0;
     audio_manager_close();
+}
+
+/* First MPEG frame (behind an ID3v2 tag) and the file size: seek maps a time
+ * position onto the audio bytes with these two numbers. */
+static void audio_range(const char *path, uint32_t *offset, uint32_t *size)
+{
+    *offset = 0;
+    *size = 0;
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return;
+    }
+    struct stat st;
+    if (fstat(fileno(fp), &st) == 0 && st.st_size > 0) {
+        *size = (uint32_t)st.st_size;
+    }
+    if (*size > 10) {
+        uint8_t head[10];
+        if (fread(head, 1, 10, fp) == 10 && memcmp(head, "ID3", 3) == 0) {
+            uint32_t off = 10 + syncsafe(head + 6);
+            if (off < *size) {
+                *offset = off;
+            }
+        }
+    }
+    fclose(fp);
 }
 
 static bool open_track(int index)
@@ -522,142 +608,46 @@ static bool open_track(int index)
         return false;
     }
     s_index = index;
-    s_fp = fopen(s_tracks[index].path, "rb");
-    if (s_fp == NULL) {
-        ESP_LOGE(TAG, "cannot open %s", s_tracks[index].path);
-        s_state = MP3_STATE_STOPPED;
-        return false;
-    }
-    esp_audio_simple_dec_cfg_t cfg = {
-        .dec_type = ESP_AUDIO_SIMPLE_DEC_TYPE_MP3,
-        .dec_cfg = NULL,
-        .cfg_size = 0,
-        .use_frame_dec = false,
-    };
-    if (esp_audio_simple_dec_open(&cfg, &s_dec) != ESP_AUDIO_ERR_OK) {
-        ESP_LOGE(TAG, "MP3 decoder open failed");
-        close_stream();
-        s_state = MP3_STATE_STOPPED;
-        return false;
-    }
-    struct stat st;
-    s_file_size = (fstat(fileno(s_fp), &st) == 0) ? (uint32_t)st.st_size : 0;
-    s_audio_offset = 0;
-    if (s_file_size > 10) {
-        uint8_t head[10];
-        if (fread(head, 1, 10, s_fp) == 10 && memcmp(head, "ID3", 3) == 0) {
-            s_audio_offset = 10 + syncsafe(head + 6);
-            if (s_audio_offset > s_file_size) {
-                s_audio_offset = 0;
-            }
-        } else {
-            s_audio_offset = 0;
-        }
-    }
-    fseek(s_fp, (long)s_audio_offset, SEEK_SET);
     s_samples_out = 0;
-    s_rate = 0;
-    s_channels = 0;
-    s_track_finished = false;
+    s_write_warned = false;
     s_position_ms = 0;
     s_duration_s = s_tracks[index].duration_s;
-    ESP_LOGI(TAG, "play: %s", s_tracks[index].title);
-    return true;
-}
-
-/* Decodes and plays a chunk. Returns false when the track ended. */
-static bool decode_chunk(void)
-{
-    size_t got = fread(s_in_buf, 1, MP3_IN_CHUNK, s_fp);
-    bool eos = (got == 0);
-    esp_audio_simple_dec_raw_t raw = {
-        .buffer = s_in_buf,
-        .len = (uint32_t)got,
-        .eos = eos,
-        .consumed = 0,
-        .frame_recover = ESP_AUDIO_SIMPLE_DEC_RECOVERY_NONE,
-    };
-    /* `consumed` is what the decoder took from THIS call: the input has to be
-     * advanced by it after every call (same loop as the esp_audio_codec test
-     * app). Without that the same first frame stays in front of the decoder
-     * and the loop never ends - the player task was stuck in here, which is
-     * also why the pause command was never handled. */
-    while (raw.len > 0) {
-        esp_audio_simple_dec_out_t out = {
-            .buffer = s_pcm_buf,
-            .len = s_pcm_cap,
-            .needed_size = 0,
-            .decoded_size = 0,
-        };
-        esp_audio_err_t err = esp_audio_simple_dec_process(s_dec, &raw, &out);
-        if (err == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH && out.needed_size > s_pcm_cap) {
-            uint32_t cap = out.needed_size + 1024;
-            uint8_t *nb = heap_caps_realloc(s_pcm_buf, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (nb == NULL) {
-                ESP_LOGE(TAG, "PCM buffer grow to %u failed", (unsigned)cap);
-                return false;
-            }
-            s_pcm_buf = nb;
-            s_pcm_cap = cap;
-            continue;
-        }
-        if (err != ESP_AUDIO_ERR_OK) {
-            ESP_LOGW(TAG, "decode error %d", (int)err);
-            return false;
-        }
-        if (out.decoded_size > 0) {
-            if (s_channels == 0) {
-                esp_audio_simple_dec_info_t info = {0};
-                if (esp_audio_simple_dec_get_info(s_dec, &info) == ESP_AUDIO_ERR_OK) {
-                    s_rate = info.sample_rate;
-                    s_channels = info.channel;
-                }
-                if (s_rate == 0 || (s_channels != 1 && s_channels != 2)) {
-                    s_rate = 44100;
-                    s_channels = 2;
-                }
-                if (audio_manager_open(s_rate, s_channels) != ESP_OK) {
-                    ESP_LOGE(TAG, "audio output open failed (%u Hz %u ch)", (unsigned)s_rate,
-                             (unsigned)s_channels);
-                    return false;
-                }
-                ESP_LOGI(TAG, "%s: %u Hz, %u ch", s_tracks[s_index].title, (unsigned)s_rate,
-                         (unsigned)s_channels);
-            }
-            s_samples_out += out.decoded_size / ((uint32_t)s_channels * 2);
-            s_position_ms = (uint32_t)(s_samples_out * 1000u / s_rate);
-            audio_manager_write(s_pcm_buf, out.decoded_size);
-        }
-        if (raw.consumed == 0) {
-            break; /* parser needs more input */
-        }
-        raw.len -= raw.consumed;
-        raw.buffer += raw.consumed;
-        raw.consumed = 0;
-    }
-    if (eos) {
-        s_track_finished = true;
+    audio_range(s_tracks[index].path, &s_file_offset, &s_file_size);
+    if (!output_open()) {
+        s_state = MP3_STATE_STOPPED;
         return false;
     }
+    /* "file:///sdcard/..." is what the file IO of the player expects (absolute path). */
+    snprintf(s_uri, sizeof(s_uri), "file://%s", s_tracks[index].path);
+    esp_gmf_err_t err = esp_audio_simple_player_run(s_player, s_uri, NULL);
+    if (err != ESP_GMF_ERR_OK) {
+        ESP_LOGE(TAG, "cannot play %s: %d", s_tracks[index].path, (int)err);
+        s_uri[0] = '\0';
+        audio_manager_close();
+        s_state = MP3_STATE_STOPPED;
+        return false;
+    }
+    s_uri_active = true;
+    ESP_LOGI(TAG, "play: %s (%s)", s_tracks[index].title, s_uri);
     return true;
 }
 
-static void start_track(int index, bool autoplay)
+static void start_track(int index)
 {
     if (!open_track(index)) {
         post_event(1);
         return;
     }
-    s_state = autoplay ? MP3_STATE_PLAYING : MP3_STATE_PAUSED;
+    s_state = MP3_STATE_PLAYING;
     post_event(1);
 }
 
-static void next_track(bool autoplay)
+static void next_track(void)
 {
     if (s_count == 0) {
         return;
     }
-    start_track((s_index + 1 + s_count) % s_count, autoplay);
+    start_track((s_index + 1 + s_count) % s_count);
 }
 
 static void prev_track(void)
@@ -666,33 +656,105 @@ static void prev_track(void)
         return;
     }
     if (s_index < 0) {
-        start_track(0, true);
+        start_track(0);
         return;
     }
-    start_track((s_index - 1 + s_count) % s_count, true);
+    start_track((s_index - 1 + s_count) % s_count);
 }
 
-static void apply_seek(void)
+/* Pause / resume of the player task: the GMF pipeline stops handing out PCM,
+ * the DAC is closed by the caller when playback is suspended for good. */
+static void pause_playback(void)
 {
-    if (s_fp == NULL || s_duration_s == 0) {
+    if (s_state != MP3_STATE_PLAYING || s_player == NULL) {
         return;
     }
+    esp_gmf_err_t err = esp_audio_simple_player_pause(s_player);
+    if (err != ESP_GMF_ERR_OK) {
+        ESP_LOGW(TAG, "pause failed: %d", (int)err);
+    }
+    audio_manager_flush();
+    s_state = MP3_STATE_PAUSED;
+    post_event(0);
+}
+
+static void resume_playback(void)
+{
+    if (s_state != MP3_STATE_PAUSED || s_player == NULL) {
+        return;
+    }
+    esp_gmf_err_t err = esp_audio_simple_player_resume(s_player);
+    if (err != ESP_GMF_ERR_OK) {
+        ESP_LOGW(TAG, "resume failed: %d", (int)err);
+    }
+    s_state = MP3_STATE_PLAYING;
+    post_event(0);
+}
+
+/* The pipeline can only seek while it is paused: pause, move the input file to
+ * the byte offset of the target time, drop what the decoder still holds and let
+ * the pipeline run again. */
+static void apply_seek(void)
+{
     uint32_t target = s_seek_target_s;
     s_seek_target_s = UINT32_MAX;
+    if (s_player == NULL || !s_uri_active || s_duration_s == 0) {
+        return;
+    }
     if (target >= s_duration_s) {
         target = s_duration_s > 1 ? s_duration_s - 1 : 0;
     }
-    uint32_t audio_bytes = (s_file_size > s_audio_offset) ? s_file_size - s_audio_offset : 0;
-    uint32_t offset = s_audio_offset + (uint32_t)(((uint64_t)audio_bytes * target) / s_duration_s);
-    if (fseek(s_fp, (long)offset, SEEK_SET) != 0) {
+    uint32_t audio_bytes = (s_file_size > s_file_offset) ? s_file_size - s_file_offset : 0;
+    uint32_t offset = s_file_offset + (uint32_t)(((uint64_t)audio_bytes * target) / s_duration_s);
+
+    bool was_playing = (s_state == MP3_STATE_PLAYING);
+    if (was_playing && esp_audio_simple_player_pause(s_player) != ESP_GMF_ERR_OK) {
+        ESP_LOGW(TAG, "seek: cannot pause the player");
         return;
     }
-    esp_audio_simple_dec_reset(s_dec);
-    audio_manager_flush();
-    s_samples_out = (uint64_t)target * (s_rate ? s_rate : 44100);
-    s_position_ms = target * 1000u;
-    s_track_finished = false;
-    ESP_LOGI(TAG, "seek -> %u s (offset %u)", (unsigned)target, (unsigned)offset);
+    esp_gmf_pipeline_handle_t pipe = NULL;
+    esp_gmf_err_t err = esp_audio_simple_player_get_pipeline(s_player, &pipe);
+    if (err == ESP_GMF_ERR_OK && pipe != NULL) {
+        err = esp_gmf_pipeline_seek(pipe, offset);
+    }
+    if (err == ESP_GMF_ERR_OK) {
+        esp_gmf_element_handle_t dec = NULL;
+        if (esp_gmf_pipeline_get_el_by_name(pipe, "aud_dec", &dec) == ESP_GMF_ERR_OK && dec != NULL) {
+            esp_gmf_element_process_reset(dec, NULL);
+        }
+        audio_manager_flush();
+        s_samples_out = (uint32_t)((uint64_t)target * MP3_OUT_RATE);
+        s_position_ms = target * 1000u;
+        ESP_LOGI(TAG, "seek -> %u s (offset %u)", (unsigned)target, (unsigned)offset);
+    } else {
+        ESP_LOGW(TAG, "seek to %u s failed: %d", (unsigned)target, (int)err);
+    }
+    if (was_playing) {
+        esp_audio_simple_player_resume(s_player);
+    }
+}
+
+/* Polls the player for the end of a track (or a broken file) and moves on. */
+static void check_player_state(void)
+{
+    if (!s_uri_active) {
+        return;
+    }
+    esp_asp_state_t st = player_state();
+    if (st != ESP_ASP_STATE_FINISHED && st != ESP_ASP_STATE_ERROR) {
+        return;
+    }
+    ESP_LOGI(TAG, "track %s: %s", s_index >= 0 ? s_tracks[s_index].title : "-",
+             st == ESP_ASP_STATE_FINISHED ? "finished" : "failed");
+    s_errors = (st == ESP_ASP_STATE_ERROR) ? s_errors + 1 : 0;
+    if (s_count > 1 && s_errors < MP3_MAX_ERRORS) {
+        next_track(); /* keep the playlist going */
+        return;
+    }
+    close_stream();
+    s_state = MP3_STATE_STOPPED;
+    s_position_ms = 0;
+    post_event(0);
 }
 
 /* Makes the MP3 files of `dir` the playlist; when `file_to_play` is one of them
@@ -725,7 +787,7 @@ static void open_dir(const char *dir, const char *file_to_play)
             }
         }
     }
-    start_track(start, true);
+    start_track(start);
 }
 
 static void handle_cmd(const mp3_msg_t *msg)
@@ -733,30 +795,22 @@ static void handle_cmd(const mp3_msg_t *msg)
     switch (msg->cmd) {
     case CMD_TOGGLE:
         if (s_state == MP3_STATE_PLAYING) {
-            s_state = MP3_STATE_PAUSED;
-            audio_manager_flush();
-            post_event(0);
+            pause_playback();
         } else if (s_state == MP3_STATE_PAUSED) {
-            s_state = MP3_STATE_PLAYING;
-            post_event(0);
+            resume_playback();
         } else if (s_count > 0) {
-            start_track(s_index < 0 ? 0 : s_index, true);
+            start_track(s_index < 0 ? 0 : s_index);
         }
         break;
     case CMD_PLAY:
         if (s_state == MP3_STATE_PAUSED) {
-            s_state = MP3_STATE_PLAYING;
-            post_event(0);
+            resume_playback();
         } else if (s_state == MP3_STATE_STOPPED && s_count > 0) {
-            start_track(s_index < 0 ? 0 : s_index, true);
+            start_track(s_index < 0 ? 0 : s_index);
         }
         break;
     case CMD_PAUSE:
-        if (s_state == MP3_STATE_PLAYING) {
-            s_state = MP3_STATE_PAUSED;
-            audio_manager_flush();
-            post_event(0);
-        }
+        pause_playback();
         break;
     case CMD_STOP:
         close_stream();
@@ -765,7 +819,7 @@ static void handle_cmd(const mp3_msg_t *msg)
         post_event(0);
         break;
     case CMD_NEXT:
-        next_track(true);
+        next_track();
         break;
     case CMD_PREV:
         prev_track();
@@ -817,35 +871,14 @@ static void player_task(void *arg)
             continue;
         }
         sd_check();
-        if (s_state != MP3_STATE_PLAYING || s_fp == NULL) {
-            if (xQueueReceive(s_queue, &msg, pdMS_TO_TICKS(100)) == pdTRUE) {
-                handle_cmd(&msg);
-            }
-            continue;
-        }
-        if (!decode_chunk()) {
-            if (s_track_finished && s_count > 1) {
-                next_track(true); /* continue with the next file */
-            } else if (s_track_finished) {
-                close_stream();
-                s_state = MP3_STATE_STOPPED;
-                s_position_ms = 0;
-                post_event(0);
-            } else {
-                /* decode failure: skip to the next file */
-                if (s_count > 1) {
-                    next_track(true);
-                } else {
-                    close_stream();
-                    s_state = MP3_STATE_STOPPED;
-                    post_event(0);
-                }
-            }
-        }
+        check_player_state();
         /* The A2DP speaker may appear/disappear while playing. */
         if (audio_manager_output() == AUDIO_OUTPUT_BT && !audio_manager_bt_available()) {
             ESP_LOGW(TAG, "Bluetooth speaker lost, switching to the panel speaker");
             audio_manager_set_output(AUDIO_OUTPUT_LOCAL);
+        }
+        if (xQueueReceive(s_queue, &msg, pdMS_TO_TICKS(50)) == pdTRUE) {
+            handle_cmd(&msg);
         }
     }
 }
@@ -858,27 +891,29 @@ esp_err_t mp3_player_start(void)
         return ESP_OK;
     }
     s_tracks = heap_caps_calloc(MP3_MAX_TRACKS, sizeof(mp3_track_info_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_in_buf = heap_caps_malloc(MP3_IN_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_pcm_cap = MP3_PCM_BYTES;
-    s_pcm_buf = heap_caps_malloc(s_pcm_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_queue = xQueueCreate(8, sizeof(mp3_msg_t));
-    if (s_tracks == NULL || s_in_buf == NULL || s_pcm_buf == NULL || s_queue == NULL) {
+    if (s_tracks == NULL || s_queue == NULL) {
         ESP_LOGE(TAG, "out of PSRAM");
         return ESP_ERR_NO_MEM;
     }
     s_seek_target_s = UINT32_MAX;
-    /* The MP3 decoder itself lives in the esp_audio_dec layer: without this the
-     * simple decoder finds "Decoder MP3 not registered" when it opens a file.
-     * (esp_audio_simple_dec_register_default() only adds the WAV/M4A/TS/OGG
-     * parsers of the simple decoder, none of which are enabled here.) */
-    esp_audio_err_t aerr = esp_audio_dec_register_default();
-    if (aerr != ESP_AUDIO_ERR_OK) {
-        ESP_LOGW(TAG, "MP3 decoder registration returned %d", (int)aerr);
+    /* Official playback engine: ESP-GMF esp_audio_simple_player (the player of
+     * ESP-ADF v3). It registers the MP3 decoder itself and does the file IO,
+     * decoding and resampling in its own PSRAM stacked task. */
+    esp_asp_cfg_t cfg = {
+        .out = {.cb = pcm_out_cb, .user_ctx = NULL},
+        .task_prio = MP3_ASP_PRIO,
+        .task_stack = MP3_ASP_STACK,
+        .task_core = 0,
+        .task_stack_in_ext = true,
+    };
+    esp_gmf_err_t gerr = esp_audio_simple_player_new(&cfg, &s_player);
+    if (gerr != ESP_GMF_ERR_OK) {
+        ESP_LOGE(TAG, "cannot create the ESP-GMF player: %d", (int)gerr);
+        s_player = NULL;
+        return ESP_ERR_NO_MEM;
     }
-    aerr = esp_audio_simple_dec_register_default();
-    if (aerr != ESP_AUDIO_ERR_OK) {
-        ESP_LOGW(TAG, "simple decoder registration returned %d", (int)aerr);
-    }
+    esp_audio_simple_player_set_event(s_player, asp_event_cb, NULL);
     if (sd_card_init() != ESP_OK) {
         ESP_LOGW(TAG, "SD card init failed: no local MP3 playback");
     }
@@ -888,7 +923,7 @@ esp_err_t mp3_player_start(void)
         s_task = NULL;
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "MP3 player ready (buffers + stack in PSRAM, %d KB stack)", MP3_TASK_STACK / 1024);
+    ESP_LOGI(TAG, "MP3 player ready (ESP-GMF esp_audio_simple_player, tasks + buffers in PSRAM)");
     return ESP_OK;
 }
 

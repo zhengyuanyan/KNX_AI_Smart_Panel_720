@@ -1,4 +1,25 @@
 dependencies:
+  espressif/cmake_utilities:
+    component_hash: 351350613ceafba240b761b4ea991e0f231ac7a9f59a9ee901f751bddc0bb18f
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.1'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 0.5.3
+  espressif/esp_asrc:
+    component_hash: 2c571d5c6648e78775c56bfcaf905781a3269939c11cd343c2b978596c11e08a
+    dependencies:
+    - name: espressif/esp_audio_effects
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~1.4
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.2.0
   espressif/esp_audio_codec:
     component_hash: 97643cfbc71e68b2bbf6aeaf91d1a5e385ece2accf94660710584c985dd3e1fc
     dependencies:
@@ -9,16 +30,48 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 2.7.0
-  espressif/esp_codec_dev:
-    component_hash: 4779f31a3ba3f9b38aee1afe6ccb9ba8f6108dc3a6e77d39d7d714e9a215371b
+  espressif/esp_audio_effects:
+    component_hash: fee5de9f83ff3bae36b43b022c2aaadbd8127040876c35931fb70b4fb481ef1e
     dependencies:
-    - name: idf
+    - name: espressif/gmf_fft
+      registry_url: https://components.espressif.com
       require: private
-      version: '>=4.0'
+      version: ~1.1
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.4.6
+  espressif/esp_audio_simple_player:
+    component_hash: e90128f8c0b5133925eb131c653e71d7ba2316bb4fb525842049f9564f8a50f0
+    dependencies:
+    - name: espressif/gmf_audio
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~1.2
+    - name: espressif/gmf_io
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~1.2
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.6.2
+    version: 1.2.0
+  espressif/esp_codec_dev:
+    component_hash: 4a9eec3f5f3b485cad783b05e7f4de66db84439bbedfea5c287c21512af1a03b
+    dependencies:
+    - name: espressif/usb_host_uac
+      registry_url: https://components.espressif.com
+      require: private
+      rules:
+      - if: target in [esp32s2, esp32s3, esp32s31, esp32p4, esp32h4]
+      version: ^1.5.0
+    - name: idf
+      require: private
+      version: '>=5.4.4,!=5.5.0,!=5.5.1,!=5.5.2'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 2.0.0-rc2
   espressif/esp_hosted:
     component_hash: 22b08509494d4465f0e2f91ee16973d76fe90d5a930fa3910b7a43615db001bf
     dependencies:
@@ -71,6 +124,114 @@ dependencies:
     - esp32h21
     - esp32p4
     version: 3.1.0
+  espressif/esp_muxer:
+    component_hash: fd0719e2d5210af61681b4e33e30124331545d2171fe0ab36741e5c9c71a3cbe
+    dependencies: []
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.2.5
+  espressif/gmf_audio:
+    component_hash: ad73ea38bbf0b17d7566844f4c4c7a51ac031f343d7b450e314ec309362f1aa8
+    dependencies:
+    - name: espressif/esp_asrc
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~1.2
+    - name: espressif/esp_audio_codec
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~2.7
+    - name: espressif/esp_audio_effects
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~1.4
+    - name: espressif/esp_muxer
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~1.2
+    - name: espressif/gmf_core
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~1.2
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.2.0
+  espressif/gmf_core:
+    component_hash: 6b10fcb859de2f4fb2d5ee74bb375576d54fcea9b8ac3fd89c82fe10607281ae
+    dependencies: []
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.2.0
+  espressif/gmf_fft:
+    component_hash: de42f5953b90989ca6588bacd69b0908c7265f4f1eaea8b1d3f163e705661bd4
+    dependencies: []
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.1.0
+  espressif/gmf_io:
+    component_hash: 1eb672ff58711b67ef8177a61df6a6621649ac7ec3702d75cda311aad7a2d4e1
+    dependencies:
+    - name: espressif/esp_codec_dev
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~2.0.0-beta1
+    - name: espressif/gmf_core
+      registry_url: https://components.espressif.com
+      require: private
+      version: ~1.2
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.2.0
+  espressif/usb:
+    component_hash: aea02ec226fdd661ab7fed4e760436e5409773f23a70a42127df97508040a379
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.5.3'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    targets:
+    - esp32s2
+    - esp32s3
+    - esp32s31
+    - esp32p4
+    - esp32h4
+    - linux
+    version: 1.7.0
+  espressif/usb_host_uac:
+    component_hash: ee6aded5deb8f74427331b7d78560c0f995715ced33d6e411b9b1af7662f05b3
+    dependencies:
+    - name: espressif/cmake_utilities
+      registry_url: https://components.espressif.com
+      require: private
+      version: 0.5.*
+    - name: idf
+      require: private
+      version: '>=5.0'
+    - name: espressif/usb
+      registry_url: https://components.espressif.com
+      require: public
+      rules:
+      - if: idf_version >=6.0
+      - if: target not in ["linux"]
+      version: ^1.0.0
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    targets:
+    - esp32s2
+    - esp32s3
+    - esp32s31
+    - esp32p4
+    - esp32h4
+    - linux
+    version: 1.5.1
   idf:
     source:
       type: idf
@@ -118,11 +279,12 @@ dependencies:
     version: 9.6.1
 direct_dependencies:
 - espressif/esp_audio_codec
+- espressif/esp_audio_simple_player
 - espressif/esp_codec_dev
 - espressif/esp_hosted
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: 24f5d2203f26817260bb0e0ec92cd7efd9dfd8d9a154cf9c5c8c6a780b9f711d
+manifest_hash: d4355bfdd27ad27aea86c250b1b0870cea1348604473e33d4e6d840e4fd2cbb6
 target: esp32p4
 version: 3.0.0

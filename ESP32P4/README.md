@@ -16,7 +16,7 @@
 │ wifi_hosted   协处理器 EN 电源 + Wi-Fi STA + 协处理器信息             │
 │ bt_audio      hosted BT + Bluedroid + A2DP Source + 提示音           │
 │ audio_manager 本机 ES8389 / 蓝牙 A2DP 输出路由（环形缓冲 + 重采样）    │
-│ mp3_player    SD 卡 MP3 解码播放（esp_audio_codec）                  │
+│ mp3_player    SD 卡 MP3 播放（ESP-GMF esp_audio_simple_player）      │
 │ panel_log     日志钩子：串口 / PSRAM 环形缓冲 → /sdcard/log          │
 │ font_storage  W25Q128 (LittleFS) 字库 + 天气动画；sys_storage 内部资源 │
 └──────┬───────────────┬──────────────┬──────────────┬──────────────┘
@@ -55,9 +55,9 @@
 | `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`）、PCM 源钩子（`bt_audio_set_pcm_source()`，音乐播放时由 audio_manager 供数据） |
 | `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放（SHUTDOWN 低 = 开）、MP3 音量与触控音量**各自独立**、功放使能开关 `board_es8389_set_amp_enabled()`（由设置里的「静音」控制，SHUTDOWN 不再随触摸/播放反复开关；不静音时 DAC 常驻 44.1 kHz 输出静音，功放输入始终是确定电平）、空闲/触控会话 `board_es8389_touch_open/write/close()`（codec 只在第一次使用时配置一次） |
 | `components/touch_sound` | 触控声音：播放 `/audio/touch_click.wav`（W25Q128 上，源文件 `resources/fs/audio/touch_click.wav`，44.1 kHz/16 bit/立体声 100 ms；缺失时回退 35 ms 合成音）；功放由设置里的「静音」开关统一控制（不再随触摸开关）；开关与音量存 NVS（`panel/touch_snd`、`panel/touch_vol`）。播放任务栈在 **PSRAM**，NVS 写入另起 2.5 KB 内部 RAM 小任务（写 flash 时 cache 关闭，PSRAM 栈不能碰） |
-| `components/sd_card` | SD 卡（**SDMMC slot 0、4 位**，标准 IDF SD 协议栈 `sdmmc_card_init()` + FatFs `ff_diskio_register_sdmmc()`，UTF-8 文件名，挂载点 `/sdcard`）：上电/断电顺序、信号线拉低、CD 检测、容量查询；`sdmmc_host_init()` 是单例（协处理器可能已经建过控制器），卸载时只摘掉 slot 0（`sdmmc_host_deinit_slot(0)`），**不会 deinit 整个控制器**（那会把 slot 1 的 SDIO 链路一起拆掉）；挂载失败 15 s 重试、每次插入最多 3 次（`SD_CARD_MAX_ATTEMPTS`），之后卡槽保持断电直到拔插或点「文件夹」；失败时打印实际文件系统类型（FAT 损坏 / exFAT / NTFS / 无）；**`sd_card_format()`** 用 `f_mkfs(FM_FAT32)` 重建分区表 + FAT32，然后断电重挂 |
+| `components/sd_card` | SD 卡（**SDMMC slot 0、4 位**，按 IDF 官方 `sd_card` 示例：`SDMMC_HOST_DEFAULT()` + `SDMMC_SLOT_CONFIG_DEFAULT()` + `esp_vfs_fat_sdmmc_mount()`，UTF-8 文件名，挂载点 `/sdcard`）：上电/断电顺序（LDO_VO4 + GPIO46 MOSFET）、信号线拉低、CD 检测；容量与剩余空间用 `esp_vfs_fat_info()`；`sdmmc_host_init()` 是单例（协处理器可能已经建过控制器），卸载时只摘掉 slot 0（`sdmmc_host_deinit_slot(0)`），**不会 deinit 整个控制器**（那会把 slot 1 的 SDIO 链路一起拆掉）；挂载失败 15 s 重试、每次插入最多 3 次（`SD_CARD_MAX_ATTEMPTS`），之后卡槽保持断电直到拔插或点「文件夹」；**`sd_card_format()`** 用官方的 `esp_vfs_fat_sdcard_format()` 重建 FAT（FAT 坏到挂不上时走 `esp_vfs_fat_sdmmc_mount(format_if_mount_failed=true)` 官方路径），不再自己写分区表/FAT |
 | `components/audio_manager` | 输出路由（本机 ES8389 / 蓝牙 A2DP）：单声道↔立体声、重采样到 44.1 kHz（蓝牙）、PSRAM 64 KB 环形缓冲给 A2DP 数据回调、音量（本机 = 寄存器，蓝牙 = 软件增益） |
-| `components/mp3_player` | SD 卡 MP3 播放（含 `CMD_FORMAT`：在播放任务里格式化卡后自动重新挂载并重扫）：扫描 `/sdcard/mp3` 与 `/sdcard`、ID3v2/ID3v1 标题与歌手、时长估算、`esp_audio_codec` 简单解码器逐帧解码播放、上一首/下一首/跳转/音量，状态经 `UI_EVENT_MUSIC` 通知界面；所有缓冲与任务栈在 PSRAM |
+| `components/mp3_player` | SD 卡 MP3 播放（含 `CMD_FORMAT`：在播放任务里格式化卡后自动重新挂载并重扫）：扫描 `/sdcard/mp3` 与 `/sdcard`、ID3v2/ID3v1 标题与歌手、时长估算；**解码播放用官方 `espressif/esp_audio_simple_player`（ESP-GMF，ESP-ADF v3 的播放引擎）**：`file:///sdcard/...mp3` URI → 文件 IO → `aud_dec`（MP3）→ 重采样/声道转换到 44.1 kHz 立体声 16 bit → PCM 回调写 `audio_manager`；上一首/下一首/暂停/继续/跳转/音量，状态经 `UI_EVENT_MUSIC` 通知界面；任务与缓冲在 PSRAM |
 | `components/panel_log` | 日志输出：`esp_log_set_vprintf()` 钩子把每条日志按两个开关分流——**串口日志**（USB 串口，默认开，量产后可关）、**本地日志**（PSRAM 32 KB 环形缓冲 → `panel_log` 任务每 500 ms 追加写入 `/sdcard/log/panel_N.log`，无 `log` 目录时自动创建，单文件 1 MB 轮转，`panel_1..8.log` 循环复用，最多占 8 MB；无卡时不写、缓冲满了整行丢弃并在文件里记一条丢弃说明）；开关存 NVS `panel/log_sd`、`panel/log_uart` |
 | `components/font_storage` | W25Q128 上的 LittleFS 卷（原始 lfs API + `esp_flash`，卷容量按芯片实际容量（16 MB）建立；容量与旧卷不符时自动格式化并重新灌入字库），开机把内部 `/littlefs/fonts`（字库）和 `/littlefs/weather`（天气 Lottie 动画，`.json`）同步到 W25Q128（每个目录各自一份大小 + CRC32 清单），提供按需读字形、`font_storage_open()` 读动画 JSON 与 `font_storage_write_file()` |
 | `components/resource_manager` | `font_manager.c`：把 W25Q128 注册成 LVGL 文件驱动 `L:`（按需读取字形），并给每个字体内置字形位图缓存（512 项 LRU，A8 mask 存 PSRAM） |
@@ -189,8 +189,13 @@
 * 音乐（`components/mp3_player` + `components/audio_manager`）：
   * 音源是 SD 卡上的 `*.mp3`（先扫 `/sdcard/mp3`，再扫 `/sdcard` 根目录，最多 64 首，
     文件名与 ID3 均为 UTF-8：`CONFIG_FATFS_API_ENCODING_UTF_8=y`）。
-  * 解码用 `espressif/esp_audio_codec` 2.7.0 的简单解码器（`esp_audio_simple_dec_*`），Kconfig 只打开
-    `AUDIO_DECODER_MP3_SUPPORT`，其它解码器/编码器全部关掉以省 flash（镜像体积约 2.9 MB，分区余量 31%）。
+  * 解码播放用官方 **`espressif/esp_audio_simple_player` 1.2.0**（ESP-GMF，ESP-ADF v3 的播放管线；
+    依赖 `gmf_core` / `gmf_audio` / `gmf_io` / `esp_audio_codec` 2.7.0 / `esp_audio_effects` / `esp_asrc` /
+    `esp_muxer`，一并由组件管理器安装）：`esp_audio_simple_player_run(handle, "file:///sdcard/mp3/x.mp3", NULL)`
+    起管线（`io_file` → `aud_dec` → `aud_rate_cvt` → `aud_ch_cvt`），PCM 经 `cfg.out.cb` 回调交给
+    `audio_manager_write()`；Kconfig 只保留 MP3 解码（`AUDIO_DECODER_MP3_SUPPORT`），并把
+    `AUDIO_SIMPLE_PLAYER_RESAMPLE_DEST_RATE=44100`、`ESP_AUDIO_SIMPLE_PLAYER_CH_CVT_EN=y` 打开，
+    所以回调里永远是 44.1 kHz 立体声 16 bit；HTTP / embed flash IO 关掉省 flash。
   * 输出两路：本机（ES8389 + TC8002D，`board_es8389`）或蓝牙 A2DP 音箱（`bt_audio`）。
     功放 TC8002D 只在**本机发声**时打开：`board_es8389_open()` 把 SHUTDOWN 拉低、`board_es8389_close()`
     拉高；播蓝牙时本机通路不打开，功放保持关断（闲置时同样关断，避免底噪与耗电）。
@@ -198,10 +203,13 @@
     阻塞写 I2S（写入节拍自然限速解码）；蓝牙则转换声道 + 线性插值重采样到 44.1 kHz，
     写入 64 KB PSRAM 环形缓冲（`xStreamBufferCreateWithCaps`），由 `bt_audio_a2d_data_cb` 通过
     `bt_audio_set_pcm_source()` 钩子每帧取走（不足部分补静音），音量在那里做平方曲线软件增益。
-  * 暂停时不写 PCM（蓝牙环自然放空静音），跳转按「字节比例 × 时长」定位后 `esp_audio_simple_dec_reset()`；
-    一首放完自动接下一首；播放中蓝牙音箱断开/切换输出会自动回落到本机。
-  * 缓冲全部在 PSRAM：解码输入 4 KB + PCM 8 KB（可扩容）、`audio_manager` 转换缓冲 2×32 KB、
-    环形缓冲 64 KB、曲目表 ~10 KB、`mp3_player` 任务栈 12 KB。
+  * 暂停/继续 = `esp_audio_simple_player_pause()/resume()`（GMF 任务挂起，不再回调 PCM）；
+    跳转 = 暂停管线 → `esp_gmf_pipeline_seek()` 把文件定位到「字节比例 × 时长」→ 复位解码器
+    （`esp_gmf_element_process_reset`）→ 继续；一首放完（`ESP_ASP_STATE_FINISHED`）自动接下一首，
+    坏文件连续 4 次后停；播放中蓝牙音箱断开/切换输出会自动回落到本机。
+  * 缓冲全部在 PSRAM：GMF 管线（元素/IO/端口缓冲，`esp_gmf_oal_malloc` 在开了
+    `CONFIG_SPIRAM_BOOT_INIT` 时一律走 PSRAM）、`audio_manager` 转换缓冲 2×32 KB、
+    环形缓冲 64 KB、曲目表 ~10 KB、`mp3_player` 任务栈 12 KB、GMF 管线任务栈 12 KB（`task_stack_in_ext`）。
 * 蓝牙：hosted BT（`CONFIG_BT_CONTROLLER_DISABLED=y`，控制器在协处理器上），P4 上跑 Bluedroid +
   A2DP Source + AVRCP；`A2DP profile ready` 之后才发起连接；已配对设备直接 paging，**开机不再自动做 inquiry 扫描**（协处理器在 Wi-Fi 同时在线的负载会把 ESP-Hosted 的 SDIO 链路拖垮，`eh_host_port_restart_host()` 直接 `abort()` 导致面板重启；要配对时在 设置 → 网络 → 蓝牙 里点扫描）；
   连接成功播放提示音（W25Q128 `/audio/tone.wav`，一次后静音）。
@@ -225,7 +233,8 @@
 | `lvgl`（core 1，优先级 5） | 32 KB，**PSRAM** | `xTaskCreatePinnedToCoreWithCaps()`；失败回退内部 RAM。天气卡片的 Lottie 动画在 LVGL Locker 内由 ThorVG 解析 + 光栅化，需要比普通控件深得多的栈（12 KB 时加载动画会 `Stack protection fault`） |
 | `knx_stack`（优先级 5） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`，自删用 `vTaskDeleteWithCaps()` |
 | `weather`（优先级 3） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`；HTTPS 请求与 JSON 解析，不占 UI 任务时间 |
-| `mp3_player`（优先级 4，低于 LVGL 任务） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`；SD 卡探测/挂载、MP3 解码与播放、命令队列（播放/暂停/上一首/下一首/跳转/重扫） |
+| `mp3_player`（优先级 4，低于 LVGL 任务） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`；SD 卡探测/挂载、命令队列（播放/暂停/上一首/下一首/跳转/重扫）、轮询 GMF 播放器状态 |
+| `mp3_player` 里的 GMF 管线任务（优先级 4） | 12 KB，**PSRAM** | `esp_audio_simple_player_new()` 创建（`task_stack_in_ext`）；跑 `io_file → aud_dec → aud_rate_cvt → aud_ch_cvt`，PCM 回调里写 `audio_manager`（I2S 阻塞写给出实时节拍） |
 | `touch_snd`（优先级 4） | 4 KB，**PSRAM** | `xTaskCreateWithCaps()`；播触控提示音（`board_es8389_touch_open/write`，空闲 500 ms 后关断功放） |
 | `touch_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做触控声音开关/音量的 NVS 写入（内部 RAM 栈才能碰 flash） |
 | `panel_log`（优先级 2） | 6 KB，**PSRAM** | `xTaskCreateWithCaps()`；每 500 ms 把 PSRAM 环形缓冲里的日志追加写入 `/sdcard/log/panel_N.log`（写卡不关 flash cache，PSRAM 栈安全） |
@@ -297,8 +306,10 @@ python tools\build_littlefs.py --src resources\fs --output resources\littlefs.bi
 ```
 
 首次构建会由 `main/idf_component.yml` 与各组件的 `idf_component.yml` 拉取 `lvgl/lvgl` 9.6.1、
-`joltwallet/littlefs` 1.23.4、`espressif/esp_hosted` 3.1.0、`espressif/esp_codec_dev` 1.6.2（ES8389）、
-`espressif/esp_audio_codec` 2.7.0（MP3 解码）到 `managed_components/`（已在 `.gitignore` 中）。
+`joltwallet/littlefs` 1.23.4、`espressif/esp_hosted` 3.1.0、`espressif/esp_codec_dev` 2.0.0-rc2（ES8389）、
+`espressif/esp_audio_simple_player` 1.2.0（MP3 播放，带 `gmf_core` / `gmf_audio` / `gmf_io` /
+`esp_audio_codec` 2.7.0 / `esp_audio_effects` / `esp_asrc` / `esp_muxer`）到 `managed_components/`
+（已在 `.gitignore` 中）。
 
 烧录（ESP32-P4 USB-Serial/JTAG，示例 COM6，`sdkconfig.defaults` 已把 flash 设为 32 MB）：
 
@@ -325,7 +336,7 @@ ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `
 | Board: W25Q128 | `BOARD_W25Q128_CS/MOSI/CLK/MISO/WP/HOLD_GPIO`、`BOARD_W25Q128_SPI_FREQ_MHZ`、`BOARD_W25Q128_FAST_READ` |
 | Board: ES8389 | `BOARD_ES8389_I2C_PORT`、`_I2C_SDA_GPIO`（19）、`_I2C_SCL_GPIO`（18）、`_MCLK_GPIO`（17）、`_SCLK_GPIO`（16）、`_DSDIN_GPIO`（15）、`_LRCK_GPIO`（14）、`_PA_SHUTDOWN_GPIO`（20）、`_PA_SHUTDOWN_LEVEL`（0 = 低电平开功放） |
 | Board: SD card | `SD_CARD_CLK/CMD_GPIO`（43/44）、`SD_CARD_D0..D3_GPIO`（39/40/41/42）、`SD_CARD_CD_GPIO`（45）+ `_CD_ACTIVE_LOW`、`SD_CARD_PWR_LDO`（4）+ `_PWR_LDO_MV`（3300）、`SD_CARD_PWR_EN_GPIO`（46）+ `_PWR_EN_LEVEL`（**0 = 低电平供电**，实测 GPIO46 低 = 卡上电）、`SD_CARD_MAX_FREQ_KHZ`（4000，**上限 8000**）、`SD_CARD_INTERNAL_PULLUP` |
-| Audio codec | `CODEC_ES8389_SUPPORT=y`，其余 `CODEC_*_SUPPORT=n`；`AUDIO_DECODER_MP3_SUPPORT=y`，其余 `AUDIO_DECODER_*` / `AUDIO_SIMPLE_DEC_*` / `AUDIO_ENCODER_*` 全关；`FATFS_API_ENCODING_UTF_8=y` |
+| Audio codec | `CODEC_ES8389_SUPPORT=y`，其余 `CODEC_*_SUPPORT=n`；`AUDIO_DECODER_MP3_SUPPORT=y`，其余 `AUDIO_DECODER_*` / `AUDIO_SIMPLE_DEC_*` / `AUDIO_ENCODER_*` 全关；ESP-GMF 播放器：`ESP_AUDIO_SIMPLE_PLAYER_FILE_EN=y`、`..._HTTP_EN=n`、`..._EMBED_FLASH_EN=n`、`ESP_AUDIO_SIMPLE_PLAYER_RESAMPLE_EN=y` + `AUDIO_SIMPLE_PLAYER_RESAMPLE_DEST_RATE=44100`、`ESP_AUDIO_SIMPLE_PLAYER_CH_CVT_EN=y` + `AUDIO_SIMPLE_PLAYER_CH_CVT_DEST=2`、`..._BIT_CVT_EN=n`；`FATFS_API_ENCODING_UTF_8=y` |
 | KNX Service | `KNX_TPUART_CHIP_NCN5120` / `KNX_TPUART_CHIP_TPUART2`、`KNX_TPUART_UART_PORT`、`KNX_TPUART_TX/RX/SAVE_GPIO`、`KNX_PROG_BUTTON_GPIO`、`KNX_PROG_LED_GPIO`、`KNX_EEPROM_PATH` |
 | UI Core | `UI_DISPLAY_ROTATION_0/90/180/270`（默认 180） |
 | Wi-Fi | `WIFI_HOSTED_SSID`/`PASSWORD`（默认空，通过界面设置）、`WIFI_HOSTED_MAX_RETRY` |

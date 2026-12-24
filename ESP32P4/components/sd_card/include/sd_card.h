@@ -43,14 +43,16 @@ void sd_card_unmount(void);
  * (the user asked for it, e.g. by tapping 文件夹). */
 void sd_card_retry_reset(void);
 
-/* Erases the card and writes a fresh FAT32 filesystem (partition table + one
- * volume, two FATs), then mounts it. Writes exactly the same blocks FatFs's
- * f_mkfs() produces, nothing else - normal operation stays read-only. Blocks
- * for as long as the card needs (tens of seconds for a large card), so it must
- * run from a worker task, not from the UI. */
+/* Erases the card and writes a fresh FAT filesystem with the official
+ * esp_vfs_fat_sdcard_format() (it unmounts the volume, formats and mounts it
+ * back); a card whose FAT is too damaged to mount is mounted once with
+ * format_if_mount_failed set instead, which is the official repair flow of
+ * esp_vfs_fat_sdmmc_mount(). Blocks the caller for as long as the card needs
+ * (tens of seconds for a large card), so it must run from a worker task, not
+ * from the UI. */
 esp_err_t sd_card_format(void);
 
-/* FatFS capacity of the mounted card (0 when not mounted). */
+/* Capacity of the mounted card from esp_vfs_fat_info() (0 when not mounted). */
 uint32_t sd_card_size_mb(void);
 uint32_t sd_card_free_mb(void);
 

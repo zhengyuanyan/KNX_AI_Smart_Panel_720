@@ -11,9 +11,11 @@
  *   mp3_player_refresh() is called)
  *   mp3_player_get_track() / position / duration / state -> UI polling
  *
- * Decoding uses espressif/esp_audio_codec (MP3 simple decoder). All buffers,
- * the track list and the task stack live in PSRAM. State changes are announced
- * with a UI_EVENT_MUSIC event. */
+ * Playback is done by the official ESP-GMF player of Espressif
+ * (espressif/esp_audio_simple_player, the playback engine of ESP-ADF v3): file
+ * IO + MP3 decoder + resampling to 44.1 kHz stereo 16 bit, its PCM callback
+ * feeds audio_manager. All buffers, the track list and the task stacks live in
+ * PSRAM. State changes are announced with a UI_EVENT_MUSIC event. */
 #pragma once
 
 #include <stdbool.h>

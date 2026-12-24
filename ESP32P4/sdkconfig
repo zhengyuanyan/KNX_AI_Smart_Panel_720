@@ -4837,6 +4837,23 @@ CONFIG_WL_SECTOR_SIZE=4096
 # end of Wear Levelling
 
 #
+# CMake Utilities
+#
+# default:
+# CONFIG_CU_RELINKER_ENABLE is not set
+# default:
+# CONFIG_CU_DIAGNOSTICS_COLOR_NEVER is not set
+# default:
+CONFIG_CU_DIAGNOSTICS_COLOR_ALWAYS=y
+# default:
+# CONFIG_CU_DIAGNOSTICS_COLOR_AUTO is not set
+# default:
+# CONFIG_CU_GCC_LTO_ENABLE is not set
+# default:
+# CONFIG_CU_GCC_STRING_1BYTE_ALIGN is not set
+# end of CMake Utilities
+
+#
 # Audio Codec Configuration
 #
 
@@ -4890,10 +4907,36 @@ CONFIG_AUDIO_DECODER_MP3_SUPPORT=y
 # end of Audio Codec Configuration
 
 #
+# Audio Effects Configuration
+#
+# end of Audio Effects Configuration
+
+#
+# ESP Audio Simple Player
+#
+
+#
+# Audio Simple Player IO Stream
+#
+# CONFIG_ESP_AUDIO_SIMPLE_PLAYER_HTTP_EN is not set
+CONFIG_ESP_AUDIO_SIMPLE_PLAYER_FILE_EN=y
+# CONFIG_ESP_AUDIO_SIMPLE_PLAYER_EMBED_FLASH_EN is not set
+# end of Audio Simple Player IO Stream
+
+#
+# Audio Simple Player Filters
+#
+CONFIG_ESP_AUDIO_SIMPLE_PLAYER_RESAMPLE_EN=y
+CONFIG_AUDIO_SIMPLE_PLAYER_RESAMPLE_DEST_RATE=44100
+CONFIG_ESP_AUDIO_SIMPLE_PLAYER_CH_CVT_EN=y
+CONFIG_AUDIO_SIMPLE_PLAYER_CH_CVT_DEST=2
+# CONFIG_ESP_AUDIO_SIMPLE_PLAYER_BIT_CVT_EN is not set
+# end of Audio Simple Player Filters
+# end of ESP Audio Simple Player
+
+#
 # Audio Codec Device Configuration
 #
-# default:
-# CONFIG_CODEC_I2C_BACKWARD_COMPATIBLE is not set
 # CONFIG_CODEC_ES8311_SUPPORT is not set
 # CONFIG_CODEC_ES7210_SUPPORT is not set
 # CONFIG_CODEC_ES7243_SUPPORT is not set
@@ -4910,6 +4953,8 @@ CONFIG_CODEC_ES8389_SUPPORT=y
 # CONFIG_CODEC_CJC8910_SUPPORT is not set
 # default:
 # CONFIG_CODEC_DUMMY_SUPPORT is not set
+# default:
+# CONFIG_CODEC_UAC_SUPPORT is not set
 # default:
 # CONFIG_CODEC_DATA_ADC_SUPPORT is not set
 # end of Audio Codec Device Configuration
@@ -5315,6 +5360,105 @@ CONFIG_ESP_HOSTED_HOST_USB_RNDIS_MANIFEST=0
 CONFIG_ESP_HOSTED_HOST_USB_CHERRYUSB_MANIFEST=0
 # default:
 CONFIG_ESP_HOSTED_CP_TINYUSB_MANIFEST=0
+
+#
+# ESP_Muxer Configuration
+#
+# default:
+CONFIG_ESP_MUXER_MP4_SUPPORT=y
+# default:
+CONFIG_ESP_MUXER_TS_SUPPORT=y
+# default:
+CONFIG_ESP_MUXER_OGG_SUPPORT=y
+# default:
+CONFIG_ESP_MUXER_WAV_SUPPORT=y
+# default:
+CONFIG_ESP_MUXER_FLV_SUPPORT=y
+# default:
+CONFIG_ESP_MUXER_CAF_SUPPORT=y
+# default:
+CONFIG_ESP_MUXER_AVI_SUPPORT=y
+# end of ESP_Muxer Configuration
+
+#
+# GMF FFT Configuration
+#
+# end of GMF FFT Configuration
+
+#
+# USB-OTG
+#
+# default:
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=256
+# default:
+CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_PER_CLIENT=y
+# default:
+# CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS is not set
+# default:
+CONFIG_USB_HOST_HW_BUFFER_BIAS_BALANCED=y
+# default:
+# CONFIG_USB_HOST_HW_BUFFER_BIAS_IN is not set
+# default:
+# CONFIG_USB_HOST_HW_BUFFER_BIAS_PERIODIC_OUT is not set
+
+#
+# Hub Driver Configuration
+#
+
+#
+# Root Port configuration
+#
+# default:
+CONFIG_USB_HOST_DEBOUNCE_DELAY_MS=250
+# default:
+CONFIG_USB_HOST_RESET_HOLD_MS=30
+# default:
+CONFIG_USB_HOST_RESET_RECOVERY_MS=30
+# default:
+CONFIG_USB_HOST_SET_ADDR_RECOVERY_MS=10
+# default:
+CONFIG_USB_HOST_RESUME_HOLD_MS=30
+# default:
+CONFIG_USB_HOST_RESUME_RECOVERY_MS=20
+# default:
+CONFIG_USB_HOST_SUSPEND_ENTRY_MS=20
+# end of Root Port configuration
+
+# default:
+# CONFIG_USB_HOST_HUBS_SUPPORTED is not set
+# end of Hub Driver Configuration
+
+#
+# Power management
+#
+# end of Power management
+
+# default:
+# CONFIG_USB_HOST_ISR_HANDLER_IN_IRAM is not set
+# default:
+# CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK is not set
+# default:
+# CONFIG_USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM is not set
+# default:
+CONFIG_USB_OTG_SUPPORTED=y
+# end of USB-OTG
+
+#
+# USB Host UAC
+#
+# default:
+# CONFIG_UAC_PRINTF_CONFIGURATION_DESCRIPTOR is not set
+# default:
+CONFIG_UAC_DEV_ADDR_LIST_MAX=6
+# default:
+CONFIG_UAC_FREQ_NUM_MAX=4
+# default:
+CONFIG_UAC_NUM_ISOC_URBS=3
+# default:
+CONFIG_UAC_NUM_PACKETS_PER_URB=3
+# default:
+CONFIG_UAC_RINGBUF_SAFE_DELETE_WAITING_MS=50
+# end of USB Host UAC
 
 #
 # LittleFS

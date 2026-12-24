@@ -1,48 +1,44 @@
 /* SD card of the ESP32-P4 panel, see sd_card.h.
  *
- * The card runs on the SDMMC host peripheral of the P4 (slot 0, 4 bit, the
- * native SDMMC pins of the chip: CLK GPIO43, CMD GPIO44, D0..D3 GPIO39..42)
- * exactly like the ESP-IDF sd_card / sdmmc example: `sdmmc_host_t` +
- * `sdmmc_slot_config_t` + `esp_vfs_fat_sdmmc_mount()`, FAT filesystem at
- * SD_CARD_MOUNT_POINT.
+ * The card runs on the SDMMC host peripheral of the P4, following the official
+ * ESP-IDF sd_card example: `SDMMC_HOST_DEFAULT()` + `SDMMC_SLOT_CONFIG_DEFAULT()`
+ * + `esp_vfs_fat_sdmmc_mount()`, FAT filesystem at SD_CARD_MOUNT_POINT
+ * (slot 0, 4 bit, the native SDMMC pins of the chip: CLK GPIO43, CMD GPIO44,
+ * D0..D3 GPIO39..42). Erasing / re-creating the filesystem uses the official
+ * `esp_vfs_fat_sdcard_format()` and capacity comes from `esp_vfs_fat_info()`.
  *
- * Two differences to the plain example, both because slot 1 of the same SDMMC
- * controller carries the ESP-Hosted SDIO link to the ESP32-PICO-D4
- * co-processor (Wi-Fi + Bluetooth):
- *   - the example's host init/deinit are replaced by no-ops. They create and
- *     destroy the controller, which would tear down the co-processor's slot;
- *     sdmmc_host_init() is a singleton and is called here once instead, and
- *     unmounting only removes slot 0.
- *   - the two slots have their own card clock divider, but the host divider,
+ * Board specifics on top of the example:
+ *   - Socket power: the SDMMC IO domain (VDD_IO_5, pin 85) is fed by the
+ *     internal LDO_VO4 and the card's own VDD comes from that rail through the
+ *     MOSFET on GPIO46 (low = powered). LDO_VO4 is acquired once at start-up
+ *     and stays on, GPIO46 switches the card. While the supply is off every
+ *     card line is driven low (pins_park()): otherwise the card is fed through
+ *     its ESD protection diodes and left half-powered, which is what made cards
+ *     unreadable.
+ *   - Card detect is the board's own CD pin (GPIO45, low = card inserted).
+ *   - Slot 1 of the same SDMMC controller carries the ESP-Hosted SDIO link to
+ *     the ESP32-PICO-D4 co-processor (Wi-Fi + Bluetooth), so the host
+ *     init/deinit of the example (which create and destroy the whole
+ *     controller) are no-ops here: sdmmc_host_init() is a singleton and is
+ *     called once by hand, unmounting only removes slot 0.
+ *   - The two slots have their own card clock divider, but the host divider,
  *     the clock source and the data timeout belong to the controller
  *     (sd_host_slot_get_clk_dividers() in components/esp_driver_sdmmc). 4 MHz on
  *     slot 1 (CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ) is host_div 2 / card_div 10,
  *     and the card runs at 4 MHz as well (same divider pair). The driver
  *     identifies a card at 400 kHz, which is another host divider (10): the
- *     4 MHz clock is set again right after the mount attempt, so the SDIO slot
- *     is not left on the slow divider. Keep CONFIG_SD_CARD_MAX_FREQ_KHZ at or
+ *     4 MHz clock is set again after every mount attempt, so the SDIO slot is
+ *     not left on the slow divider. Keep CONFIG_SD_CARD_MAX_FREQ_KHZ at or
  *     below 8 MHz, above that the driver picks yet another divider for the card.
- *
- * Socket power: the SDMMC IO domain (VDD_IO_5, pin 85) is fed by the internal
- * LDO_VO4 and the card's own VDD comes from that rail through the MOSFET that
- * GPIO46 switches (low = powered). LDO_VO4 is acquired once at start-up and
- * stays on, GPIO46 switches the card. While the supply is off every card line
- * is driven low (pins_park()): otherwise the card is fed through its ESD
- * protection diodes and left half-powered, which is what made cards unreadable.
  */
-#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
 #include "driver/sdmmc_host.h"
 #include "sdmmc_cmd.h"
-#include "esp_heap_caps.h"
 #include "esp_ldo_regulator.h"
 #include "esp_log.h"
-#include "ff.h"
-#include "diskio_impl.h"
-#include "diskio_sdmmc.h"
 #include "esp_vfs_fat.h"
 #include "sd_card.h"
 
@@ -56,16 +52,12 @@ static const char *TAG = "sd_card";
  * and the next insertion starts a fresh try. */
 #define SD_CARD_RETRY_MS        15000
 #define SD_CARD_MAX_ATTEMPTS    3
-#define SD_CARD_PWR_SETTLE_MS   250  /* supply on -> card ready for CMD0 */
-#define SD_CARD_PWR_OFF_MS      120  /* supply off -> card fully discharged */
+#define SD_CARD_PWR_SETTLE_MS   250 /* supply on -> card ready for CMD0 */
+#define SD_CARD_PWR_OFF_MS      120 /* supply off -> card fully discharged */
 #define SD_CARD_DATA_CLOCK_KHZ  CONFIG_SD_CARD_MAX_FREQ_KHZ
 #define SD_CARD_BUS_WIDTH       4
 #define SD_CARD_MOUNT_MAX_FILES 4
 #define SD_CARD_ALLOC_UNIT      16 * 1024
-#define SD_CARD_SECTOR_SIZE     512
-#define SD_CARD_DRIVE           "0:" /* FatFs drive of the card */
-#define SD_CARD_PDRV            0    /* physical drive registered with FatFs */
-#define SD_CARD_FORMAT_WORK     4096 /* FatFs work buffer while formatting */
 #define STRINGIFY(x)            #x
 #define XSTRINGIFY(x)           STRINGIFY(x)
 
@@ -143,9 +135,9 @@ static void pins_park(bool park)
     }
 }
 
-/* Switches the socket supply off in the safe order: lines low first, then the
- * rail down. Takes the card out of the SDMMC controller's slot first, otherwise
- * the peripheral would keep driving the pads. */
+/* Switches the socket supply off in the safe order: slot released, lines low,
+ * then the rail down. Releasing the slot first, otherwise the peripheral keeps
+ * driving the pads. */
 static void power_off_clean(void)
 {
     if (s_slot_up) {
@@ -232,9 +224,10 @@ static void socket_on(void)
     vTaskDelay(pdMS_TO_TICKS(SD_CARD_PWR_SETTLE_MS)); /* supply + card power-on reset */
 }
 
-/* Powers the card and mounts its FAT filesystem (the example's
- * esp_vfs_fat_sdmmc_mount() with the two shared-controller adjustments above). */
-static esp_err_t card_open(void)
+/* Powers the card and mounts its FAT filesystem: the official
+ * esp_vfs_fat_sdmmc_mount() with the shared-controller adjustments above.
+ * `format_if_mount_failed` is only set for the repair path of sd_card_format(). */
+static esp_err_t card_mount(bool format_if_mount_failed)
 {
     socket_on();
 
@@ -244,11 +237,12 @@ static esp_err_t card_open(void)
         power_off_clean();
         return err;
     }
+    s_slot_up = true; /* the mount registers slot 0 on the controller */
 
     sdmmc_host_t host = host_config();
     sdmmc_slot_config_t slot = slot_config();
     esp_vfs_fat_sdmmc_mount_config_t mount_config = {
-        .format_if_mount_failed = false,
+        .format_if_mount_failed = format_if_mount_failed,
         .max_files = SD_CARD_MOUNT_MAX_FILES,
         .allocation_unit_size = SD_CARD_ALLOC_UNIT,
     };
@@ -256,7 +250,6 @@ static esp_err_t card_open(void)
     err = esp_vfs_fat_sdmmc_mount(SD_CARD_MOUNT_POINT, &host, &slot, &mount_config, &s_card);
     if (err != ESP_OK) {
         s_card = NULL;
-        s_slot_up = true; /* the mount added slot 0 before it gave up */
         if (err == ESP_FAIL) {
             ESP_LOGW(TAG, "the card cannot be read as FAT: tap 格式化 on the music card (or format it as "
                           "FAT32 on a PC)");
@@ -267,63 +260,14 @@ static esp_err_t card_open(void)
         power_off_clean();
         return err;
     }
-    s_slot_up = true;
     restore_data_clock();
     return ESP_OK;
 }
 
-static void card_close(void)
+static void card_unmount(void)
 {
     if (s_card != NULL) {
         esp_vfs_fat_sdcard_unmount(SD_CARD_MOUNT_POINT, s_card); /* frees the card struct */
-        s_card = NULL;
-    }
-    power_off_clean();
-}
-
-/* Opens the card without a filesystem: the FAT on it may be exactly what is
- * broken, and then it cannot be mounted first (used by sd_card_format()). */
-static esp_err_t card_open_raw(void)
-{
-    socket_on();
-
-    esp_err_t err = sdmmc_host_init();
-    if (err == ESP_OK) {
-        sdmmc_slot_config_t slot = slot_config();
-        err = sdmmc_host_init_slot(SDMMC_HOST_SLOT_0, &slot);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "SDMMC slot 0: %s", esp_err_to_name(err));
-        }
-    }
-    if (err != ESP_OK) {
-        power_off_clean();
-        return err;
-    }
-    s_slot_up = true;
-
-    sdmmc_host_t host = host_config();
-    s_card = calloc(1, sizeof(*s_card));
-    if (s_card == NULL) {
-        power_off_clean();
-        return ESP_ERR_NO_MEM;
-    }
-    err = sdmmc_card_init(&host, s_card);
-    restore_data_clock();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "SD card init failed: %s", esp_err_to_name(err));
-        free(s_card);
-        s_card = NULL;
-        power_off_clean();
-        return err;
-    }
-    return ESP_OK;
-}
-
-static void card_close_raw(void)
-{
-    if (s_card != NULL) {
-        sdmmc_card_deinit(s_card);
-        free(s_card);
         s_card = NULL;
     }
     power_off_clean();
@@ -414,7 +358,7 @@ esp_err_t sd_card_mount(void)
         return ESP_ERR_TIMEOUT; /* still waiting for the next probe */
     }
 
-    esp_err_t err = card_open();
+    esp_err_t err = card_mount(false);
     if (err == ESP_OK) {
         s_fail_count = 0;
         s_gave_up = false;
@@ -461,9 +405,12 @@ void sd_card_retry_reset(void)
     s_next_try = 0;
 }
 
-/* Writes a fresh FAT32 filesystem to the card (partition table + one volume,
- * two FATs) and mounts it. Blocks the calling task for the whole write; the
- * panel runs it from the MP3 player task, not from the UI task. */
+/* Formats the mounted card with the official esp_vfs_fat_sdcard_format() (it
+ * unmounts the volume, writes a fresh FAT and mounts it back). Blocks the
+ * calling task for the whole write; the panel runs it from the MP3 player task,
+ * not from the UI task. When the card cannot be mounted at all (FAT too
+ * damaged) the official "format if mount failed" flow of
+ * esp_vfs_fat_sdmmc_mount() writes a fresh filesystem instead. */
 esp_err_t sd_card_format(void)
 {
     if (sd_card_init() != ESP_OK) {
@@ -472,48 +419,34 @@ esp_err_t sd_card_format(void)
     if (!sd_card_is_present()) {
         return ESP_ERR_NOT_FOUND;
     }
-    if (s_mounted) {
-        card_close(); /* unmount, power off: the FAT is rewritten from scratch */
+    if (!s_mounted) {
+        sd_card_retry_reset();
+        esp_err_t err = sd_card_mount();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "card cannot be mounted (%s): creating a new filesystem", esp_err_to_name(err));
+            esp_err_t ferr = card_mount(true);
+            if (ferr != ESP_OK) {
+                ESP_LOGE(TAG, "format failed: %s", esp_err_to_name(ferr));
+                return ferr;
+            }
+            s_mounted = true;
+            s_fail_count = 0;
+            s_gave_up = false;
+            ESP_LOGI(TAG, "SD card formatted and mounted at %s: %u MB free", SD_CARD_MOUNT_POINT,
+                     (unsigned)sd_card_free_mb());
+            return ESP_OK;
+        }
+    }
+    ESP_LOGI(TAG, "formatting the card as FAT (%u MB), this takes a while ...",
+             (unsigned)sd_card_size_mb());
+    esp_err_t err = esp_vfs_fat_sdcard_format(SD_CARD_MOUNT_POINT, s_card);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_vfs_fat_sdcard_format failed: %s", esp_err_to_name(err));
+        /* the volume is gone after a failed format: cut the power and start over */
+        card_unmount();
         s_mounted = false;
-    }
-
-    esp_err_t err = card_open_raw();
-    if (err != ESP_OK) {
         return err;
     }
-
-    uint8_t *work = heap_caps_malloc(SD_CARD_FORMAT_WORK, MALLOC_CAP_8BIT);
-    if (work == NULL) {
-        card_close_raw();
-        return ESP_ERR_NO_MEM;
-    }
-    ESP_LOGI(TAG, "formatting the card as FAT32 (%u MB), this takes a while ...",
-             (unsigned)((uint64_t)s_card->csd.capacity * s_card->csd.sector_size / (1024 * 1024)));
-    ff_diskio_register_sdmmc(SD_CARD_PDRV, s_card);
-    MKFS_PARM opt = {.fmt = FM_FAT32, .n_fat = 2, .align = 0, .n_root = 0, .au_size = 0};
-    FRESULT fr = f_mkfs(SD_CARD_DRIVE, &opt, work, SD_CARD_FORMAT_WORK);
-    if (fr != FR_OK) {
-        /* Cards below ~33 MB cannot hold FAT32. */
-        opt.fmt = FM_ANY;
-        fr = f_mkfs(SD_CARD_DRIVE, &opt, work, SD_CARD_FORMAT_WORK);
-    }
-    free(work);
-    ff_diskio_unregister(SD_CARD_PDRV);
-    card_close_raw();
-    if (fr != FR_OK) {
-        ESP_LOGE(TAG, "f_mkfs failed: %d", (int)fr);
-        return ESP_FAIL;
-    }
-
-    /* The card was re-partitioned: power it up again and mount the result. */
-    err = card_open();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "the formatted card cannot be mounted: %s", esp_err_to_name(err));
-        return err;
-    }
-    s_mounted = true;
-    s_fail_count = 0;
-    s_gave_up = false;
     ESP_LOGI(TAG, "SD card formatted and mounted at %s: %u MB free", SD_CARD_MOUNT_POINT,
              (unsigned)sd_card_free_mb());
     return ESP_OK;
@@ -524,7 +457,7 @@ void sd_card_unmount(void)
     if (!s_mounted) {
         return;
     }
-    card_close(); /* lines low, slot released, then the supply off: no half-powered card */
+    card_unmount(); /* lines low, slot released, then the supply off: no half-powered card */
     sd_card_retry_reset();
     s_mounted = false;
     ESP_LOGI(TAG, "SD card unmounted (socket power off)");
@@ -532,20 +465,19 @@ void sd_card_unmount(void)
 
 uint32_t sd_card_size_mb(void)
 {
-    if (!s_mounted || s_card == NULL) {
+    uint64_t total = 0;
+    uint64_t free_bytes = 0;
+    if (!s_mounted || esp_vfs_fat_info(SD_CARD_MOUNT_POINT, &total, &free_bytes) != ESP_OK) {
         return 0;
     }
-    return (uint32_t)((uint64_t)s_card->csd.capacity * s_card->csd.sector_size / (1024 * 1024));
+    return (uint32_t)(total / (1024 * 1024));
 }
 
 uint32_t sd_card_free_mb(void)
 {
-    if (!s_mounted) {
-        return 0;
-    }
     uint64_t total = 0;
     uint64_t free_bytes = 0;
-    if (esp_vfs_fat_info(SD_CARD_MOUNT_POINT, &total, &free_bytes) != ESP_OK) {
+    if (!s_mounted || esp_vfs_fat_info(SD_CARD_MOUNT_POINT, &total, &free_bytes) != ESP_OK) {
         return 0;
     }
     return (uint32_t)(free_bytes / (1024 * 1024));

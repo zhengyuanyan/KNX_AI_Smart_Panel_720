@@ -152,7 +152,6 @@ esp_err_t board_es8389_init(void)
     }
 
     audio_codec_i2c_cfg_t i2c_cfg = {
-        .port = CONFIG_BOARD_ES8389_I2C_PORT,
         .addr = ES8389_CODEC_DEFAULT_ADDR,
         .bus_handle = s_i2c_bus,
         .clock_speed_hz = ES8389_I2C_CLOCK_HZ,
@@ -167,22 +166,31 @@ esp_err_t board_es8389_init(void)
     es8389_codec_cfg_t codec_cfg = {
         .ctrl_if = s_ctrl_if,
         .gpio_if = s_gpio_if,
-        .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
+        /* ES8389 runs from its own PLL fed by SCLK: I2S slave, no external MCLK. */
+        .sys_cfg = {
+            .is_master = false,
+            .no_mclk = true,
+        },
+        .adc_cfg = {
+            .digital_mic = false,
+            .label = NULL,
+        },
+        .dac_cfg = {
+            .ref_enable = true, /* internal DAC reference signal */
+            .ref_dac_ch = -1,
+            .real_adc_data_ch = -1,
+            .headphone = AUDIO_HW_HEADPHONE_AUTO,
+        },
         /* The amplifier pin is driven by this file (board_es8389_pa_set()), the
          * codec driver leaves it alone. */
-        .pa_pin = -1,
-        .pa_reverted = false,
-        .master_mode = false,
-        .use_mclk = false, /* ES8389 runs from its own PLL fed by SCLK */
-        .digital_mic = false,
-        .invert_mclk = false,
-        .invert_sclk = false,
-        .hw_gain = {
-            .pa_voltage = 5.0,
-            .codec_dac_voltage = 3.3,
+        .pa_cfg = {
+            .pa_pin = -1,
+            .pa_active_low = false,
+            .hw_gain = {
+                .pa_voltage = 5.0,
+                .codec_dac_voltage = 3.3,
+            },
         },
-        .no_dac_ref = false,
-        .mclk_div = 256,
     };
     s_codec_if = es8389_codec_new(&codec_cfg);
     if (s_codec_if == NULL) {

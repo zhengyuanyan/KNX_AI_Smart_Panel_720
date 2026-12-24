@@ -1,3 +1,6 @@
 dependencies:
   idf: ">=5.4"
   espressif/esp_audio_codec: "^2.7.0"
+  # Official player of ESP-GMF (the playback engine of ESP-ADF v3): file IO +
+  # MP3 decoder + PCM callback.
+  espressif/esp_audio_simple_player: "~1.2"
