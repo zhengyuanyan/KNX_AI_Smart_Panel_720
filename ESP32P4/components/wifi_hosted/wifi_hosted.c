@@ -215,6 +215,27 @@ bool wifi_hosted_cp_info(wifi_hosted_cp_info_t *out)
     return s_cp_info.valid;
 }
 
+/* The SDIO wires to the co-processor are breakout wires, and the data CRC errors
+ * that end up killing the link happen while Wi-Fi traffic is flowing: give the
+ * bus pins the strongest drive the pad has. Esp-Hosted configures the pins when
+ * the transport is initialised, so this runs after esp_hosted_init() and before
+ * the first command. */
+static void cp_pins_drive_strength(void)
+{
+    const int pins[] = {
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK,
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD,
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0,
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1,
+    };
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
+        if (pins[i] >= 0) {
+            gpio_set_drive_capability((gpio_num_t)pins[i], GPIO_DRIVE_CAP_3);
+            gpio_pullup_en((gpio_num_t)pins[i]);
+        }
+    }
+}
+
 /* ESP-Hosted can only be initialised once per boot, and after a failed bring-up
  * its state machine stays in BRINGUP_FAILED for good (also esp_hosted_deinit()
  * does not come back once the transport is dead). A co-processor that does not
@@ -249,6 +270,7 @@ static esp_err_t cp_power_up(void)
 
     int rc = esp_hosted_init();
     if (rc == 0) {
+        cp_pins_drive_strength();
         rc = esp_hosted_connect_to_slave();
     }
     if (rc == 0) {
