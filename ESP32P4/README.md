@@ -17,6 +17,7 @@
 │ bt_audio      hosted BT + Bluedroid + A2DP Source + 提示音           │
 │ audio_manager 本机 ES8389 / 蓝牙 A2DP 输出路由（环形缓冲 + 重采样）    │
 │ mp3_player    SD 卡 MP3 解码播放（esp_audio_codec）                  │
+│ panel_log     日志钩子：串口 / PSRAM 环形缓冲 → /sdcard/log          │
 │ font_storage  W25Q128 (LittleFS) 字库 + 天气动画；sys_storage 内部资源 │
 └──────┬───────────────┬──────────────┬──────────────┬──────────────┘
    MIPI-DSI / I2C   UART1 TPUart   SDIO + EN      SDMMC + I2S + I2C
@@ -57,6 +58,7 @@
 | `components/sd_card` | SD 卡（**SDMMC slot 0、4 位**，标准 IDF SD 协议栈 `sdmmc_card_init()` + FatFs `ff_diskio_register_sdmmc()`，UTF-8 文件名，挂载点 `/sdcard`）：上电/断电顺序、信号线拉低、CD 检测、容量查询；`sdmmc_host_init()` 是单例（协处理器可能已经建过控制器），卸载时只摘掉 slot 0（`sdmmc_host_deinit_slot(0)`），**不会 deinit 整个控制器**（那会把 slot 1 的 SDIO 链路一起拆掉）；挂载失败 15 s 重试、每次插入最多 3 次（`SD_CARD_MAX_ATTEMPTS`），之后卡槽保持断电直到拔插或点「文件夹」；失败时打印实际文件系统类型（FAT 损坏 / exFAT / NTFS / 无）；**`sd_card_format()`** 用 `f_mkfs(FM_FAT32)` 重建分区表 + FAT32，然后断电重挂 |
 | `components/audio_manager` | 输出路由（本机 ES8389 / 蓝牙 A2DP）：单声道↔立体声、重采样到 44.1 kHz（蓝牙）、PSRAM 64 KB 环形缓冲给 A2DP 数据回调、音量（本机 = 寄存器，蓝牙 = 软件增益） |
 | `components/mp3_player` | SD 卡 MP3 播放（含 `CMD_FORMAT`：在播放任务里格式化卡后自动重新挂载并重扫）：扫描 `/sdcard/mp3` 与 `/sdcard`、ID3v2/ID3v1 标题与歌手、时长估算、`esp_audio_codec` 简单解码器逐帧解码播放、上一首/下一首/跳转/音量，状态经 `UI_EVENT_MUSIC` 通知界面；所有缓冲与任务栈在 PSRAM |
+| `components/panel_log` | 日志输出：`esp_log_set_vprintf()` 钩子把每条日志按两个开关分流——**串口日志**（USB 串口，默认开，量产后可关）、**本地日志**（PSRAM 32 KB 环形缓冲 → `panel_log` 任务每 500 ms 追加写入 `/sdcard/log/panel_N.log`，无 `log` 目录时自动创建，单文件 1 MB 轮转，`panel_1..8.log` 循环复用，最多占 8 MB；无卡时不写、缓冲满了整行丢弃并在文件里记一条丢弃说明）；开关存 NVS `panel/log_sd`、`panel/log_uart` |
 | `components/font_storage` | W25Q128 上的 LittleFS 卷（原始 lfs API + `esp_flash`，卷容量按芯片实际容量（16 MB）建立；容量与旧卷不符时自动格式化并重新灌入字库），开机把内部 `/littlefs/fonts`（字库）和 `/littlefs/weather`（天气 Lottie 动画，`.json`）同步到 W25Q128（每个目录各自一份大小 + CRC32 清单），提供按需读字形、`font_storage_open()` 读动画 JSON 与 `font_storage_write_file()` |
 | `components/resource_manager` | `font_manager.c`：把 W25Q128 注册成 LVGL 文件驱动 `L:`（按需读取字形），并给每个字体内置字形位图缓存（512 项 LRU，A8 mask 存 PSRAM） |
 | `components/system_service` | `sys_storage.c`：挂载内部 `littlefs` 分区到 `/littlefs` |
@@ -69,7 +71,7 @@
 
 ## 3. 启动流程（`app_main`）
 
-1. `nvs_flash_init()` → 打印 PSRAM 容量
+1. `nvs_flash_init()` → `panel_log_init()`（装 `esp_log_set_vprintf` 钩子：串口日志开、本地日志关，见第 10 节）→ 打印 PSRAM 容量
 2. `sys_storage_init()` 挂载内部 littlefs（`/littlefs`）→ `font_storage_init()` 同步/校验 W25Q128 字库
 3. `board_fl7702ni_init()`（MIPI-DSI + 背光）→ `board_touch_init()`（FT6336U）
 4. `knx_service_init()`（建 EEPROM 镜像、加载 `/littlefs/knx_eeprom.bin`）→ `device_model_load_xml()`
@@ -136,7 +138,9 @@
   * 外观：深色/浅色主题（默认深色，不写 NVS）；浅色主题背光按 55% 驱动。
   * 屏幕：亮度滑块（默认 80%）、屏幕开关、无触控熄屏时间（默认 60 s，最大 3600 s，存 NVS `panel/scr_off`）、
     **静音（关闭功放）**开关（`audio_manager_set_muted()`，控制 TC8002D 的 SHUTDOWN 使能，存 NVS `panel/amp_mute`；打开后本机喇叭全部静音，播放照常继续）、**触控声音**开关 + **触控音量**滑块（默认开 / 60%，存 NVS `panel/touch_snd`、`panel/touch_vol`；
-    每次触摸面板喇叭响一声，拖音量滑块时会试听当前音量）、接近感应开关（ETS 参数）。
+    每次触摸面板喇叭响一声，拖音量滑块时会试听当前音量）、**本地日志**开关（`panel_log_set_local()`，日志写到 SD 卡 `/sdcard/log`，
+    默认关，存 NVS `panel/log_sd`）、**串口日志**开关（`panel_log_set_uart()`，USB 串口输出，默认开，量产后可关掉，
+    存 NVS `panel/log_uart`）、接近感应开关（ETS 参数）。
   * 网络：Wi-Fi / 蓝牙开关、AP 列表 + 密码软键盘、蓝牙「已配对设备 / 附近设备」列表（可取消配对）。
   * KNX：总线状态、物理地址、编程模式按钮（按钮中央 LED 反馈，绿色 = 编程模式，同步硬件按钮 GPIO49）。
   * 系统信息：固件、固件版本、芯片、协处理器（`ESP32-PICO-D4 · ESP32`）、协处理器固件（`ESP-Hosted 3.1.0`）、运行时间、内部 RAM、PSRAM、LVGL/KNX 任务栈位置、字库存储、KNX 总线、复位原因、显示、LVGL 版本。
@@ -212,6 +216,7 @@
 | `cp_info/chip`、`hosted`、`chip_id` | 协处理器芯片与 ESP-Hosted 固件版本（断电时仍可显示） |
 | `panel/scr_off` | 无触控熄屏时间（秒） |
 | `panel/touch_snd`、`touch_vol` | 触控声音开关（0/1）与触控音量（0–100） |
+| `panel/log_sd`、`log_uart` | 本地日志（写 SD 卡）与串口日志开关（0/1） |
 
 ## 7. 内存与任务
 
@@ -223,6 +228,8 @@
 | `mp3_player`（优先级 4，低于 LVGL 任务） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`；SD 卡探测/挂载、MP3 解码与播放、命令队列（播放/暂停/上一首/下一首/跳转/重扫） |
 | `touch_snd`（优先级 4） | 4 KB，**PSRAM** | `xTaskCreateWithCaps()`；播触控提示音（`board_es8389_touch_open/write`，空闲 500 ms 后关断功放） |
 | `touch_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做触控声音开关/音量的 NVS 写入（内部 RAM 栈才能碰 flash） |
+| `panel_log`（优先级 2） | 6 KB，**PSRAM** | `xTaskCreateWithCaps()`；每 500 ms 把 PSRAM 环形缓冲里的日志追加写入 `/sdcard/log/panel_N.log`（写卡不关 flash cache，PSRAM 栈安全） |
+| `panel_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做本地/串口日志开关的 NVS 写入（写 flash 关 cache，PSRAM 栈不能碰） |
 | `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off` 的 NVS 写入（`xTaskNotifyGive` 唤醒） |
 | `knx_flash` | 4 KB，内部 RAM | 代理 `/littlefs/knx_eeprom.bin` 读写，4 KB 内部缓冲分块拷贝 |
 | `net_job` / `wifi_scan` / `radio_restore` | 内部 RAM | Wi-Fi / 蓝牙开关动作与开机恢复 |
@@ -352,6 +359,14 @@ I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB fre
 ```
 
 * `knx_service: self-test`：DPT 编解码往返 + 栈/平台状态；`device_model: ... self-test`：XML 模型与 ETS 参数自检。
+* **日志开关（`components/panel_log`，设置面板 → 屏幕）**：
+  * **串口日志**（默认开）：关掉后 USB 串口一条都不再输出（量产用）。开机到装钩子前的 ROM 日志除外。
+  * **本地日志**（默认关）：打开后日志先格式化进 PSRAM 的 32 KB 环形缓冲（`panel_log: ready: ... 32 KB PSRAM buffer`），
+    `panel_log` 任务每 500 ms 追加写入 `/sdcard/log/panel_N.log`（没有 `log` 目录时自动建）；
+    单文件到 1 MB 换下一个，`panel_1.log`..`panel_8.log` 循环复用（最多占 8 MB），重启后接着写最新那个文件；
+    没插卡 / 卡被弹出时不写（数据留在缓冲里，满了整行丢弃并在文件开头记一条 `... bytes of log dropped`）；
+    卡被拔掉时下一次写入失败即关闭文件，重新插卡后自动继续。
+  * 两个开关都存 NVS（`panel/log_sd`、`panel/log_uart`），关掉串口日志前先打印 `panel_log: serial log off`。
 * `heap ...`：内部 RAM / PSRAM 余量与最大连续块（判断是否有人把大块内存放在内部 RAM）。
 * 常见日志含义：`no KNX EEPROM image ... starting with blank memory`（首次运行，ETS 需编程）；
   `co-processor parked (EN=GPIO27 low)`（协处理器关断，正常）；`A2DP profile ready`（蓝牙可连接）；

@@ -25,6 +25,7 @@
 #include "audio_manager.h"
 #include "mp3_player.h"
 #include "touch_sound.h"
+#include "panel_log.h"
 
 static const char *TAG = "app_main";
 
@@ -100,6 +101,10 @@ void app_main(void)
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+
+    /* Log output: console (串口日志) and /sdcard/log (本地日志), both switches in
+     * the settings sheet. Installed first so the boot log is captured too. */
+    panel_log_init();
 
     ESP_LOGI(TAG, "PSRAM initialized=%d size=%u bytes", (int)esp_psram_is_initialized(),
              (unsigned)esp_psram_get_size());

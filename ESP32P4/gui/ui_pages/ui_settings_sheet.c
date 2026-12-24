@@ -29,6 +29,7 @@
 #include "wifi_hosted.h"
 #include "audio_manager.h"
 #include "touch_sound.h"
+#include "panel_log.h"
 #include "ui_network.h"
 #include "ui_settings_sheet.h"
 
@@ -52,6 +53,8 @@ typedef struct {
     ui_slider_t *touch_volume;
     lv_obj_t *touch_sound_sw;
     lv_obj_t *mute_sw;
+    lv_obj_t *local_log_sw;
+    lv_obj_t *uart_log_sw;
     lv_obj_t *screen_on_sw;
     lv_obj_t *lock_sw;
     lv_obj_t *prox_sw;
@@ -199,6 +202,24 @@ static void mute_switch_cb(lv_event_t *e)
     }
     lv_obj_t *sw = lv_event_get_current_target(e);
     audio_manager_set_muted(lv_obj_has_state(sw, LV_STATE_CHECKED));
+}
+
+static void local_log_switch_cb(lv_event_t *e)
+{
+    if (pg_busy() || lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) {
+        return;
+    }
+    lv_obj_t *sw = lv_event_get_current_target(e);
+    panel_log_set_local(lv_obj_has_state(sw, LV_STATE_CHECKED));
+}
+
+static void uart_log_switch_cb(lv_event_t *e)
+{
+    if (pg_busy() || lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) {
+        return;
+    }
+    lv_obj_t *sw = lv_event_get_current_target(e);
+    panel_log_set_uart(lv_obj_has_state(sw, LV_STATE_CHECKED));
 }
 
 static void touch_volume_cb(ui_slider_t *slider, int32_t value, void *user_data)
@@ -538,6 +559,10 @@ static void build_screen(lv_obj_t *root)
         switch_row(card, "触控声音", touch_sound_enabled(), touch_sound_switch_cb, NULL);
     s_ctx.touch_volume = ui_slider_create(card, NULL, "触控音量", 0, 100, (int32_t)touch_sound_volume(), "%",
                                           touch_volume_cb, NULL);
+    /* 日志: 本地日志 writes the log to /sdcard/log, 串口日志 to the USB console.
+     * Both can be switched off on a production unit. */
+    s_ctx.local_log_sw = switch_row(card, "本地日志", panel_log_local(), local_log_switch_cb, NULL);
+    s_ctx.uart_log_sw = switch_row(card, "串口日志", panel_log_uart(), uart_log_switch_cb, NULL);
     if (has_on) {
         const dm_system_field_t *f = dm_system_get_by_id(DM_SYS_SCREEN_ON);
         bool on = true;

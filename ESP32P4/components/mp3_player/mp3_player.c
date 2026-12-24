@@ -577,14 +577,18 @@ static bool decode_chunk(void)
         .consumed = 0,
         .frame_recover = ESP_AUDIO_SIMPLE_DEC_RECOVERY_NONE,
     };
-    do {
+    /* `consumed` is what the decoder took from THIS call: the input has to be
+     * advanced by it after every call (same loop as the esp_audio_codec test
+     * app). Without that the same first frame stays in front of the decoder
+     * and the loop never ends - the player task was stuck in here, which is
+     * also why the pause command was never handled. */
+    while (raw.len > 0) {
         esp_audio_simple_dec_out_t out = {
             .buffer = s_pcm_buf,
             .len = s_pcm_cap,
             .needed_size = 0,
             .decoded_size = 0,
         };
-        uint32_t before = raw.consumed;
         esp_audio_err_t err = esp_audio_simple_dec_process(s_dec, &raw, &out);
         if (err == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH && out.needed_size > s_pcm_cap) {
             uint32_t cap = out.needed_size + 1024;
@@ -617,17 +621,20 @@ static bool decode_chunk(void)
                              (unsigned)s_channels);
                     return false;
                 }
-                ESP_LOGI(TAG, "%s: %u Hz, %u ch, %u kbps", s_tracks[s_index].title, (unsigned)s_rate,
-                         (unsigned)s_channels, (unsigned)(info.bitrate / 1000));
+                ESP_LOGI(TAG, "%s: %u Hz, %u ch", s_tracks[s_index].title, (unsigned)s_rate,
+                         (unsigned)s_channels);
             }
             s_samples_out += out.decoded_size / ((uint32_t)s_channels * 2);
             s_position_ms = (uint32_t)(s_samples_out * 1000u / s_rate);
             audio_manager_write(s_pcm_buf, out.decoded_size);
         }
-        if (raw.consumed == before && out.decoded_size == 0) {
+        if (raw.consumed == 0) {
             break; /* parser needs more input */
         }
-    } while (raw.consumed < raw.len);
+        raw.len -= raw.consumed;
+        raw.buffer += raw.consumed;
+        raw.consumed = 0;
+    }
     if (eos) {
         s_track_finished = true;
         return false;
