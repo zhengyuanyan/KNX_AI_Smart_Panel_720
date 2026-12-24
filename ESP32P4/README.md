@@ -157,9 +157,12 @@
       弹窗关闭时（`LV_EVENT_DELETE`）键盘状态复位。
   * KNX：总线状态、物理地址、编程模式按钮（按钮中央 LED 反馈，绿色 = 编程模式，同步硬件按钮 GPIO49）。
   * 系统信息：固件、固件版本、芯片、协处理器（`ESP32-PICO-D4 · ESP32`）、协处理器固件（`ESP-Hosted 3.1.0`）、运行时间、内部 RAM、PSRAM、**任务栈**（行内摘要 `N 个任务 · 内部 x KB · 点此查看 ›`，点开是全屏弹窗 `ui_task_list.c`）、字库存储、KNX 总线、复位原因、显示、LVGL 版本。
-  * 任务栈弹窗（`gui/ui_pages/ui_task_list.c`）：`lv_layer_top()` 模态，按栈大小降序列出**所有**任务（当前 32 个）；
+  * 任务栈弹窗（`gui/ui_pages/ui_task_list.c`）：`lv_layer_top()` 模态，按栈大小从大到小列出**所有**任务（当前 32 个），
+    行首带排列序号（1…N，栈大小相同时按任务名排序，保证顺序固定）；
     每行左侧任务名 + 明细 `栈 x KB PSRAM/内部 RAM · 已用 x KB · 峰值余量 x KB · 优先级 n · Core x`，
-    右侧 `状态 CPU%`；每秒刷新一次（任务集合变化时才重建行，只改文本时不动控件）。
+    右侧 `状态 CPU%`。行只在打开弹窗时创建一次，每秒刷新的刷新只重写变化的文本（文本不变就不动标签），
+    **不重建行、不重新排序**：新出现的任务追加到末尾（序号接续），退出的任务保留原行并显示「已退出」，
+    因此列表不会跳动、也不会因为整表重建而闪烁。
     数据来源：`uxTaskGetSystemState()`（`CONFIG_FREERTOS_USE_TRACE_FACILITY`）、
     `ulRunTimeCounter`（`CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS` + `..._USING_ESP_TIMER`，U64 计数）算 CPU 占用，
     `xCoreID`（`CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID`）显示核（`tskNO_AFFINITY` 显示「任意」），
@@ -276,8 +279,8 @@
 `touch_snd`、`panel_log`、`knx_stack`、`lvgl`、`weather`、`mp3_player` 这些 PSRAM 栈任务本身不做主 flash 操作，保持 PSRAM。
 
 任务栈弹窗自己的数据都在 PSRAM：任务快照 `s_rows`/`TaskStatus` 数组，以及只在弹窗打开期间存在的界面上下文
-（`tl_ctx_t`，含 40 个任务名的快照）；内部 RAM 里的常驻开销只剩 FreeRTOS 统计字段（每个 TCB 约 12 B）
-和一个指针。实测开机内部 RAM 空闲 307 KB（上一版 308 KB）。
+（`tl_ctx_t`，含 48 行的行表：任务名 + 明细/CPU 标签 + 是否仍在运行）；内部 RAM 里的常驻开销只剩
+FreeRTOS 统计字段（每个 TCB 约 12 B）和一个指针。实测开机内部 RAM 空闲 307 KB（上一版 308 KB）。
 
 任务栈弹窗需要 FreeRTOS 的统计功能（`sdkconfig.defaults` 已打开）：
 `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS` + `CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64`（

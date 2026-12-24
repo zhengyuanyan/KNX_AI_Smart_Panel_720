@@ -6,14 +6,19 @@
  *   | 任务栈                                          |
  *   | 21 个任务 · 栈合计 96 KB（PSRAM 72 / 内部 24）    |
  *   | +--------------------------------------------+ |
- *   | | lvgl                               运行 12% | |
- *   | | 32 KB PSRAM · 已用 24 KB · 峰值余量 8 KB      | |
- *   | |     优先级 5 · Core 1                      | |
+ *   | | 1   lvgl                           运行 12% | |
+ *   | |     32 KB PSRAM · 优先级 5 · Core 1         | |
+ *   | |     已用 24 KB · 峰值余量 8 KB               | |
  *   | +--------------------------------------------+ |
  *   | | bt_audio ...                               | |
  *   | +--------------------------------------------+ |
  *   |                                      [关闭]    |
  *   +------------------------------------------------+
+ *
+ * The rows are numbered and ordered by stack size (biggest first) once, when
+ * the dialog opens. The one-second refresh only rewrites the texts: a task
+ * that is gone keeps its row (marked "已退出") and a new task is appended, so
+ * the list never reorders itself and never flickers.
  *
  * The FreeRTOS run time statistics (CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS)
  * and the core id in TaskStatus_t (CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID)
@@ -33,7 +38,8 @@
 #include "ui_pages_common.h"
 #include "ui_task_list.h"
 
-#define TL_MAX_TASKS  40
+#define TL_MAX_TASKS  40 /* tasks read per sample */
+#define TL_MAX_ROWS   48 /* rows the dialog can hold, exited tasks keep theirs */
 #define TL_ROW_HEIGHT 86
 #define TL_REFRESH_MS 1000
 
@@ -48,15 +54,22 @@ typedef struct {
     uint32_t permille;   /* CPU share, 0..1000 */
 } tl_task_t;
 
+/* One row of the list: the widgets are created once and keep their position
+ * (and their number) for as long as the dialog is open. */
+typedef struct {
+    char name[configMAX_TASK_NAME_LEN + 2];
+    lv_obj_t *detail;
+    lv_obj_t *cpu;
+    bool seen; /* the task is part of the current sample */
+} tl_row_t;
+
 typedef struct {
     lv_obj_t *dlg;
     lv_obj_t *summary;
     lv_obj_t *list;
     lv_timer_t *tick;
-    int count;
-    lv_obj_t *detail[TL_MAX_TASKS];
-    lv_obj_t *cpu[TL_MAX_TASKS];
-    char names[TL_MAX_TASKS][configMAX_TASK_NAME_LEN + 2];
+    int count; /* rows holding a task or a task that has exited */
+    tl_row_t rows[TL_MAX_ROWS];
 } tl_ctx_t;
 
 static tl_ctx_t *s_ctx; /* PSRAM: only alive while the dialog is open */
@@ -81,8 +94,7 @@ static const char *state_text(eTaskState state)
     }
 }
 
-/* Reads all tasks of the system into s_rows (biggest stack first) and returns
- * their number. */
+/* Reads all tasks of the system into s_rows and returns their number. */
 static int collect(void)
 {
     if (s_rows == NULL) {
@@ -116,17 +128,23 @@ static int collect(void)
         t->permille = (uint32_t)(((uint64_t)st->ulRunTimeCounter * 1000u) / (uint64_t)total);
         count++;
     }
-    /* Biggest stacks first: those are the ones worth moving to PSRAM. */
+    return count;
+}
+
+/* Biggest stacks first (those are the ones worth moving to PSRAM); tasks with
+ * the same stack size are ordered by name so the numbering is reproducible. */
+static void sort_rows(int count)
+{
     for (int i = 1; i < count; i++) {
         tl_task_t key = s_rows[i];
         int j = i - 1;
-        while (j >= 0 && s_rows[j].stack < key.stack) {
+        while (j >= 0 && (s_rows[j].stack < key.stack ||
+                          (s_rows[j].stack == key.stack && strcmp(s_rows[j].name, key.name) > 0))) {
             s_rows[j + 1] = s_rows[j];
             j--;
         }
         s_rows[j + 1] = key;
     }
-    return count;
 }
 
 static void detail_text(const tl_task_t *t, char *buf, size_t len)
@@ -189,9 +207,20 @@ static lv_obj_t *dialog_card(lv_obj_t *dlg)
     return card;
 }
 
+static void label_set_if_changed(lv_obj_t *label, const char *text)
+{
+    if (label == NULL) {
+        return;
+    }
+    const char *current = lv_label_get_text(label);
+    if (current != NULL && strcmp(current, text) == 0) {
+        return;
+    }
+    lv_label_set_text(label, text);
+}
+
 static void summary_update(int count)
 {
-    const ui_theme_t *th = ui_theme_get();
     uint32_t psram = 0;
     uint32_t internal = 0;
     for (int i = 0; i < count; i++) {
@@ -207,109 +236,179 @@ static void summary_update(int count)
              count, (unsigned)((psram + internal) / 1024), (unsigned)(psram / 1024),
              (unsigned)(internal / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024));
-    if (s_ctx->summary != NULL) {
-        lv_label_set_text(s_ctx->summary, buf);
-        lv_obj_set_style_text_color(s_ctx->summary, th->color.text_muted, 0);
-    }
+    label_set_if_changed(s_ctx->summary, buf);
 }
 
-static void rebuild(void)
+/* Appends one row at the end of the list; the row position is also the number
+ * shown in front of the task name. */
+static bool add_row(const tl_task_t *t)
 {
     const ui_theme_t *th = ui_theme_get();
+    if (s_ctx == NULL || s_ctx->list == NULL || s_ctx->count >= TL_MAX_ROWS) {
+        return false;
+    }
+    lv_obj_t *row = lv_obj_create(s_ctx->list);
+    if (row == NULL) {
+        return false;
+    }
+    lv_obj_remove_style_all(row);
+    lv_obj_add_style(row, &th->button_secondary, 0);
+    lv_obj_set_size(row, LV_PCT(100), TL_ROW_HEIGHT);
+    lv_obj_set_style_pad_hor(row, 14, 0);
+    lv_obj_set_style_pad_ver(row, 8, 0);
+    lv_obj_set_style_pad_column(row, 10, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollable(row, false);
+    lv_obj_set_clickable(row, false);
+
+    tl_row_t *entry = &s_ctx->rows[s_ctx->count];
+    memset(entry, 0, sizeof(*entry));
+    snprintf(entry->name, sizeof(entry->name), "%s", t->name);
+    entry->seen = true;
+
+    lv_obj_t *seq = lv_label_create(row);
+    if (seq != NULL) {
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%d", s_ctx->count + 1);
+        lv_obj_set_width(seq, 30);
+        lv_obj_set_style_text_align(seq, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(seq, th->color.text_muted, 0);
+        lv_obj_set_style_text_font(seq, th->font.body, 0);
+        lv_label_set_text(seq, buf);
+    }
+
+    lv_obj_t *col = lv_obj_create(row);
+    if (col != NULL) {
+        lv_obj_remove_style_all(col);
+        lv_obj_set_flex_grow(col, 1);
+        lv_obj_set_height(col, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_row(col, 4, 0);
+        lv_obj_set_scrollable(col, false);
+
+        lv_obj_t *name = lv_label_create(col);
+        if (name != NULL) {
+            lv_obj_set_style_text_color(name, th->color.text, 0);
+            lv_obj_set_style_text_font(name, th->font.body, 0);
+            lv_label_set_text(name, t->name);
+        }
+        lv_obj_t *detail = lv_label_create(col);
+        if (detail != NULL) {
+            char buf[128];
+            detail_text(t, buf, sizeof(buf));
+            lv_obj_set_width(detail, LV_PCT(100));
+            lv_label_set_long_mode(detail, LV_LABEL_LONG_DOT);
+            lv_obj_set_style_text_color(detail, th->color.text_muted, 0);
+            lv_obj_set_style_text_font(detail, th->font.small, 0);
+            lv_label_set_text(detail, buf);
+            entry->detail = detail;
+        }
+    }
+    lv_obj_t *cpu = lv_label_create(row);
+    if (cpu != NULL) {
+        char buf[32];
+        cpu_text(t, buf, sizeof(buf));
+        lv_obj_set_style_text_color(cpu, th->color.primary, 0);
+        lv_obj_set_style_text_font(cpu, th->font.small, 0);
+        lv_label_set_text(cpu, buf);
+        entry->cpu = cpu;
+    }
+    s_ctx->count++;
+    return true;
+}
+
+/* First row that holds this task and was not matched by the current sample. */
+static int find_row(const char *name)
+{
+    for (int i = 0; i < s_ctx->count; i++) {
+        if (!s_ctx->rows[i].seen && strcmp(s_ctx->rows[i].name, name) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void row_update(int idx, const tl_task_t *t)
+{
+    const ui_theme_t *th = ui_theme_get();
+    tl_row_t *entry = &s_ctx->rows[idx];
+    char detail[128];
+    detail_text(t, detail, sizeof(detail));
+    label_set_if_changed(entry->detail, detail);
+    if (entry->cpu == NULL) {
+        return;
+    }
+    char cpu[32];
+    cpu_text(t, cpu, sizeof(cpu));
+    const char *current = lv_label_get_text(entry->cpu);
+    if (current != NULL && strcmp(current, cpu) == 0) {
+        return;
+    }
+    if (current != NULL && strcmp(current, "已退出") == 0) {
+        lv_obj_set_style_text_color(entry->cpu, th->color.primary, 0);
+    }
+    lv_label_set_text(entry->cpu, cpu);
+}
+
+static void row_mark_exited(int idx)
+{
+    const ui_theme_t *th = ui_theme_get();
+    lv_obj_t *cpu = s_ctx->rows[idx].cpu;
+    if (cpu == NULL) {
+        return;
+    }
+    const char *current = lv_label_get_text(cpu);
+    if (current != NULL && strcmp(current, "已退出") == 0) {
+        return;
+    }
+    lv_obj_set_style_text_color(cpu, th->color.text_muted, 0);
+    lv_label_set_text(cpu, "已退出");
+}
+
+/* Fills the list once, biggest stack first; the numbers follow that order. */
+static void build_rows(void)
+{
     if (s_ctx == NULL || s_ctx->list == NULL) {
         return;
     }
     int count = collect();
+    sort_rows(count);
     lv_obj_clean(s_ctx->list);
     s_ctx->count = 0;
-    for (int i = 0; i < count && i < TL_MAX_TASKS; i++) {
-        const tl_task_t *t = &s_rows[i];
-        lv_obj_t *row = lv_obj_create(s_ctx->list);
-        if (row == NULL) {
+    for (int i = 0; i < count; i++) {
+        if (!add_row(&s_rows[i])) {
             break;
         }
-        lv_obj_remove_style_all(row);
-        lv_obj_add_style(row, &th->button_secondary, 0);
-        lv_obj_set_size(row, LV_PCT(100), TL_ROW_HEIGHT);
-        lv_obj_set_style_pad_hor(row, 14, 0);
-        lv_obj_set_style_pad_ver(row, 8, 0);
-        lv_obj_set_style_pad_column(row, 10, 0);
-        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_scrollable(row, false);
-        lv_obj_set_clickable(row, false);
-
-        lv_obj_t *col = lv_obj_create(row);
-        if (col != NULL) {
-            lv_obj_remove_style_all(col);
-            lv_obj_set_flex_grow(col, 1);
-            lv_obj_set_height(col, LV_SIZE_CONTENT);
-            lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-            lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-            lv_obj_set_style_pad_row(col, 4, 0);
-            lv_obj_set_scrollable(col, false);
-
-            lv_obj_t *name = lv_label_create(col);
-            if (name != NULL) {
-                lv_obj_set_style_text_color(name, th->color.text, 0);
-                lv_obj_set_style_text_font(name, th->font.body, 0);
-                lv_label_set_text(name, t->name);
-            }
-            lv_obj_t *detail = lv_label_create(col);
-            if (detail != NULL) {
-                char buf[128];
-                detail_text(t, buf, sizeof(buf));
-                lv_obj_set_width(detail, LV_PCT(100));
-                lv_label_set_long_mode(detail, LV_LABEL_LONG_DOT);
-                lv_obj_set_style_text_color(detail, th->color.text_muted, 0);
-                lv_obj_set_style_text_font(detail, th->font.small, 0);
-                lv_label_set_text(detail, buf);
-                s_ctx->detail[s_ctx->count] = detail;
-            }
-        }
-        lv_obj_t *cpu = lv_label_create(row);
-        if (cpu != NULL) {
-            char buf[32];
-            cpu_text(t, buf, sizeof(buf));
-            lv_obj_set_style_text_color(cpu, th->color.primary, 0);
-            lv_obj_set_style_text_font(cpu, th->font.small, 0);
-            lv_label_set_text(cpu, buf);
-            s_ctx->cpu[s_ctx->count] = cpu;
-        }
-        snprintf(s_ctx->names[s_ctx->count], sizeof(s_ctx->names[s_ctx->count]), "%s", t->name);
-        s_ctx->count++;
     }
     summary_update(count);
 }
 
-/* Refreshes the texts of the existing rows; rebuilds the list when the set of
- * tasks changed (a task was started or deleted). */
+/* Refreshes the tasks already listed; one that started later is appended at
+ * the end and one that exited keeps its row and is marked as gone, so the
+ * order (and with it the numbering) never changes while the dialog is open. */
 static void refresh(void)
 {
     if (s_ctx == NULL) {
         return;
     }
     int count = collect();
-    bool same = (count == s_ctx->count);
-    for (int i = 0; same && i < count; i++) {
-        if (strcmp(s_ctx->names[i], s_rows[i].name) != 0) {
-            same = false;
-        }
-    }
-    if (!same) {
-        rebuild();
-        return;
+    for (int i = 0; i < s_ctx->count; i++) {
+        s_ctx->rows[i].seen = false;
     }
     for (int i = 0; i < count; i++) {
-        if (s_ctx->detail[i] != NULL) {
-            char buf[128];
-            detail_text(&s_rows[i], buf, sizeof(buf));
-            lv_label_set_text(s_ctx->detail[i], buf);
+        int idx = find_row(s_rows[i].name);
+        if (idx >= 0) {
+            s_ctx->rows[idx].seen = true;
+            row_update(idx, &s_rows[i]);
+        } else if (!add_row(&s_rows[i])) {
+            break;
         }
-        if (s_ctx->cpu[i] != NULL) {
-            char buf[32];
-            cpu_text(&s_rows[i], buf, sizeof(buf));
-            lv_label_set_text(s_ctx->cpu[i], buf);
+    }
+    for (int i = 0; i < s_ctx->count; i++) {
+        if (!s_ctx->rows[i].seen) {
+            row_mark_exited(i);
         }
     }
     summary_update(count);
@@ -393,7 +492,7 @@ void ui_task_list_open(void)
     }
 
     s_ctx->dlg = dlg;
-    rebuild();
+    build_rows();
     s_ctx->tick = lv_timer_create(tick_cb, TL_REFRESH_MS, NULL);
 }
 
