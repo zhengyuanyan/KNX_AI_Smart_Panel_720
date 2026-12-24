@@ -66,6 +66,46 @@ static wifi_hosted_cp_info_t s_cp_info;
 static void post_status(bool connected);
 
 static bool s_link_dead; /* the SDIO link to the co-processor died */
+static bool s_link_recovery_scheduled;
+
+/* The link does not come back by itself once it failed (see the handler below),
+ * and the panel keeps running without Wi-Fi and Bluetooth in the meantime. To
+ * get the radios back without a manual power cycle the panel restarts itself
+ * once the link has been dead for LINK_DEAD_RECOVERY_MS - but at most
+ * LINK_DEAD_RECOVERY_REBOOTS times in a row, counted in RTC memory and cleared
+ * whenever a station connects again, so that a board with bad SDIO wiring does
+ * not end up in a reboot loop. */
+#define LINK_DEAD_RECOVERY_MS      30000
+#define LINK_DEAD_RECOVERY_REBOOTS 2
+#define LINK_DEAD_RECOVERY_MAGIC   0xC0FFEE02u
+RTC_NOINIT_ATTR static uint32_t s_recovery_magic;
+RTC_NOINIT_ATTR static uint32_t s_recovery_boots;
+
+static void link_dead_recovery_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(LINK_DEAD_RECOVERY_MS));
+    if (!s_link_dead) {
+        vTaskDelete(NULL);
+        return;
+    }
+    if (s_recovery_magic != LINK_DEAD_RECOVERY_MAGIC) {
+        s_recovery_magic = LINK_DEAD_RECOVERY_MAGIC;
+        s_recovery_boots = 0;
+    }
+    if (s_recovery_boots < LINK_DEAD_RECOVERY_REBOOTS) {
+        s_recovery_boots++;
+        ESP_LOGW(TAG, "the SDIO link stayed dead for %u s: restarting the panel to bring the radios back "
+                      "(%u of %u)", (unsigned)(LINK_DEAD_RECOVERY_MS / 1000), (unsigned)s_recovery_boots,
+                 (unsigned)LINK_DEAD_RECOVERY_REBOOTS);
+        vTaskDelay(pdMS_TO_TICKS(200));
+        esp_restart();
+    }
+    ESP_LOGE(TAG, "the SDIO link is still dead after %u restarts in a row: Wi-Fi and Bluetooth stay off "
+                  "until the panel is power cycled (check the SDIO wiring)",
+             (unsigned)LINK_DEAD_RECOVERY_REBOOTS);
+    vTaskDelete(NULL);
+}
 
 /* ESP-Hosted reports a broken SDIO link (no answer, data CRC error, or an
  * unrecoverable aggregate write) as EH_HOST_EVENT_TRANSPORT_FAILURE. With
@@ -74,8 +114,8 @@ static bool s_link_dead; /* the SDIO link to the co-processor died */
  * is left in a state where every command times out, and neither
  * esp_hosted_deinit() nor any radio API returns once the transport is dead
  * (they wait for the SDIO threads). That is why nothing is torn down here: the
- * panel keeps running (UI, KNX, audio) - only Wi-Fi and Bluetooth stay dead
- * until the panel is power cycled. */
+ * panel keeps running (UI, KNX, audio) and the recovery task above restarts it
+ * later when needed. */
 static void transport_failure_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
@@ -87,8 +127,15 @@ static void transport_failure_handler(void *arg, esp_event_base_t base, int32_t 
     s_connected = false;
     s_ip[0] = '\0';
     post_status(false);
-    ESP_LOGE(TAG, "SDIO link to the ESP32-PICO-D4 failed: Wi-Fi and Bluetooth are unavailable until the "
-                  "panel is power cycled (the rest of the panel keeps running)");
+    ESP_LOGE(TAG, "SDIO link to the ESP32-PICO-D4 failed: Wi-Fi and Bluetooth are unavailable (the rest of "
+                  "the panel keeps running, the radios are retried in %u s)",
+             (unsigned)(LINK_DEAD_RECOVERY_MS / 1000));
+    if (!s_link_recovery_scheduled) {
+        s_link_recovery_scheduled = true;
+        if (xTaskCreate(link_dead_recovery_task, "link_recovery", 3072, NULL, 3, NULL) != pdPASS) {
+            s_link_recovery_scheduled = false;
+        }
+    }
 }
 
 static void copy_bounded(char *dst, size_t dst_size, const char *src)
@@ -421,6 +468,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         }
         s_connected = true;
         s_retry = 0;
+        s_recovery_boots = 0; /* the link works: allow the recovery restart again */
         ESP_LOGI(TAG, "connected to \"%s\", got IP %s", s_ssid, s_ip);
         post_status(true);
         if (s_events != NULL) {
