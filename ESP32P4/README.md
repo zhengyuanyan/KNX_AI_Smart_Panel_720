@@ -19,7 +19,7 @@
 │ mp3_player    SD 卡 MP3 解码播放（esp_audio_codec）                  │
 │ font_storage  W25Q128 (LittleFS) 字库 + 天气动画；sys_storage 内部资源 │
 └──────┬───────────────┬──────────────┬──────────────┬──────────────┘
-   MIPI-DSI / I2C   UART1 TPUart   SDIO + EN      SPI3 + I2S + I2C
+   MIPI-DSI / I2C   UART1 TPUart   SDIO + EN      SDMMC + I2S + I2C
    FL7702NI+FT6336U NCN5120→KNX   ESP32-PICO-D4  SD 卡 / ES8389+TC8002D
                                   （Wi-Fi/BT）
 ```
@@ -32,8 +32,8 @@
 | 触摸 FT6336U | 软件 I2C：SDA GPIO35 / SCL GPIO36，400 kHz；INT GPIO26、RST GPIO23、地址 0x38；轮询 6 ms |
 | W25Q128 字库盘（SPI2） | 16 MB SPI NOR（JEDEC 0xEF4018；兼容旧板 8 MB W25Q64），/CS GPIO7、DI GPIO8、CLK GPIO9、DO GPIO10、/WP GPIO11、/HOLD GPIO6，20 MHz，0x0B 快速读 |
 | KNX TPUart（NCN5120） | UART1 TX GPIO50 / RX GPIO51（19200 → 38400 8E1）；SAVE 输入 GPIO52（低有效）；编程按钮 GPIO49（低有效）；编程 LED 由界面自绘（`CONFIG_KNX_PROG_LED_GPIO=-1`） |
-| 协处理器 SDIO（slot 1） | CLK GPIO33、CMD GPIO30、D0 GPIO29、D1 GPIO28、D2 GPIO32、D3 GPIO31；EN GPIO27（低 = 断电）；**1 位**，12 MHz（`CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_1=y` + `CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=12000`：4 位模式在启动阶段偶发 CRC 错（0x109）会触发下面的 `abort()` 重启，1 位只用 CLK/CMD/D0，稳定性明显好）。注意 ESP-Hosted 3.1.0 的传输失败处理是 `eh_host_port_restart_host()` → `abort()`：SDIO 链路一断面板就重启，所以开机不做蓝牙 inquiry 扫描、SD 卡不做反复上下电（两者都会把链路拖垮） |
-| SD 卡（SPI3，非 SDMMC） | SD CMD(DI) = GPIO44 → MOSI、SD DAT0(DO) = GPIO39 → MISO、SD CLK = GPIO43 → SCLK、SD DAT3 = GPIO42 → CS；CD = GPIO45（低有效）、**VDD 来自芯片内部 LDO_VO4**（`CONFIG_SD_CARD_PWR_LDO=4`、3300 mV，启动时 `esp_ldo_acquire_channel()` 一次并保持），**经 GPIO46 驱动的外接 MOS 管开关**（`CONFIG_SD_CARD_PWR_EN_GPIO=46`、`_PWR_EN_LEVEL=0`：低电平导通，挂载/弹出时开关卡）；4 MHz（降低瞬态电流与时序压力）。断电时所有卡信号线被拉低（`pins_park()`），避免通过 ESD 二极管反灌把卡置于半供电状态（这是 SD 卡变成电脑读不出来的原因）；**必须走 SPI**：P4 的 SDMMC 主机只有一个时钟分频器供两个 slot 共用，slot 1 是协处理器的 SDIO 链路，用 SDMMC slot 0（识别时降频 400 kHz）会把 Wi-Fi/蓝牙链路打死（见 `components/sd_card/sd_card.c`） |
+| 协处理器 SDIO（slot 1） | CLK GPIO33、CMD GPIO30、D0 GPIO29、D1 GPIO28、D2 GPIO32、D3 GPIO31；EN GPIO27（低 = 断电）；**1 位，4 MHz**（`CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_1=y` + `CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=4000`；4 位在这块板子上连枚举都过不去，2 MHz 反而更差）。协处理器用 EN 做真正的上电复位（`CP_POWER_OFF_MS` 拉低 300 ms → 放开 900 ms 后再探测），并设 `CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY`：ESP-Hosted 先探测已启动的协处理器，探测失败才用它自己那个 10 ms 的 EN 脉冲再试一次。**已查清的问题**：链路断开时协处理器本身是活的（串口日志正常、Wi-Fi 还在），断的是 SDIO 总线——先是一次数据 CRC 错（0x109），之后所有命令超时（0x107），SDMMC slot 1 就此卡死，连 `esp_hosted_deinit()` 都不再返回。所以设 `# CONFIG_ESP_HOSTED_HOST_TRANSPORT_RESTART_ON_FAILURE`（不再由 ESP-Hosted 自己 `abort()`），改由 `wifi_hosted.c` 收到 `EH_HOST_EVENT_TRANSPORT_FAILURE` 后**干净重启**面板（无 panic dump，从 NVS 恢复 Wi-Fi/蓝牙）；开机建链失败同理，最多连续重启 3 次（`CP_FAIL_REBOOTS`，计数在 RTC noinit 里），之后放弃并让面板继续无无线运行。Wi-Fi 发射功率限到 13 dBm（`CONFIG_WIFI_HOSTED_TX_POWER_QDBM=52`）以减小 3.3 V 瞬态压降。**遗留**：SDIO 走线（杜邦/排线）本身是薄弱环节（espressif/esp-hosted 文档也这么写），链路仍会偶发断掉并触发重启；换短而牢的走线、保证共地、别再让协处理器同时被面板和它的 USB-UART 板供电 |
+| SD 卡（SDMMC slot 0，4 位，FAT） | SD CLK = GPIO43、SD CMD = GPIO44、SD DAT0..DAT3 = GPIO39..42（P4 的 SDMMC slot 0 原生引脚，与协处理器的 slot 1 共用同一个 SDMMC 控制器）；CD = GPIO45（低有效）、**VDD 来自芯片内部 LDO_VO4**（`CONFIG_SD_CARD_PWR_LDO=4`、3300 mV：LDO4 给 VDD_IO_5 / 引脚 85 这个 IO 域和卡供电轨，启动时 `esp_ldo_acquire_channel()` 一次并**保持常开**），**卡本身的 VDD 再经 GPIO46 驱动的外接 MOS 管开关**（`CONFIG_SD_CARD_PWR_EN_GPIO=46`、`_PWR_EN_LEVEL=0`：低电平导通）；断电时所有卡信号线拉低、slot 0 从控制器上摘掉（`pins_park()`），避免通过 ESD 二极管反灌把卡置于半供电状态（这是 SD 卡变成电脑读不出来的原因）。**两个 slot 共用控制器的 host 分频器/时钟源**：slot 1 的 4 MHz 是 host_div=2/card_div=10，所以卡用 **300 kHz 探测**（不是 SD 规范的 400 kHz——400 kHz 被驱动特判成 host_div=10，会把 SDIO slot 重新分频），数据时钟 4 MHz 与之同分频（`CONFIG_SD_CARD_MAX_FREQ_KHZ` 上限 8000 就是这个原因，见 `components/sd_card/sd_card.c`） |
 | 音频 DAC ES8389 + TC8002D | I2C0：SDA GPIO19 / SCL GPIO18（地址 0x20）；I2S0：MCLK GPIO17、SCLK GPIO16、LRCK GPIO14、DSDIN GPIO15（ASDOUT GPIO13 未用）；功放 SHUTDOWN = GPIO20（**低 = 开、高 = 关断**，`CONFIG_BOARD_ES8389_PA_SHUTDOWN_LEVEL=0`）。ES8389 用内部 PLL（`use_mclk=false`，支持 8/16/44.1/48/96 kHz），16 bit 立体声 |
 | 日志 / 烧录 | USB-Serial/JTAG（USB1，GPIO24/25），115200 8N1 |
 
@@ -54,7 +54,7 @@
 | `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`）、PCM 源钩子（`bt_audio_set_pcm_source()`，音乐播放时由 audio_manager 供数据） |
 | `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放（SHUTDOWN 低 = 开）、MP3 音量与触控音量**各自独立**、功放使能开关 `board_es8389_set_amp_enabled()`（由设置里的「静音」控制，SHUTDOWN 不再随触摸/播放反复开关；不静音时 DAC 常驻 44.1 kHz 输出静音，功放输入始终是确定电平）、空闲/触控会话 `board_es8389_touch_open/write/close()`（codec 只在第一次使用时配置一次） |
 | `components/touch_sound` | 触控声音：播放 `/audio/touch_click.wav`（W25Q128 上，源文件 `resources/fs/audio/touch_click.wav`，44.1 kHz/16 bit/立体声 100 ms；缺失时回退 35 ms 合成音）；功放由设置里的「静音」开关统一控制（不再随触摸开关）；开关与音量存 NVS（`panel/touch_snd`、`panel/touch_vol`）。播放任务栈在 **PSRAM**，NVS 写入另起 2.5 KB 内部 RAM 小任务（写 flash 时 cache 关闭，PSRAM 栈不能碰） |
-| `components/sd_card` | SD 卡（SPI3，**自带的只读块驱动** + FatFs 自定义磁盘 `ff_diskio_register`，UTF-8 文件名）：CMD0/8/41/58/59/9/16/17，**不走 `sdmmc_card_init()`**（它会强制读 ACMD13 SD 状态寄存器，卡不回就整个挂载失败，而块读写其实都正常）；上电/断电顺序、信号线拉低、CD 检测、容量查询；挂载失败 15 s 重试、每次插入最多 3 次（`SD_CARD_MAX_ATTEMPTS`），之后卡槽保持断电直到拔插或点「文件夹」；失败时打印实际文件系统类型（FAT 损坏 / exFAT / NTFS / 无）；**`sd_card_format()`** 用 `f_mkfs(FM_FAT32)` 重建分区表 + FAT32（只在格式化期间允许写块，平时磁盘接口拒绝写入） |
+| `components/sd_card` | SD 卡（**SDMMC slot 0、4 位**，标准 IDF SD 协议栈 `sdmmc_card_init()` + FatFs `ff_diskio_register_sdmmc()`，UTF-8 文件名，挂载点 `/sdcard`）：上电/断电顺序、信号线拉低、CD 检测、容量查询；`sdmmc_host_init()` 是单例（协处理器可能已经建过控制器），卸载时只摘掉 slot 0（`sdmmc_host_deinit_slot(0)`），**不会 deinit 整个控制器**（那会把 slot 1 的 SDIO 链路一起拆掉）；挂载失败 15 s 重试、每次插入最多 3 次（`SD_CARD_MAX_ATTEMPTS`），之后卡槽保持断电直到拔插或点「文件夹」；失败时打印实际文件系统类型（FAT 损坏 / exFAT / NTFS / 无）；**`sd_card_format()`** 用 `f_mkfs(FM_FAT32)` 重建分区表 + FAT32，然后断电重挂 |
 | `components/audio_manager` | 输出路由（本机 ES8389 / 蓝牙 A2DP）：单声道↔立体声、重采样到 44.1 kHz（蓝牙）、PSRAM 64 KB 环形缓冲给 A2DP 数据回调、音量（本机 = 寄存器，蓝牙 = 软件增益） |
 | `components/mp3_player` | SD 卡 MP3 播放（含 `CMD_FORMAT`：在播放任务里格式化卡后自动重新挂载并重扫）：扫描 `/sdcard/mp3` 与 `/sdcard`、ID3v2/ID3v1 标题与歌手、时长估算、`esp_audio_codec` 简单解码器逐帧解码播放、上一首/下一首/跳转/音量，状态经 `UI_EVENT_MUSIC` 通知界面；所有缓冲与任务栈在 PSRAM |
 | `components/font_storage` | W25Q128 上的 LittleFS 卷（原始 lfs API + `esp_flash`，卷容量按芯片实际容量（16 MB）建立；容量与旧卷不符时自动格式化并重新灌入字库），开机把内部 `/littlefs/fonts`（字库）和 `/littlefs/weather`（天气 Lottie 动画，`.json`）同步到 W25Q128（每个目录各自一份大小 + CRC32 清单），提供按需读字形、`font_storage_open()` 读动画 JSON 与 `font_storage_write_file()` |
@@ -317,7 +317,7 @@ ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `
 | Board: FL7702NI | `BOARD_LCD_PWR_GPIO`/`_ON_LEVEL`、`BOARD_LCD_RST_GPIO`、`BOARD_LCD_BL_GPIO`/`_ON_LEVEL`/`_PWM_FREQ_HZ`、`BOARD_DSI_LANE_BITRATE_MBPS`（750 Mbps）、`BOARD_DPI_CLK_MHZ`（60 MHz，帧率 ≈ 78 Hz）、`BOARD_TOUCH_I2C_SDA/SCL/FREQ`、`BOARD_TOUCH_ADDR/INT/RST`、`BOARD_TOUCH_POLL_MS`、`BOARD_TOUCH_SWAP_XY/MIRROR_X/MIRROR_Y` |
 | Board: W25Q128 | `BOARD_W25Q128_CS/MOSI/CLK/MISO/WP/HOLD_GPIO`、`BOARD_W25Q128_SPI_FREQ_MHZ`、`BOARD_W25Q128_FAST_READ` |
 | Board: ES8389 | `BOARD_ES8389_I2C_PORT`、`_I2C_SDA_GPIO`（19）、`_I2C_SCL_GPIO`（18）、`_MCLK_GPIO`（17）、`_SCLK_GPIO`（16）、`_DSDIN_GPIO`（15）、`_LRCK_GPIO`（14）、`_PA_SHUTDOWN_GPIO`（20）、`_PA_SHUTDOWN_LEVEL`（0 = 低电平开功放） |
-| Board: SD card | `SD_CARD_SPI_BUS_2/_3`（默认 SPI3）、`SD_CARD_CS/MOSI/MISO/SCLK_GPIO`（42/44/39/43）、`SD_CARD_CD_GPIO`（45）+ `_CD_ACTIVE_LOW`、`SD_CARD_PWR_EN_GPIO`（46）+ `_PWR_EN_LEVEL`（**0 = 低电平供电**，实测 GPIO46 低 = 卡上电）、`SD_CARD_MAX_FREQ_KHZ`（4000）、`SD_CARD_INTERNAL_PULLUP` |
+| Board: SD card | `SD_CARD_CLK/CMD_GPIO`（43/44）、`SD_CARD_D0..D3_GPIO`（39/40/41/42）、`SD_CARD_CD_GPIO`（45）+ `_CD_ACTIVE_LOW`、`SD_CARD_PWR_LDO`（4）+ `_PWR_LDO_MV`（3300）、`SD_CARD_PWR_EN_GPIO`（46）+ `_PWR_EN_LEVEL`（**0 = 低电平供电**，实测 GPIO46 低 = 卡上电）、`SD_CARD_MAX_FREQ_KHZ`（4000，**上限 8000**）、`SD_CARD_INTERNAL_PULLUP` |
 | Audio codec | `CODEC_ES8389_SUPPORT=y`，其余 `CODEC_*_SUPPORT=n`；`AUDIO_DECODER_MP3_SUPPORT=y`，其余 `AUDIO_DECODER_*` / `AUDIO_SIMPLE_DEC_*` / `AUDIO_ENCODER_*` 全关；`FATFS_API_ENCODING_UTF_8=y` |
 | KNX Service | `KNX_TPUART_CHIP_NCN5120` / `KNX_TPUART_CHIP_TPUART2`、`KNX_TPUART_UART_PORT`、`KNX_TPUART_TX/RX/SAVE_GPIO`、`KNX_PROG_BUTTON_GPIO`、`KNX_PROG_LED_GPIO`、`KNX_EEPROM_PATH` |
 | UI Core | `UI_DISPLAY_ROTATION_0/90/180/270`（默认 180） |
@@ -347,7 +347,7 @@ I (21416) app_main: heap after radios: internal 208391 B free (largest 163840 B)
 I (24780) weather: position name: 北京市西城区
 I (27752) weather: weather updated for 北京市西城区 (39.933, 116.333): -1.4 C, feels -6.4 C, 32 %, wind
     2.5 m/s from 16 deg, code 3, 今天天气阴, today -6.4..4.6 C (yesterday max 1.7 C), UV 2.5, PM2.5 275.7 (ok)
-I (29150) sd_card: SD card mounted at /sdcard: SD32G 29784 MB (29700 MB free), SPI3 CS=GPIO42 MOSI=GPIO44
+I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB free), SDMMC slot 0, 4-bit CLK=GPIO43 CMD=GPIO44 D0..D3=GPIO39..42, 4000 kHz
     MISO=GPIO39 SCLK=GPIO43, 4000 kHz
 ```
 

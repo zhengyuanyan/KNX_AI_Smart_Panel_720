@@ -105,7 +105,7 @@ CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2=32
 CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3=31
 CONFIG_ESP_HOSTED_HOST_RESET_GPIO=27
 CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_1=y
-CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=12000
+CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=4000
 
 # Panel Wi-Fi station (components/wifi_hosted)
 CONFIG_WIFI_HOSTED_SSID=""
@@ -117,6 +117,8 @@ CONFIG_WIFI_HOSTED_MAX_RETRY=5
 # and reached through ESP-Hosted (hosted BT, HCI over SDIO). Bluedroid, the
 # classic A2DP source and AVRCP run here on the ESP32-P4.
 CONFIG_ESP_HOSTED_HOST_FEAT_BT=y
+# Transport failures must not call abort(): wifi_hosted.c recovers the link itself.
+# CONFIG_ESP_HOSTED_HOST_TRANSPORT_RESTART_ON_FAILURE is not set
 CONFIG_BT_ENABLED=y
 CONFIG_BT_CONTROLLER_DISABLED=y
 CONFIG_BT_BLUEDROID_ENABLED=y
@@ -180,19 +182,34 @@ CONFIG_AUDIO_ENCODER_MS_ADPCM_SUPPORT=n
 # MP3 file names and ID3 tags on the SD card are UTF-8
 CONFIG_FATFS_API_ENCODING_UTF_8=y
 
-# SD card in SPI mode (components/sd_card): SDMMC slot 0 would share the clock
-# divider with the ESP-Hosted SDIO link (slot 1) and break Wi-Fi / Bluetooth.
-CONFIG_SD_CARD_SPI_BUS_3=y
-CONFIG_SD_CARD_CS_GPIO=42
-CONFIG_SD_CARD_MOSI_GPIO=44
-CONFIG_SD_CARD_MISO_GPIO=39
-CONFIG_SD_CARD_SCLK_GPIO=43
+# SD card (components/sd_card): SDMMC slot 0, 4 bit, FAT filesystem. Slot 1 of the
+# same controller is the ESP-Hosted SDIO link to the co-processor, and both slots
+# share the host clock divider: keep the card at 4 MHz (300 kHz probing) so it
+# uses the same divider pair as the SDIO slot.
+CONFIG_SD_CARD_CLK_GPIO=43
+CONFIG_SD_CARD_CMD_GPIO=44
+CONFIG_SD_CARD_D0_GPIO=39
+CONFIG_SD_CARD_D1_GPIO=40
+CONFIG_SD_CARD_D2_GPIO=41
+CONFIG_SD_CARD_D3_GPIO=42
 CONFIG_SD_CARD_CD_GPIO=45
+# VDD: LDO_VO4 feeds VDD_IO_5 (pin 85) and the card rail, GPIO46 MOSFET (low = on)
 CONFIG_SD_CARD_PWR_LDO=4
 CONFIG_SD_CARD_PWR_LDO_MV=3300
 CONFIG_SD_CARD_PWR_EN_GPIO=46
 CONFIG_SD_CARD_PWR_EN_LEVEL=0
 CONFIG_SD_CARD_MAX_FREQ_KHZ=4000
+CONFIG_SD_CARD_INTERNAL_PULLUP=y
 
 # TC8002D /SHUTDOWN is active low (low = amplifier on, high = shut down)
 CONFIG_BOARD_ES8389_PA_SHUTDOWN_LEVEL=0
+
+# The co-processor needs longer than 1.5 s to come up (Wi-Fi + BT coex) before
+# the first SDIO command; too early and sdmmc card init fails with 0x107/0x109.
+CONFIG_ESP_HOSTED_HOST_CP_RESET_SETTLE_MS=1500
+
+CONFIG_WIFI_HOSTED_TX_POWER_QDBM=52
+
+# CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_4 is not set
+
+CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY=y

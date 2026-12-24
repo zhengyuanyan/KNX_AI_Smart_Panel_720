@@ -3,7 +3,8 @@ idf_component_register(
     INCLUDE_DIRS "include"
     REQUIRES
         fatfs
-        esp_driver_spi
+        sdmmc
+        esp_driver_sdmmc
         esp_driver_gpio
         esp_hw_support
 )

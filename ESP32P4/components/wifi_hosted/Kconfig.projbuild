@@ -17,4 +17,14 @@ menu "Panel Wi-Fi (ESP-Hosted over SDIO)"
         int "Connect retries before pausing"
         default 5
 
+    config WIFI_HOSTED_TX_POWER_QDBM
+        int "Wi-Fi transmit power limit (quarter dBm, 8..84)"
+        range 8 84
+        default 52
+        help
+            52 = 13 dBm, below the 20 dBm default of the co-processor. The
+            transmit current spikes of the ESP32-PICO-D4 pull the shared 3.3 V
+            rail down, and the SDIO link to it loses its framing when the rail
+            sags; a lower limit makes that noticeably rarer.
+
 endmenu

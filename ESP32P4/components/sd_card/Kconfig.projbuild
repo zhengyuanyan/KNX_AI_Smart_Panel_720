@@ -1,49 +1,35 @@
-menu "Board: SD card (SPI mode)"
+menu "Board: SD card (SDMMC slot 0)"
 
-    comment "The SD card runs over SPI, not SDMMC: the SDMMC host controller of the"
-    comment "ESP32-P4 has a single clock divider shared by both slots, so a card on"
-    comment "slot 0 and the ESP-Hosted SDIO link to the ESP32-PICO-D4 (slot 1) cannot"
-    comment "run at the same time. SPI leaves the SDIO co-processor link untouched."
-    comment "Wiring: SD CMD (DI) = MOSI, SD DAT0 (DO) = MISO, SD CLK = SCLK, SD DAT3 = CS"
+    comment "The card runs on the SDMMC host peripheral of the ESP32-P4, slot 0, 4 bit,"
+    comment "on the native pins of the chip: CLK GPIO43, CMD GPIO44, D0..D3 GPIO39..42."
+    comment "Slot 1 of the same controller is the ESP-Hosted SDIO link to the"
+    comment "ESP32-PICO-D4 co-processor, and both slots share the host clock divider,"
+    comment "so the card is probed at 300 kHz and runs at 4 MHz - the same divider pair"
+    comment "the SDIO slot uses (see sd_card.c)."
 
-    choice SD_CARD_SPI_BUS
-        prompt "SPI bus used by the SD card"
-        default SD_CARD_SPI_BUS_3
-        help
-            SPI3 is free on this panel. SPI2 (SD_CARD_SPI_BUS_2) is shared with
-            the W25Q128 font/weather flash and only usable when that flash keeps
-            a different CS.
-
-        config SD_CARD_SPI_BUS_2
-            bool "SPI2 (shared with the W25Q128 flash)"
-
-        config SD_CARD_SPI_BUS_3
-            bool "SPI3"
-    endchoice
-
-    config SD_CARD_CS_GPIO
-        int "SD card CS GPIO (SD DAT3)"
-        default 42
-
-    config SD_CARD_MOSI_GPIO
-        int "SD card MOSI GPIO (SD CMD / DI)"
-        default 44
-
-    config SD_CARD_MISO_GPIO
-        int "SD card MISO GPIO (SD DAT0 / DO)"
-        default 39
-
-    config SD_CARD_SCLK_GPIO
-        int "SD card SCLK GPIO (SD CLK)"
+    config SD_CARD_CLK_GPIO
+        int "SD CLK GPIO"
         default 43
 
-    config SD_CARD_DAT1_GPIO
-        int "SD DAT1 GPIO (unused by SPI, kept pulled up), -1 = not wired"
+    config SD_CARD_CMD_GPIO
+        int "SD CMD GPIO"
+        default 44
+
+    config SD_CARD_D0_GPIO
+        int "SD DAT0 GPIO"
+        default 39
+
+    config SD_CARD_D1_GPIO
+        int "SD DAT1 GPIO, -1 = not wired (1-bit mode)"
         default 40
 
-    config SD_CARD_DAT2_GPIO
-        int "SD DAT2 GPIO (unused by SPI, kept pulled up), -1 = not wired"
+    config SD_CARD_D2_GPIO
+        int "SD DAT2 GPIO, -1 = not wired (1-bit mode)"
         default 41
+
+    config SD_CARD_D3_GPIO
+        int "SD DAT3 GPIO, -1 = not wired (1-bit mode)"
+        default 42
 
     config SD_CARD_CD_GPIO
         int "SD card CD (card detect) GPIO, -1 = none"
@@ -59,12 +45,13 @@ menu "Board: SD card (SPI mode)"
         default 4
         help
             The ESP32-P4 has four general purpose LDO channels (LDO_VO1..VO4);
-            LDO_VO3 drives the MIPI DSI PHY of the display, LDO_VO4 is free and
-            feeds the SD card socket VDD on this board. The channel is acquired
-            once at start-up (esp_ldo_acquire_channel()) and stays on; the card
-            itself is switched on and off by the MOSFET on
-            CONFIG_SD_CARD_PWR_EN_GPIO. Set to -1 when the socket is supplied
-            from a board rail instead.
+            LDO_VO3 drives the MIPI DSI PHY of the display. On this board LDO_VO4
+            feeds the VDD_IO_5 IO domain (pin 85), which is the supply of the
+            SDMMC pins, and the card's own VDD comes from that rail through the
+            MOSFET on CONFIG_SD_CARD_PWR_EN_GPIO. The channel is acquired once at
+            start-up (esp_ldo_acquire_channel()) and stays on: it must not be
+            switched off, the IO domain would lose power. Set to -1 when the
+            socket is supplied from a board rail instead.
 
     config SD_CARD_PWR_LDO_MV
         int "SD card LDO voltage (mV)"
@@ -82,14 +69,18 @@ menu "Board: SD card (SPI mode)"
 
     config SD_CARD_MAX_FREQ_KHZ
         int "SD card clock frequency limit (kHz)"
-        range 400 40000
+        range 300 8000
         default 4000
+        help
+            Above 8 MHz the SDMMC host driver picks a different host clock
+            divider for the card slot, which re-clocks the SDIO slot of the
+            co-processor at the same time (shared controller, see sd_card.c).
+            Keep this at 4000 unless the SDIO link is not used.
 
     config SD_CARD_INTERNAL_PULLUP
-        bool "Enable the internal pull-ups of the SD data lines"
+        bool "Enable the internal pull-ups of the SD lines"
         default y
         help
-            SD over SPI needs pull-ups on CMD (MOSI), DAT0 (MISO) and DAT3 (CS).
             The internal pull-ups are enough for the short wires of a panel; turn
             this off when the board has external resistors.
 

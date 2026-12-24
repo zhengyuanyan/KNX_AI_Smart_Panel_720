@@ -15,6 +15,7 @@
 #include "freertos/event_groups.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_netif_ip_addr.h"
@@ -37,6 +38,14 @@
 #define WIFI_NVS_KEY_PASS "pass"
 #define WIFI_NVS_KEY_ENABLED "enabled"
 
+/* Co-processor bring-up: a power cycle through EN, then the ESP-Hosted probe.
+ * If the chip does not answer, the panel restarts (at most CP_FAIL_REBOOTS
+ * times in a row) instead of running without Wi-Fi and Bluetooth. */
+#define CP_POWER_OFF_MS 300 /* EN low: the chip is held in reset and discharges */
+#define CP_BOOT_MS      900 /* EN high -> the co-processor runs its SDIO slave */
+#define CP_FAIL_REBOOTS 3
+#define CP_FAIL_MAGIC   0xC0FFEE01u
+
 static uint32_t s_users; /* WIFI_HOSTED_USER_* claims keeping the co-processor on */
 static bool s_cp_on;
 
@@ -55,6 +64,39 @@ static uint16_t s_ap_count;
 static bool s_scanning;
 
 static wifi_hosted_cp_info_t s_cp_info;
+
+static bool s_link_restarting;
+
+/* ESP-Hosted reports a broken SDIO link (no answer, data CRC error, or an
+ * unrecoverable aggregate write) as EH_HOST_EVENT_TRANSPORT_FAILURE. With
+ * CONFIG_ESP_HOSTED_HOST_TRANSPORT_RESTART_ON_FAILURE disabled it no longer
+ * calls abort() itself, but the link does not come back either: the SDIO slot
+ * is left in a state where every command times out, and even
+ * esp_hosted_deinit() never returns once the transport is dead (it waits for
+ * the SDIO threads). The only reliable way back is a restart of the panel,
+ * which re-initialises the link and the radios from NVS - do it cleanly
+ * instead of leaving Wi-Fi and Bluetooth dead until someone toggles the
+ * switches. */
+static void link_restart_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(2000)); /* let the log line reach the console */
+    esp_restart();
+}
+
+static void transport_failure_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)data;
+    if (base != ESP_HOSTED_EVENT || id != ESP_HOSTED_EVENT_TRANSPORT_FAILURE || s_link_restarting) {
+        return;
+    }
+    s_link_restarting = true;
+    ESP_LOGE(TAG, "SDIO link to the ESP32-PICO-D4 failed: restarting the panel");
+    if (xTaskCreate(link_restart_task, "link_restart", 3072, NULL, 5, NULL) != pdPASS) {
+        esp_restart();
+    }
+}
 
 static void copy_bounded(char *dst, size_t dst_size, const char *src)
 {
@@ -180,6 +222,15 @@ bool wifi_hosted_cp_info(wifi_hosted_cp_info_t *out)
     return s_cp_info.valid;
 }
 
+/* ESP-Hosted can only be initialised once per boot, and after a failed bring-up
+ * its state machine stays in BRINGUP_FAILED for good (also esp_hosted_deinit()
+ * does not come back once the transport is dead). A co-processor that does not
+ * answer therefore cannot be retried from here: the panel restarts, and the
+ * counter below stops that from turning into a reboot loop when the SDIO
+ * wiring really is broken. */
+RTC_NOINIT_ATTR static uint32_t s_cp_fail_magic;
+RTC_NOINIT_ATTR static uint32_t s_cp_fail_count;
+
 static esp_err_t cp_power_up(void)
 {
     if (s_cp_on) {
@@ -189,28 +240,50 @@ static esp_err_t cp_power_up(void)
     if (rst >= 0) {
         gpio_reset_pin(rst);
         gpio_set_direction(rst, GPIO_MODE_OUTPUT);
-        gpio_set_level(rst, 1);
+        gpio_set_level(rst, 0); /* EN low: the chip is held in reset */
     }
     ESP_LOGI(TAG, "powering up the ESP32-PICO-D4 co-processor (EN=GPIO%d)", CONFIG_ESP_HOSTED_HOST_RESET_GPIO);
-    vTaskDelay(pdMS_TO_TICKS(50));
+    /* A real power-on reset (EN low for a while, then EN high and time for the
+     * co-processor to bring its SDIO slave up) works much more reliably than
+     * the 10 ms EN pulse of ESP-Hosted, which is why
+     * CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY lets the
+     * ESP-Hosted bring-up probe the running chip first and only pulse EN itself
+     * when that probe fails. */
+    vTaskDelay(pdMS_TO_TICKS(CP_POWER_OFF_MS));
+    if (rst >= 0) {
+        gpio_set_level(rst, 1);
+    }
+    vTaskDelay(pdMS_TO_TICKS(CP_BOOT_MS));
 
     int rc = esp_hosted_init();
-    if (rc != 0) {
-        ESP_LOGE(TAG, "esp_hosted_init failed (%d)", rc);
-        cp_pin_off();
-        return ESP_FAIL;
+    if (rc == 0) {
+        rc = esp_hosted_connect_to_slave();
     }
-    rc = esp_hosted_connect_to_slave();
-    if (rc != 0) {
-        ESP_LOGE(TAG, "ESP32-PICO-D4 co-processor did not respond (%d)", rc);
-        esp_hosted_deinit();
-        cp_pin_off();
-        return ESP_FAIL;
+    if (rc == 0) {
+        s_cp_on = true;
+        s_cp_fail_count = 0;
+        ESP_LOGI(TAG, "co-processor link up");
+        cp_info_query();
+        return ESP_OK;
     }
-    s_cp_on = true;
-    ESP_LOGI(TAG, "co-processor link up");
-    cp_info_query();
-    return ESP_OK;
+
+    ESP_LOGE(TAG, "ESP32-PICO-D4 co-processor did not answer (error %d)", rc);
+    cp_pin_off();
+    if (s_cp_fail_magic != CP_FAIL_MAGIC) {
+        s_cp_fail_magic = CP_FAIL_MAGIC;
+        s_cp_fail_count = 0;
+    }
+    s_cp_fail_count++;
+    if (s_cp_fail_count <= CP_FAIL_REBOOTS) {
+        ESP_LOGW(TAG, "restarting the panel to try the co-processor link again (%u of %u)",
+                 (unsigned)s_cp_fail_count, (unsigned)CP_FAIL_REBOOTS);
+        vTaskDelay(pdMS_TO_TICKS(500));
+        esp_restart();
+    }
+    ESP_LOGE(TAG, "co-processor link could not be established after %u restarts: Wi-Fi and Bluetooth "
+                  "stay unavailable (check the SDIO wiring, then power cycle the panel)",
+             (unsigned)CP_FAIL_REBOOTS);
+    return ESP_FAIL;
 }
 
 static void cp_power_down(void)
@@ -448,6 +521,8 @@ esp_err_t wifi_hosted_wifi_start(void)
     if (!s_handlers_registered) {
         esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL, NULL);
         esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL, NULL);
+        esp_event_handler_instance_register(ESP_HOSTED_EVENT, ESP_HOSTED_EVENT_TRANSPORT_FAILURE,
+                                           transport_failure_handler, NULL, NULL);
         s_handlers_registered = true;
     }
 
@@ -472,6 +547,16 @@ esp_err_t wifi_hosted_wifi_start(void)
         goto fail;
     }
 
+    /* Lower transmit power than the 20 dBm default: the current spikes of the
+     * co-processor are what makes the shared 3.3 V rail sag, and the SDIO link
+     * to the co-processor loses its framing when that happens. */
+    esp_err_t tx_err = esp_wifi_set_max_tx_power(CONFIG_WIFI_HOSTED_TX_POWER_QDBM);
+    if (tx_err != ESP_OK) {
+        ESP_LOGW(TAG, "max TX power not set: %s", esp_err_to_name(tx_err));
+    } else {
+        ESP_LOGI(TAG, "Wi-Fi TX power limited to %d dBm", CONFIG_WIFI_HOSTED_TX_POWER_QDBM / 4);
+    }
+
     s_wifi_on = true;
     s_connected = false;
     s_ip[0] = '\0';
@@ -486,15 +571,19 @@ fail:
     return ret;
 }
 
-esp_err_t wifi_hosted_wifi_stop(void)
+/* `keep_enabled` leaves the "Wi-Fi switched on" flag in NVS alone: a link
+ * recovery must bring the station back after the restart. */
+static void wifi_stop(bool keep_enabled)
 {
     if (!s_wifi_on) {
-        return ESP_OK;
+        return;
     }
     s_wifi_on = false;
     s_connected = false;
     s_ip[0] = '\0';
-    wifi_enabled_save(false);
+    if (!keep_enabled) {
+        wifi_enabled_save(false);
+    }
     esp_wifi_stop();
     esp_wifi_deinit();
     if (s_sta_netif != NULL) {
@@ -504,6 +593,11 @@ esp_err_t wifi_hosted_wifi_stop(void)
     post_status(false);
     ESP_LOGI(TAG, "Wi-Fi station stopped");
     wifi_hosted_cp_release(WIFI_HOSTED_USER_WIFI);
+}
+
+esp_err_t wifi_hosted_wifi_stop(void)
+{
+    wifi_stop(false);
     return ESP_OK;
 }
 

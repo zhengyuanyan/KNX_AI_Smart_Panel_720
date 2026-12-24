@@ -1,17 +1,13 @@
 /*
- * SD card slot of the ESP32-P4 panel (SPI mode).
+ * SD card slot of the ESP32-P4 panel (SDMMC slot 0, 4 bit).
  *
  * Wiring (Kconfig, components/sd_card/Kconfig.projbuild):
- *   SD CMD (DI)  = GPIO44 -> SPI MOSI
- *   SD DAT0 (DO) = GPIO39 -> SPI MISO
- *   SD CLK       = GPIO43 -> SPI SCLK
- *   SD DAT3      = GPIO42 -> SPI CS
+ *   SD CLK  = GPIO43, SD CMD = GPIO44, SD DAT0..DAT3 = GPIO39..GPIO42
+ *   (the native SDMMC slot 0 pins of the P4; slot 1 is the ESP-Hosted SDIO
+ *   link to the ESP32-PICO-D4 co-processor)
  *   CD (card detect, low when a card is inserted) = GPIO45
- *   power enable = GPIO46
- *
- * SPI and not SDMMC: the P4 SDMMC host controller has one clock divider for
- * both slots and slot 1 is the ESP-Hosted SDIO link to the co-processor, so
- * the card would knock out Wi-Fi / Bluetooth (see sd_card.c).
+ *   VDD: LDO_VO4 -> VDD_IO_5 (pin 85), card switched by the MOSFET on GPIO46
+ *   (low = powered)
  *
  * The card is mounted as a FAT filesystem at SD_CARD_MOUNT_POINT ("/sdcard").
  * Mounting is driven by the caller: sd_card_is_present() tells whether a card

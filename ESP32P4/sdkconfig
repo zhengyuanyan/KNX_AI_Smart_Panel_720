@@ -1424,38 +1424,38 @@ CONFIG_KNX_EEPROM_PATH="/littlefs/knx_eeprom.bin"
 # end of KNX Service (OpenKNX/knx V2.4.0 + OpenKNX/tpuart 1.1.0)
 
 #
-# Board: SD card (SPI mode)
+# Board: SD card (SDMMC slot 0)
 #
 
 #
-# The SD card runs over SPI, not SDMMC: the SDMMC host controller of the
+# The card runs on the SDMMC host peripheral of the ESP32-P4, slot 0, 4 bit,
 #
 
 #
-# ESP32-P4 has a single clock divider shared by both slots, so a card on
+# on the native pins of the chip: CLK GPIO43, CMD GPIO44, D0..D3 GPIO39..42.
 #
 
 #
-# slot 0 and the ESP-Hosted SDIO link to the ESP32-PICO-D4 (slot 1) cannot
+# Slot 1 of the same controller is the ESP-Hosted SDIO link to the
 #
 
 #
-# run at the same time. SPI leaves the SDIO co-processor link untouched.
+# ESP32-PICO-D4 co-processor, and both slots share the host clock divider,
 #
 
 #
-# Wiring: SD CMD (DI) = MOSI, SD DAT0 (DO) = MISO, SD CLK = SCLK, SD DAT3 = CS
+# so the card is probed at 300 kHz and runs at 4 MHz - the same divider pair
 #
-# CONFIG_SD_CARD_SPI_BUS_2 is not set
-CONFIG_SD_CARD_SPI_BUS_3=y
-CONFIG_SD_CARD_CS_GPIO=42
-CONFIG_SD_CARD_MOSI_GPIO=44
-CONFIG_SD_CARD_MISO_GPIO=39
-CONFIG_SD_CARD_SCLK_GPIO=43
-# default:
-CONFIG_SD_CARD_DAT1_GPIO=40
-# default:
-CONFIG_SD_CARD_DAT2_GPIO=41
+
+#
+# the SDIO slot uses (see sd_card.c).
+#
+CONFIG_SD_CARD_CLK_GPIO=43
+CONFIG_SD_CARD_CMD_GPIO=44
+CONFIG_SD_CARD_D0_GPIO=39
+CONFIG_SD_CARD_D1_GPIO=40
+CONFIG_SD_CARD_D2_GPIO=41
+CONFIG_SD_CARD_D3_GPIO=42
 CONFIG_SD_CARD_CD_GPIO=45
 # default:
 CONFIG_SD_CARD_CD_ACTIVE_LOW=y
@@ -1464,9 +1464,8 @@ CONFIG_SD_CARD_PWR_LDO_MV=3300
 CONFIG_SD_CARD_PWR_EN_GPIO=46
 CONFIG_SD_CARD_PWR_EN_LEVEL=0
 CONFIG_SD_CARD_MAX_FREQ_KHZ=4000
-# default:
 CONFIG_SD_CARD_INTERNAL_PULLUP=y
-# end of Board: SD card (SPI mode)
+# end of Board: SD card (SDMMC slot 0)
 
 #
 # Panel Wi-Fi (ESP-Hosted over SDIO)
@@ -1474,6 +1473,7 @@ CONFIG_SD_CARD_INTERNAL_PULLUP=y
 CONFIG_WIFI_HOSTED_SSID=""
 CONFIG_WIFI_HOSTED_PASSWORD=""
 CONFIG_WIFI_HOSTED_MAX_RETRY=5
+CONFIG_WIFI_HOSTED_TX_POWER_QDBM=52
 # end of Panel Wi-Fi (ESP-Hosted over SDIO)
 
 #
@@ -4974,11 +4974,8 @@ CONFIG_ESP_HOSTED_HOST_AUTO_FEAT_INIT=y
 #
 # Co-processor connection
 #
-# default:
-CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ALWAYS=y
-# default:
-# CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY is not set
-# default:
+# CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ALWAYS is not set
+CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY=y
 CONFIG_ESP_HOSTED_HOST_CP_RESET_SETTLE_MS=1500
 # default:
 CONFIG_ESP_HOSTED_HOST_CP_BRINGUP_TIMEOUT_MS=5000
@@ -4988,8 +4985,7 @@ CONFIG_ESP_HOSTED_HOST_CP_BRINGUP_ON_TIMEOUT_NONE=y
 # CONFIG_ESP_HOSTED_HOST_CP_BRINGUP_ON_TIMEOUT_REATTEMPT is not set
 # default:
 # CONFIG_ESP_HOSTED_HOST_CP_BRINGUP_ON_TIMEOUT_RESTART is not set
-# default:
-CONFIG_ESP_HOSTED_HOST_TRANSPORT_RESTART_ON_FAILURE=y
+# CONFIG_ESP_HOSTED_HOST_TRANSPORT_RESTART_ON_FAILURE is not set
 # end of Co-processor connection
 
 #
@@ -5070,7 +5066,7 @@ CONFIG_ESP_HOSTED_SDIO_SLOT_1=y
 CONFIG_ESP_HOSTED_HOST_SDIO_SLOT=1
 # default:
 # CONFIG_ESP_HOSTED_SD_PWR_CTRL_LDO_INTERNAL_IO is not set
-CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=12000
+CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=4000
 CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_1=y
 # CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_4 is not set
 # default:

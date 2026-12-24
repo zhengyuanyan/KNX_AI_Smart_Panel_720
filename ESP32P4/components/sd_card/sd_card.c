@@ -1,33 +1,41 @@
 /* SD card of the ESP32-P4 panel, see sd_card.h.
  *
- * SPI mode, not SDMMC: the P4 SDMMC host controller divides one clock for both
- * of its slots, and slot 1 carries the ESP-Hosted SDIO link to the
- * ESP32-PICO-D4 co-processor (Wi-Fi + Bluetooth). Re-clocking slot 0 for the
- * card (400 kHz during identification) breaks that link, so the card is driven
- * over SPI3 instead - on the same wires: SD CMD (DI) = MOSI, SD DAT0 (DO) =
- * MISO, SD CLK = SCLK, SD DAT3 = CS.
+ * The card is driven by the SDMMC host peripheral of the P4 (slot 0, 4 bit, the
+ * native SDMMC pins of the chip: CLK GPIO43, CMD GPIO44, D0..D3 GPIO39..42)
+ * with the standard IDF SD protocol driver (sdmmc_card_init()) and mounted as a
+ * FAT filesystem at SD_CARD_MOUNT_POINT.
  *
- * The block device is driven by this file itself and registered with FatFs as a
- * custom disk (ff_diskio_register) instead of going through sdmmc_card_init():
- * that one insists on reading the SD status register (ACMD13) after the
- * identification and aborts the whole mount when a card does not answer it -
- * some cards do not, while every block read still works. Only the commands a
- * read-only card needs are implemented here (CMD0/8/41/58/59/9/16/17), and the
- * disk interface refuses writes, so the filesystem on the card cannot be
- * damaged by the firmware.
+ * Slot 0 shares the SDMMC host controller with slot 1, which carries the
+ * ESP-Hosted SDIO link to the ESP32-PICO-D4 co-processor (Wi-Fi + Bluetooth).
+ * The two slots have their own card clock divider, but the host divider, the
+ * clock source and the data timeout belong to the controller
+ * (sd_host_slot_get_clk_dividers() in components/esp_driver_sdmmc). 4 MHz on
+ * slot 1 (CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ) is host_div 2 / card_div 10, and
+ * the card keeps that same host divider: it is probed at 300 kHz instead of the
+ * SD spec's 400 kHz, because 400 kHz (SDMMC_FREQ_PROBING) is special-cased to
+ * host_div 10 and would re-clock the SDIO slot while Wi-Fi is running. Keep
+ * CONFIG_SD_CARD_MAX_FREQ_KHZ at or below 8 MHz for the same reason.
  *
- * Socket power: the load switch is low-active (CONFIG_SD_CARD_PWR_EN_LEVEL = 0)
- * and all card lines are held low while the supply is off (see pins_park()). */
+ * Socket power: the SDMMC IO domain (VDD_IO_5, pin 85) is fed by the internal
+ * LDO_VO4 and the card's own VDD comes from that rail through the MOSFET that
+ * GPIO46 switches (low = powered). LDO_VO4 is acquired once at start-up and
+ * stays on, GPIO46 switches the card. While the supply is off every card line
+ * is driven low (pins_park()): otherwise the card is fed through its ESD
+ * protection diodes and left half-powered, which is what made cards unreadable.
+ */
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
-#include "driver/spi_master.h"
+#include "driver/sdmmc_host.h"
+#include "sdmmc_cmd.h"
 #include "esp_heap_caps.h"
 #include "esp_ldo_regulator.h"
 #include "esp_log.h"
 #include "ff.h"
 #include "diskio_impl.h"
+#include "diskio_sdmmc.h"
 #include "esp_vfs_fat.h"
 #include "sd_card.h"
 
@@ -35,58 +43,39 @@ static const char *TAG = "sd_card";
 
 /* A card that does not answer (no card in the socket while card detect says
  * "present", dirty contacts, ...) is retried at this interval, a limited number
- * of times. Endless power cycling of the socket is what upset the 3.3 V rail
- * (the ESP-Hosted SDIO link to the Wi-Fi co-processor died with it) and the
- * card itself: after SD_CARD_MAX_ATTEMPTS the socket stays unpowered until the
- * card is removed, and the next insertion starts a fresh try. */
-#define SD_CARD_RETRY_MS      15000
-#define SD_CARD_MAX_ATTEMPTS  3
-#define SD_CARD_PWR_SETTLE_MS 250    /* supply on -> card ready for CMD0 */
-#define SD_CARD_PWR_OFF_MS    120    /* supply off -> card fully discharged */
-#define SD_CARD_INIT_CLOCK_HZ 400000 /* identification, SD spec limit */
-#define SD_CARD_DATA_CLOCK_HZ (CONFIG_SD_CARD_MAX_FREQ_KHZ * 1000)
-#define SD_CARD_SECTOR_SIZE   512
-#define SD_CARD_DRIVE         "0:" /* FatFs drive of the card */
-#define SD_CARD_PDRV          0    /* physical drive registered with FatFs */
-#define SD_CARD_TOKEN_START   0xFE /* data block start token */
-#define SD_CARD_TOKEN_BUSY    0xFF
-#define STRINGIFY(x)          #x
-#define XSTRINGIFY(x)         STRINGIFY(x)
-#define SD_CARD_FORMAT_WORK   4096 /* FatFs work buffer while formatting */
-#define SD_CARD_DATA_TIMEOUT_MS 250 /* card -> data token, generous for slow cards */
-
-#if CONFIG_SD_CARD_SPI_BUS_2
-#define SD_CARD_SPI_HOST SPI2_HOST
-#else
-#define SD_CARD_SPI_HOST SPI3_HOST
-#endif
+ * of times: endless power cycling of the socket upsets the 3.3 V rail (and with
+ * it the SDIO link to the Wi-Fi co-processor) and the card itself. After
+ * SD_CARD_MAX_ATTEMPTS the socket stays unpowered until the card is removed,
+ * and the next insertion starts a fresh try. */
+#define SD_CARD_RETRY_MS        15000
+#define SD_CARD_MAX_ATTEMPTS    3
+#define SD_CARD_PWR_SETTLE_MS   250 /* supply on -> card ready for CMD0 */
+#define SD_CARD_PWR_OFF_MS      120 /* supply off -> card fully discharged */
+#define SD_CARD_PROBE_CLOCK_KHZ 300 /* identification, see the file comment */
+#define SD_CARD_DATA_CLOCK_KHZ  CONFIG_SD_CARD_MAX_FREQ_KHZ
+#define SD_CARD_SECTOR_SIZE     512
+#define SD_CARD_DRIVE           "0:" /* FatFs drive of the card */
+#define SD_CARD_PDRV            0    /* physical drive registered with FatFs */
+#define SD_CARD_FORMAT_WORK     4096 /* FatFs work buffer while formatting */
+#define STRINGIFY(x)            #x
+#define XSTRINGIFY(x)           STRINGIFY(x)
 
 static bool s_inited;
 static bool s_mounted;
 static TickType_t s_next_try;
 static uint32_t s_fail_count;
-#if CONFIG_SD_CARD_PWR_EN_GPIO >= 0
-static int s_pwr_level = CONFIG_SD_CARD_PWR_EN_LEVEL; /* level of "power on" */
-#endif
 static bool s_gave_up;   /* too many failed attempts for this insertion */
 static FATFS *s_fs;      /* FatFs work area, owned by the VFS registration */
-
-/* SPI bus / device and card state of the block driver. */
-static spi_device_handle_t s_dev;
-static bool s_bus_owned;
-static bool s_card_ready; /* identification done, block reads possible */
-static bool s_write_allowed; /* true only while sd_card_format() runs */
-static bool s_sdhc;       /* SDHC/SDXC: block addressing, 512 byte blocks */
-static uint32_t s_sectors; /* capacity in 512 byte sectors */
-static uint8_t s_ff[SD_CARD_SECTOR_SIZE + 32]; /* MOSI idle pattern, all 0xFF */
+static sdmmc_card_t *s_card;
+static bool s_slot_up;   /* SDMMC slot 0 added to the shared host controller */
+#if CONFIG_SD_CARD_PWR_EN_GPIO >= 0
+static const int s_pwr_level = CONFIG_SD_CARD_PWR_EN_LEVEL; /* level of "power on" */
+#endif
 
 /* ---------------- socket power ---------------- */
 
-static esp_ldo_channel_handle_t s_ldo; /* VDD rail of the socket (feeds the MOSFET) */
+static esp_ldo_channel_handle_t s_ldo; /* LDO_VO4: VDD_IO_5 + card VDD rail */
 
-/* The socket VDD comes from an internal LDO of the ESP32-P4 (LDO_VO4, 3.3 V)
- * through a MOSFET that GPIO46 switches: the LDO is acquired once at start-up
- * and stays on, GPIO46 switches the card itself on and off. */
 static void ldo_init(void)
 {
 #if CONFIG_SD_CARD_PWR_LDO > 0
@@ -106,8 +95,9 @@ static void ldo_init(void)
         return;
     }
 #if CONFIG_SD_CARD_PWR_EN_GPIO >= 0
-    ESP_LOGI(TAG, "SD card VDD: LDO_VO%d %d mV, switched by the MOSFET on GPIO%d", CONFIG_SD_CARD_PWR_LDO,
-             CONFIG_SD_CARD_PWR_LDO_MV, CONFIG_SD_CARD_PWR_EN_GPIO);
+    ESP_LOGI(TAG, "SD card VDD: LDO_VO%d %d mV (VDD_IO_5 / pin 85), card switched by the MOSFET on "
+                  "GPIO%d (level %d = on)", CONFIG_SD_CARD_PWR_LDO, CONFIG_SD_CARD_PWR_LDO_MV,
+             CONFIG_SD_CARD_PWR_EN_GPIO, CONFIG_SD_CARD_PWR_EN_LEVEL);
 #else
     ESP_LOGI(TAG, "SD card VDD: LDO_VO%d %d mV, no switch", CONFIG_SD_CARD_PWR_LDO, CONFIG_SD_CARD_PWR_LDO_MV);
 #endif
@@ -123,16 +113,13 @@ static void power_set(bool on)
 #endif
 }
 
-/* With the socket unpowered every card input that is driven high feeds the card
- * through its ESD diodes (the SPI clock, MOSI and chip select idle high). That
- * half-powered state is what leaves a card unreadable afterwards, so all card
- * lines are held low as long as the supply is off. `park == false` releases
- * them again for the SPI bus and the unused DAT1 / DAT2. */
+/* All card lines low while the socket is unpowered, see the file comment.
+ * park == false releases them again for the SDMMC peripheral. */
 static void pins_park(bool park)
 {
     const int lines[] = {
-        CONFIG_SD_CARD_MOSI_GPIO, CONFIG_SD_CARD_MISO_GPIO, CONFIG_SD_CARD_SCLK_GPIO, CONFIG_SD_CARD_CS_GPIO,
-        CONFIG_SD_CARD_DAT1_GPIO, CONFIG_SD_CARD_DAT2_GPIO,
+        CONFIG_SD_CARD_CLK_GPIO, CONFIG_SD_CARD_CMD_GPIO, CONFIG_SD_CARD_D0_GPIO,
+        CONFIG_SD_CARD_D1_GPIO,  CONFIG_SD_CARD_D2_GPIO,  CONFIG_SD_CARD_D3_GPIO,
     };
     for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
         if (lines[i] < 0) {
@@ -148,8 +135,8 @@ static void pins_park(bool park)
     }
 }
 
-/* Switches the socket supply off in the safe order: bus released and its lines
- * low first, then the rail down. */
+/* Switches the socket supply off in the safe order: lines low first, then the
+ * rail down. */
 static void power_off_clean(void)
 {
     pins_park(true);
@@ -158,499 +145,109 @@ static void power_off_clean(void)
     vTaskDelay(pdMS_TO_TICKS(SD_CARD_PWR_OFF_MS)); /* card discharges before any retry */
 }
 
-/* ---------------- SPI transport ---------------- */
+/* ---------------- card ---------------- */
 
-static void cs_set(bool low)
+/* Adds slot 0 to the SDMMC host controller and initialises the card. The
+ * controller itself may already be running slot 1 (the ESP-Hosted SDIO link):
+ * sdmmc_host_init() is a singleton and is not undone here, and the slot is
+ * removed again on close instead of de-initialising the whole host. */
+static esp_err_t card_init(void)
 {
-    gpio_set_level((gpio_num_t)CONFIG_SD_CARD_CS_GPIO, low ? 0 : 1);
-}
-
-static void spi_write(const uint8_t *src, size_t len)
-{
-    if (len == 0) {
-        return;
-    }
-    spi_transaction_t t = {
-        .length = len * 8,
-        .tx_buffer = src,
-        .rx_buffer = NULL,
-    };
-    spi_device_polling_transmit(s_dev, &t);
-}
-
-static void spi_read(uint8_t *dst, size_t len)
-{
-    if (len == 0) {
-        return;
-    }
-    spi_transaction_t t = {
-        .length = len * 8,
-        .tx_buffer = s_ff, /* the card needs 0xFF on MOSI while it sends */
-        .rx_buffer = dst,
-    };
-    spi_device_polling_transmit(s_dev, &t);
-}
-
-/* 0xFF clocks, used to let the card finish whatever it was doing. */
-static void spi_idle(size_t bytes)
-{
-    while (bytes > 0) {
-        size_t n = bytes > sizeof(s_ff) ? sizeof(s_ff) : bytes;
-        spi_write(s_ff, n);
-        bytes -= n;
-    }
-}
-
-static uint8_t spi_byte(void)
-{
-    uint8_t rx = 0xFF;
-    spi_read(&rx, 1);
-    return rx;
-}
-
-static esp_err_t spi_bus_start(uint32_t clock_hz)
-{
-    spi_bus_config_t bus_cfg = {
-        .mosi_io_num = CONFIG_SD_CARD_MOSI_GPIO,
-        .miso_io_num = CONFIG_SD_CARD_MISO_GPIO,
-        .sclk_io_num = CONFIG_SD_CARD_SCLK_GPIO,
-        .quadwp_io_num = -1,
-        .quadhd_io_num = -1,
-        .max_transfer_sz = SD_CARD_SECTOR_SIZE + 64,
-    };
-    esp_err_t err = spi_bus_initialize(SD_CARD_SPI_HOST, &bus_cfg, SPI_DMA_DISABLED);
-    if (err == ESP_OK) {
-        s_bus_owned = true;
-    } else if (err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "spi_bus_initialize failed: %s", esp_err_to_name(err));
+    esp_err_t err = sdmmc_host_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "SDMMC host controller: %s", esp_err_to_name(err));
         return err;
     }
-    /* The card releases MISO between its answers, so "ready" has to read as
-     * 0xFF: the card has its own pull-up on DAT0, this one is the belt. */
-    gpio_set_pull_mode((gpio_num_t)CONFIG_SD_CARD_MISO_GPIO, GPIO_PULLUP_ONLY);
-    spi_device_interface_config_t devcfg = {
-        .clock_speed_hz = (int)clock_hz,
-        .mode = 0,          /* SD SPI mode: CPOL = 0, CPHA = 0 */
-        .spics_io_num = -1, /* chip select by hand: it has to stay low over
-                             * command + response + data block */
-        .queue_size = 1,
-    };
-    err = spi_bus_add_device(SD_CARD_SPI_HOST, &devcfg, &s_dev);
+
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot.width = 4;
+    slot.clk = (gpio_num_t)CONFIG_SD_CARD_CLK_GPIO;
+    slot.cmd = (gpio_num_t)CONFIG_SD_CARD_CMD_GPIO;
+    slot.d0 = (gpio_num_t)CONFIG_SD_CARD_D0_GPIO;
+    slot.d1 = (gpio_num_t)CONFIG_SD_CARD_D1_GPIO;
+    slot.d2 = (gpio_num_t)CONFIG_SD_CARD_D2_GPIO;
+    slot.d3 = (gpio_num_t)CONFIG_SD_CARD_D3_GPIO;
+    /* The width is 4: the higher data lines are not used, and their defaults
+     * (GPIO45..48) are the card detect and the power MOSFET on this board. */
+    slot.d4 = GPIO_NUM_NC;
+    slot.d5 = GPIO_NUM_NC;
+    slot.d6 = GPIO_NUM_NC;
+    slot.d7 = GPIO_NUM_NC;
+    slot.cd = SDMMC_SLOT_NO_CD;
+    slot.wp = SDMMC_SLOT_NO_WP;
+#if CONFIG_SD_CARD_INTERNAL_PULLUP
+    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+#endif
+
+    err = sdmmc_host_init_slot(SDMMC_HOST_SLOT_0, &slot);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "spi_bus_add_device failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "SDMMC slot 0: %s", esp_err_to_name(err));
+        return err;
+    }
+    s_slot_up = true;
+
+    /* Before the first command: 300 kHz keeps the shared host divider of the
+     * controller the same as the SDIO slot's (see the file comment). */
+    err = sdmmc_host_set_card_clk(SDMMC_HOST_SLOT_0, SD_CARD_PROBE_CLOCK_KHZ);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "SDMMC slot 0 clock: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.slot = SDMMC_HOST_SLOT_0;
+    host.max_freq_khz = SD_CARD_DATA_CLOCK_KHZ;
+
+    s_card = calloc(1, sizeof(*s_card));
+    if (s_card == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    err = sdmmc_card_init(&host, s_card);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "SD card init failed: %s", esp_err_to_name(err));
+        free(s_card);
+        s_card = NULL;
+        return err;
+    }
+    return ESP_OK;
+}
+
+static void card_free(void)
+{
+    if (s_card != NULL) {
+        sdmmc_card_deinit(s_card);
+        free(s_card);
+        s_card = NULL;
+    }
+    if (s_slot_up) {
+        sdmmc_host_deinit_slot(SDMMC_HOST_SLOT_0);
+        s_slot_up = false;
+    }
+}
+
+/* Switches the socket on and initialises the card (no filesystem). */
+static esp_err_t card_open(void)
+{
+    /* The socket switch is low-active on this board (GPIO46 low = card
+     * powered). No polarity probing: every probe is a power cycle of the card,
+     * and a card that is cut off mid-way is what became unreadable. */
+    pins_park(false);
+    power_set(true);
+    vTaskDelay(pdMS_TO_TICKS(SD_CARD_PWR_SETTLE_MS)); /* supply + card power-on reset */
+
+    esp_err_t err = card_init();
+    if (err != ESP_OK) {
+        card_free();
+        power_off_clean();
     }
     return err;
 }
 
-static void spi_bus_stop(void)
+static void card_close(void)
 {
-    if (s_dev != NULL) {
-        spi_bus_remove_device(s_dev);
-        s_dev = NULL;
-    }
-    if (s_bus_owned) {
-        spi_bus_free(SD_CARD_SPI_HOST);
-        s_bus_owned = false;
-    }
+    card_free();
+    power_off_clean();
 }
-
-/* Changes the clock without touching the bus (and its pin configuration): the
- * card must not see any glitch on clock or data lines while it is selected. */
-static esp_err_t spi_device_reclock(uint32_t clock_hz)
-{
-    if (s_dev != NULL) {
-        spi_bus_remove_device(s_dev);
-        s_dev = NULL;
-    }
-    return spi_bus_start(clock_hz);
-}
-
-/* ---------------- SD SPI commands ---------------- */
-
-/* The card signals "busy" by holding MISO low (while it finishes a data block
- * or an internal operation). A command sent during that time is either ignored
- * or answered with 0x04, and a block read started too early returns garbage -
- * so every command transaction ends by waiting for the line to go high. */
-static bool sd_wait_ready(uint32_t timeout_ms)
-{
-    TickType_t start = xTaskGetTickCount();
-    uint8_t chunk[8];
-    while ((xTaskGetTickCount() - start) < pdMS_TO_TICKS(timeout_ms)) {
-        spi_read(chunk, sizeof(chunk));
-        bool all_high = true;
-        for (size_t i = 0; i < sizeof(chunk); i++) {
-            if (chunk[i] != 0xFF) {
-                all_high = false;
-                break;
-            }
-        }
-        if (all_high) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* Sends one command (chip select must be low already) and returns the R1
- * response byte, 0xFF when the card stayed silent. */
-static uint8_t sd_cmd(uint8_t cmd, uint32_t arg, uint8_t crc)
-{
-    uint8_t frame[6];
-    frame[0] = (uint8_t)(0x40 | cmd);
-    frame[1] = (uint8_t)(arg >> 24);
-    frame[2] = (uint8_t)(arg >> 16);
-    frame[3] = (uint8_t)(arg >> 8);
-    frame[4] = (uint8_t)arg;
-    frame[5] = (uint8_t)((crc & 0xFE) | 0x01); /* stop bit */
-    spi_write(frame, sizeof(frame));
-
-    for (int i = 0; i < 10; i++) { /* Ncr: at most 8 bytes before the answer */
-        uint8_t r = spi_byte();
-        if ((r & 0x80) == 0) {
-            return r;
-        }
-    }
-    return 0xFF;
-}
-
-/* Ends a command transaction: chip select high plus eight more clocks so the
- * card releases MISO, then waits until the card is ready again. */
-static void sd_cmd_end(void)
-{
-    cs_set(false);
-    spi_byte();
-    sd_wait_ready(SD_CARD_DATA_TIMEOUT_MS);
-}
-
-/* Reads `len` data bytes after a successful command: waits for the start token,
- * then takes the payload and the two CRC bytes. Slow cards may take tens of
- * milliseconds before they send the block, hence the time based wait. */
-static bool sd_read_block_data(uint8_t *dst, size_t len)
-{
-    uint8_t chunk[8];
-    bool found = false;
-    size_t got = 0;
-    TickType_t start = xTaskGetTickCount();
-    while (!found && (xTaskGetTickCount() - start) < pdMS_TO_TICKS(SD_CARD_DATA_TIMEOUT_MS)) {
-        spi_read(chunk, sizeof(chunk));
-        for (size_t i = 0; i < sizeof(chunk); i++) {
-            if (chunk[i] == SD_CARD_TOKEN_START) {
-                got = sizeof(chunk) - i - 1;
-                if (got > len) {
-                    got = len;
-                }
-                memcpy(dst, chunk + i + 1, got);
-                found = true;
-                break;
-            }
-            if (chunk[i] != SD_CARD_TOKEN_BUSY) {
-                return false; /* data error token */
-            }
-        }
-    }
-    if (!found) {
-        return false; /* no data block: timeout */
-    }
-    if (got < len) {
-        spi_read(dst + got, len - got);
-    }
-    uint8_t crc[2];
-    spi_read(crc, sizeof(crc)); /* CRC is not checked, cards may send none */
-    return true;
-}
-
-/* CMD17: reads one block of the card (lba in 512 byte units). */
-static bool sd_read_block(uint32_t lba, uint8_t *dst)
-{
-    if (!s_card_ready) {
-        return false;
-    }
-    uint8_t last_r1 = 0xFF;
-    for (int attempt = 0; attempt < 2; attempt++) {
-        uint32_t arg = s_sdhc ? lba : lba * SD_CARD_SECTOR_SIZE;
-        cs_set(true);
-        spi_idle(1);
-        uint8_t r1 = sd_cmd(17, arg, 0xFF);
-        last_r1 = r1;
-        bool ok = (r1 == 0x00) && sd_read_block_data(dst, SD_CARD_SECTOR_SIZE);
-        sd_cmd_end();
-        if (ok) {
-            return true;
-        }
-    }
-    ESP_LOGE(TAG, "read of block %u failed (R1 = 0x%02x)", (unsigned)lba, last_r1);
-    return false;
-}
-
-/* CMD24: writes one block of the card. Only used by sd_card_format(); normal
- * operation is read-only (see sd_disk_write()). */
-static bool sd_write_block(uint32_t lba, const uint8_t *src)
-{
-    if (!s_card_ready) {
-        return false;
-    }
-    uint32_t arg = s_sdhc ? lba : lba * SD_CARD_SECTOR_SIZE;
-    cs_set(true);
-    spi_idle(1);
-    uint8_t r1 = sd_cmd(24, arg, 0xFF);
-    if (r1 != 0x00) {
-        sd_cmd_end();
-        ESP_LOGE(TAG, "CMD24 (%u) refused: R1 = 0x%02x", (unsigned)lba, r1);
-        return false;
-    }
-    const uint8_t token = SD_CARD_TOKEN_START;
-    const uint8_t crc[2] = {0xFF, 0xFF}; /* CRC is off (CMD59) */
-    spi_write(&token, 1);
-    spi_write(src, SD_CARD_SECTOR_SIZE);
-    spi_write(crc, sizeof(crc));
-
-    /* Data response: xxx0SSS1, SSS = 010 means accepted. Idle bytes are 0xFF,
-     * the card may hold MISO low (0x00) before the token is shifted out. */
-    uint8_t resp = 0xFF;
-    for (int i = 0; i < 16; i++) {
-        resp = spi_byte();
-        if (resp != 0xFF && (resp & 0x01) != 0) {
-            break;
-        }
-    }
-    bool ok = (resp & 0x1F) == 0x05;
-    if (ok) {
-        /* The card holds MISO low while it programs the block. */
-        TickType_t start = xTaskGetTickCount();
-        uint8_t busy[8];
-        while ((xTaskGetTickCount() - start) < pdMS_TO_TICKS(1000)) {
-            spi_read(busy, sizeof(busy));
-            bool still_busy = true;
-            for (size_t i = 0; i < sizeof(busy); i++) {
-                if (busy[i] != 0x00) {
-                    still_busy = false;
-                    break;
-                }
-            }
-            if (!still_busy) {
-                break;
-            }
-        }
-    }
-    sd_cmd_end();
-    if (!ok) {
-        ESP_LOGE(TAG, "write of block %u rejected (0x%02x)", (unsigned)lba, resp);
-    }
-    return ok;
-}
-
-/* ---------------- card identification ---------------- */
-
-static bool sd_read_csd(uint8_t csd[16])
-{
-    cs_set(true);
-    spi_idle(1);
-    uint8_t r1 = sd_cmd(9, 0, 0xFF);
-    bool ok = (r1 == 0x00) && sd_read_block_data(csd, sizeof(uint8_t) * 16);
-    sd_cmd_end();
-    return ok;
-}
-
-static uint32_t csd_capacity_sectors(const uint8_t csd[16])
-{
-    if ((csd[0] >> 6) == 1) { /* SDHC / SDXC: C_SIZE in 512 KB units */
-        uint32_t c_size = ((uint32_t)(csd[7] & 0x3F) << 16) | ((uint32_t)csd[8] << 8) | csd[9];
-        return (c_size + 1) * 1024;
-    }
-    /* Standard capacity: C_SIZE, C_SIZE_MULT and READ_BL_LEN */
-    uint32_t c_size = ((uint32_t)(csd[6] & 0x03) << 10) | ((uint32_t)csd[7] << 2) | (csd[8] >> 6);
-    uint32_t c_size_mult = ((uint32_t)(csd[9] & 0x03) << 1) | (csd[10] >> 7);
-    uint32_t read_bl_len = csd[5] & 0x0F;
-    uint64_t bytes = (uint64_t)(c_size + 1) << (c_size_mult + 2) << read_bl_len;
-    return (uint32_t)(bytes / SD_CARD_SECTOR_SIZE);
-}
-
-/* Puts the card into SPI mode, reads its capacity and switches to the data
- * clock: CMD0/8/41/58/59/9/16, no ACMD13 (see the file header). */
-static esp_err_t sd_card_identify(void)
-{
-    s_card_ready = false;
-    s_sectors = 0;
-
-    cs_set(false);
-    spi_idle(12); /* 80+ clocks with CS high after power-on */
-
-    /* CMD0: reset into SPI mode. CRC 0x95 is the one value that is checked. */
-    uint8_t r1 = 0xFF;
-    for (int i = 0; i < 10 && r1 != 0x01; i++) {
-        cs_set(true);
-        r1 = sd_cmd(0, 0, 0x95);
-        sd_cmd_end();
-        if (r1 != 0x01) {
-            vTaskDelay(pdMS_TO_TICKS(20));
-        }
-    }
-    if (r1 != 0x01) {
-        ESP_LOGE(TAG, "CMD0: no answer from the card (R1 = 0x%02x)", r1);
-        return ESP_ERR_TIMEOUT;
-    }
-
-    /* CMD8: interface conditions, tells v1 cards from v2 ones. */
-    bool v2 = false;
-    cs_set(true);
-    r1 = sd_cmd(8, 0x1AA, 0x87);
-    if (r1 == 0x01) {
-        uint8_t r7[4];
-        spi_read(r7, sizeof(r7));
-        v2 = (r7[2] == 0x01 && r7[3] == 0xAA);
-    }
-    sd_cmd_end();
-
-    /* ACMD41 until the card leaves the idle state. */
-    bool ready = false;
-    for (int i = 0; i < 200 && !ready; i++) {
-        cs_set(true);
-        uint8_t r55 = sd_cmd(55, 0, 0xFF);
-        sd_cmd_end();
-        if (r55 > 0x01) {
-            break; /* illegal command or busy */
-        }
-        cs_set(true);
-        r1 = sd_cmd(41, v2 ? 0x40FF8000u : 0x00FF8000u, 0xFF); /* HCS for v2 cards */
-        sd_cmd_end();
-        if (r1 == 0x00) {
-            ready = true;
-        } else if (r1 != 0x01) {
-            break;
-        } else {
-            vTaskDelay(pdMS_TO_TICKS(10));
-        }
-    }
-    if (!ready) {
-        ESP_LOGE(TAG, "ACMD41: card never left the idle state (R1 = 0x%02x)", r1);
-        return ESP_ERR_TIMEOUT;
-    }
-
-    /* CMD58: OCR, bit 30 tells SDHC/SDXC (block addressing). */
-    cs_set(true);
-    r1 = sd_cmd(58, 0, 0xFF);
-    uint8_t ocr[4] = {0};
-    if (r1 == 0x00) {
-        spi_read(ocr, sizeof(ocr));
-    }
-    sd_cmd_end();
-    if (r1 != 0x00) {
-        ESP_LOGE(TAG, "CMD58: OCR read failed (R1 = 0x%02x)", r1);
-        return ESP_ERR_TIMEOUT;
-    }
-    s_sdhc = (ocr[0] & 0x40) != 0;
-
-    /* CMD59: CRC checking off (the default in SPI mode, set explicitly). */
-    cs_set(true);
-    sd_cmd(59, 0, 0xFF);
-    sd_cmd_end();
-
-    if (!s_sdhc) {
-        /* Standard capacity cards need the block length set to 512 bytes. */
-        cs_set(true);
-        r1 = sd_cmd(16, SD_CARD_SECTOR_SIZE, 0xFF);
-        sd_cmd_end();
-        if (r1 != 0x00) {
-            ESP_LOGE(TAG, "CMD16: cannot set the block length (R1 = 0x%02x)", r1);
-            return ESP_FAIL;
-        }
-    }
-
-    uint8_t csd[16];
-    if (!sd_read_csd(csd)) {
-        ESP_LOGE(TAG, "CMD9: cannot read the CSD register");
-        return ESP_ERR_TIMEOUT;
-    }
-    s_sectors = csd_capacity_sectors(csd);
-    if (s_sectors < 64) {
-        ESP_LOGE(TAG, "CSD reports only %u sectors", (unsigned)s_sectors);
-        return ESP_FAIL;
-    }
-
-    /* Identification is done (400 kHz); data transfers run faster. */
-    esp_err_t err = ESP_OK;
-    if (SD_CARD_DATA_CLOCK_HZ != SD_CARD_INIT_CLOCK_HZ) {
-        err = spi_device_reclock(SD_CARD_DATA_CLOCK_HZ);
-        if (err != ESP_OK) {
-            return err;
-        }
-    }
-
-    s_card_ready = true;
-    ESP_LOGI(TAG, "card identified: %s, %u MB, %s addressing, %d kHz", s_sdhc ? "SDHC/SDXC" : "SDSC",
-             (unsigned)(s_sectors / 2048), s_sdhc ? "block" : "byte", CONFIG_SD_CARD_MAX_FREQ_KHZ);
-    return ESP_OK;
-}
-
-/* ---------------- FatFs disk interface (read only) ---------------- */
-
-static DSTATUS sd_disk_init(BYTE pdrv)
-{
-    (void)pdrv;
-    return s_card_ready ? 0 : STA_NOINIT;
-}
-
-static DSTATUS sd_disk_status(BYTE pdrv)
-{
-    (void)pdrv;
-    return s_card_ready ? 0 : STA_NOINIT;
-}
-
-static DRESULT sd_disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
-{
-    (void)pdrv;
-    for (UINT i = 0; i < count; i++) {
-        if (!sd_read_block((uint32_t)(sector + i), buff + (size_t)i * SD_CARD_SECTOR_SIZE)) {
-            return RES_ERROR;
-        }
-    }
-    return RES_OK;
-}
-
-/* The panel only reads from the card: writes are refused unless sd_card_format()
- * is running, which guarantees that the filesystem on the card cannot be damaged
- * by normal operation. */
-static DRESULT sd_disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
-{
-    (void)pdrv;
-    if (!s_write_allowed) {
-        return RES_WRPRT;
-    }
-    for (UINT i = 0; i < count; i++) {
-        if (!sd_write_block((uint32_t)(sector + i), buff + (size_t)i * SD_CARD_SECTOR_SIZE)) {
-            return RES_ERROR;
-        }
-    }
-    return RES_OK;
-}
-
-static DRESULT sd_disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
-{
-    (void)pdrv;
-    switch (cmd) {
-    case CTRL_SYNC:
-        return RES_OK;
-    case GET_SECTOR_COUNT:
-        *(DWORD *)buff = s_sectors;
-        return RES_OK;
-    case GET_SECTOR_SIZE:
-        *(WORD *)buff = SD_CARD_SECTOR_SIZE;
-        return RES_OK;
-    case GET_BLOCK_SIZE:
-        *(DWORD *)buff = 1;
-        return RES_OK;
-    default:
-        return RES_ERROR;
-    }
-}
-
-static const ff_diskio_impl_t s_disk_impl = {
-    .init = &sd_disk_init,
-    .status = &sd_disk_status,
-    .read = &sd_disk_read,
-    .write = &sd_disk_write,
-    .ioctl = &sd_disk_ioctl,
-};
 
 /* ---------------- filesystem ---------------- */
 
@@ -659,11 +256,14 @@ static const ff_diskio_impl_t s_disk_impl = {
  * is simply formatted as exFAT need different answers. */
 static void log_volume_type(void)
 {
-    uint8_t *sec = malloc(SD_CARD_SECTOR_SIZE);
+    if (s_card == NULL) {
+        return;
+    }
+    uint8_t *sec = heap_caps_malloc(SD_CARD_SECTOR_SIZE, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     if (sec == NULL) {
         return;
     }
-    if (!sd_read_block(0, sec)) {
+    if (sdmmc_read_sectors(s_card, sec, 0, 1) != ESP_OK) {
         free(sec);
         return;
     }
@@ -673,7 +273,7 @@ static void log_volume_type(void)
     if (mbr) {
         lba = (uint32_t)sec[446 + 8] | ((uint32_t)sec[446 + 9] << 8) | ((uint32_t)sec[446 + 10] << 16) |
               ((uint32_t)sec[446 + 11] << 24);
-        if (lba != 0 && sd_read_block(lba, sec)) {
+        if (lba != 0 && sdmmc_read_sectors(s_card, sec, lba, 1) == ESP_OK) {
             vbr = sec;
         }
     }
@@ -695,7 +295,7 @@ static void log_volume_type(void)
 
 static esp_err_t filesystem_mount(void)
 {
-    ff_diskio_register(SD_CARD_PDRV, &s_disk_impl);
+    ff_diskio_register_sdmmc(SD_CARD_PDRV, s_card);
 
     esp_vfs_fat_conf_t conf = {
         .base_path = SD_CARD_MOUNT_POINT,
@@ -735,38 +335,6 @@ static void filesystem_unmount(void)
     ff_diskio_unregister(SD_CARD_PDRV);
 }
 
-/* Switches the socket on and identifies the card (no filesystem). */
-static esp_err_t card_open(void)
-{
-    /* The socket switch is low-active on this board (measured: GPIO46 low = card
-     * powered), hence CONFIG_SD_CARD_PWR_EN_LEVEL = 0. No polarity probing: every
-     * probe is a power cycle of the card, and a card that is cut off mid-way is
-     * what became unreadable. */
-    pins_park(false);
-    gpio_set_direction((gpio_num_t)CONFIG_SD_CARD_CS_GPIO, GPIO_MODE_OUTPUT);
-    cs_set(false);
-    power_set(true);
-    vTaskDelay(pdMS_TO_TICKS(SD_CARD_PWR_SETTLE_MS)); /* supply + card power-on reset */
-
-    esp_err_t err = spi_bus_start(SD_CARD_INIT_CLOCK_HZ);
-    if (err == ESP_OK) {
-        err = sd_card_identify();
-    }
-    if (err != ESP_OK) {
-        s_card_ready = false;
-        spi_bus_stop();
-        power_off_clean();
-    }
-    return err;
-}
-
-static void card_close(void)
-{
-    s_card_ready = false;
-    spi_bus_stop();
-    power_off_clean();
-}
-
 /* ---------------- public API ---------------- */
 
 esp_err_t sd_card_init(void)
@@ -774,9 +342,8 @@ esp_err_t sd_card_init(void)
     if (s_inited) {
         return ESP_OK;
     }
-    memset(s_ff, 0xFF, sizeof(s_ff));
     esp_err_t err = ESP_OK;
-    ldo_init(); /* VDD rail of the socket, stays on */
+    ldo_init(); /* VDD_IO_5 domain + card VDD rail, stays on */
 #if CONFIG_SD_CARD_PWR_EN_GPIO >= 0
     gpio_config_t pwr = {
         .pin_bit_mask = 1ULL << CONFIG_SD_CARD_PWR_EN_GPIO,
@@ -861,11 +428,11 @@ esp_err_t sd_card_mount(void)
         s_fail_count = 0;
         s_gave_up = false;
         s_mounted = true;
-        ESP_LOGI(TAG, "SD card mounted at %s: %u MB (%u MB free), SPI%d CS=GPIO%d MOSI=GPIO%d MISO=GPIO%d "
-                      "SCLK=GPIO%d, %d kHz",
-                 SD_CARD_MOUNT_POINT, (unsigned)sd_card_size_mb(), (unsigned)sd_card_free_mb(),
-                 (SD_CARD_SPI_HOST == SPI2_HOST ? 2 : 3), CONFIG_SD_CARD_CS_GPIO, CONFIG_SD_CARD_MOSI_GPIO,
-                 CONFIG_SD_CARD_MISO_GPIO, CONFIG_SD_CARD_SCLK_GPIO, CONFIG_SD_CARD_MAX_FREQ_KHZ);
+        ESP_LOGI(TAG, "SD card mounted at %s: \"%.8s\" %u MB (%u MB free), SDMMC slot 0, 4-bit "
+                      "CLK=GPIO%d CMD=GPIO%d D0..D3=GPIO%d..%d, %d kHz",
+                 SD_CARD_MOUNT_POINT, s_card->cid.name, (unsigned)sd_card_size_mb(),
+                 (unsigned)sd_card_free_mb(), CONFIG_SD_CARD_CLK_GPIO, CONFIG_SD_CARD_CMD_GPIO,
+                 CONFIG_SD_CARD_D0_GPIO, CONFIG_SD_CARD_D3_GPIO, SD_CARD_DATA_CLOCK_KHZ);
         return ESP_OK;
     }
 
@@ -882,10 +449,9 @@ esp_err_t sd_card_mount(void)
             ESP_LOGW(TAG, "SD card not responding (%s) after %u attempts: socket stays off until the card is "
                           "removed and inserted again (or 弹出SD卡 / 文件夹 is used)",
                      esp_err_to_name(err), (unsigned)s_fail_count);
-            ESP_LOGW(TAG, "check the wiring: SD CMD -> GPIO%d (MOSI), SD DAT0 -> GPIO%d (MISO), SD CLK -> "
-                          "GPIO%d, SD DAT3 -> GPIO%d (CS), CD -> GPIO%d, VDD -> %s",
-                     CONFIG_SD_CARD_MOSI_GPIO, CONFIG_SD_CARD_MISO_GPIO, CONFIG_SD_CARD_SCLK_GPIO,
-                     CONFIG_SD_CARD_CS_GPIO, CONFIG_SD_CARD_CD_GPIO,
+            ESP_LOGW(TAG, "check the wiring: SDMMC slot 0 CLK=GPIO%d CMD=GPIO%d D0..D3=GPIO%d..%d, CD=GPIO%d, "
+                          "VDD -> %s", CONFIG_SD_CARD_CLK_GPIO, CONFIG_SD_CARD_CMD_GPIO, CONFIG_SD_CARD_D0_GPIO,
+                     CONFIG_SD_CARD_D3_GPIO, CONFIG_SD_CARD_CD_GPIO,
 #if CONFIG_SD_CARD_PWR_LDO > 0 && CONFIG_SD_CARD_PWR_EN_GPIO >= 0
                      "LDO_VO" XSTRINGIFY(CONFIG_SD_CARD_PWR_LDO) " through the GPIO" XSTRINGIFY(
                          CONFIG_SD_CARD_PWR_EN_GPIO) " MOSFET"
@@ -923,7 +489,7 @@ esp_err_t sd_card_format(void)
     if (!sd_card_is_present()) {
         return ESP_ERR_NOT_FOUND;
     }
-    esp_err_t err = s_card_ready ? ESP_OK : card_open();
+    esp_err_t err = s_card != NULL ? ESP_OK : card_open();
     if (err != ESP_OK) {
         return err;
     }
@@ -937,17 +503,15 @@ esp_err_t sd_card_format(void)
         return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(TAG, "formatting the card as FAT32 (%u MB), this takes a while ...",
-             (unsigned)(s_sectors * SD_CARD_SECTOR_SIZE / (1024 * 1024)));
-    ff_diskio_register(SD_CARD_PDRV, &s_disk_impl);
+             (unsigned)((uint64_t)s_card->csd.capacity * s_card->csd.sector_size / (1024 * 1024)));
+    ff_diskio_register_sdmmc(SD_CARD_PDRV, s_card);
     MKFS_PARM opt = {.fmt = FM_FAT32, .n_fat = 2, .align = 0, .n_root = 0, .au_size = 0};
-    s_write_allowed = true;
     FRESULT fr = f_mkfs(SD_CARD_DRIVE, &opt, work, SD_CARD_FORMAT_WORK);
     if (fr != FR_OK) {
         /* Cards below ~33 MB cannot hold FAT32. */
         opt.fmt = FM_ANY;
         fr = f_mkfs(SD_CARD_DRIVE, &opt, work, SD_CARD_FORMAT_WORK);
     }
-    s_write_allowed = false;
     free(work);
     ff_diskio_unregister(SD_CARD_PDRV);
     if (fr != FR_OK) {
@@ -982,9 +546,7 @@ void sd_card_unmount(void)
         return;
     }
     filesystem_unmount();
-    s_card_ready = false;
-    spi_bus_stop();
-    power_off_clean(); /* lines low, then the supply off: no half-powered card */
+    card_close(); /* lines low, slot released, then the supply off: no half-powered card */
     sd_card_retry_reset();
     s_mounted = false;
     ESP_LOGI(TAG, "SD card unmounted (socket power off)");
@@ -992,10 +554,10 @@ void sd_card_unmount(void)
 
 uint32_t sd_card_size_mb(void)
 {
-    if (!s_mounted) {
+    if (!s_mounted || s_card == NULL) {
         return 0;
     }
-    return (uint32_t)((uint64_t)s_sectors * SD_CARD_SECTOR_SIZE / (1024 * 1024));
+    return (uint32_t)((uint64_t)s_card->csd.capacity * s_card->csd.sector_size / (1024 * 1024));
 }
 
 uint32_t sd_card_free_mb(void)
