@@ -32,8 +32,8 @@
 | 触摸 FT6336U | 软件 I2C：SDA GPIO35 / SCL GPIO36，400 kHz；INT GPIO26、RST GPIO23、地址 0x38；轮询 6 ms |
 | W25Q128 字库盘（SPI2） | 16 MB SPI NOR（JEDEC 0xEF4018；兼容旧板 8 MB W25Q64），/CS GPIO7、DI GPIO8、CLK GPIO9、DO GPIO10、/WP GPIO11、/HOLD GPIO6，20 MHz，0x0B 快速读 |
 | KNX TPUart（NCN5120） | UART1 TX GPIO50 / RX GPIO51（19200 → 38400 8E1）；SAVE 输入 GPIO52（低有效）；编程按钮 GPIO49（低有效）；编程 LED 由界面自绘（`CONFIG_KNX_PROG_LED_GPIO=-1`） |
-| 协处理器 SDIO（slot 1） | CLK GPIO33、CMD GPIO30、D0 GPIO29、D1 GPIO28、D2 GPIO32、D3 GPIO31；EN GPIO27（低 = 断电）；4 位，12 MHz（`CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=12000`，留出时序余量）。注意 ESP-Hosted 3.1.0 的传输失败处理是 `eh_host_port_restart_host()` → `abort()`：SDIO 链路一断面板就重启，所以开机不做蓝牙 inquiry 扫描、SD 卡不做反复上下电（两者都会把链路拖垮） |
-| SD 卡（SPI3，非 SDMMC） | SD CMD(DI) = GPIO44 → MOSI、SD DAT0(DO) = GPIO39 → MISO、SD CLK = GPIO43 → SCLK、SD DAT3 = GPIO42 → CS；CD = GPIO45（低有效）、电源使能 = GPIO46；4 MHz（降低瞬态电流与时序压力）。断电时所有卡信号线被拉低（`pins_park()`），避免通过 ESD 二极管反灌把卡置于半供电状态（这是 SD 卡变成电脑读不出来的原因）；**必须走 SPI**：P4 的 SDMMC 主机只有一个时钟分频器供两个 slot 共用，slot 1 是协处理器的 SDIO 链路，用 SDMMC slot 0（识别时降频 400 kHz）会把 Wi-Fi/蓝牙链路打死（见 `components/sd_card/sd_card.c`） |
+| 协处理器 SDIO（slot 1） | CLK GPIO33、CMD GPIO30、D0 GPIO29、D1 GPIO28、D2 GPIO32、D3 GPIO31；EN GPIO27（低 = 断电）；**1 位**，12 MHz（`CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_1=y` + `CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=12000`：4 位模式在启动阶段偶发 CRC 错（0x109）会触发下面的 `abort()` 重启，1 位只用 CLK/CMD/D0，稳定性明显好）。注意 ESP-Hosted 3.1.0 的传输失败处理是 `eh_host_port_restart_host()` → `abort()`：SDIO 链路一断面板就重启，所以开机不做蓝牙 inquiry 扫描、SD 卡不做反复上下电（两者都会把链路拖垮） |
+| SD 卡（SPI3，非 SDMMC） | SD CMD(DI) = GPIO44 → MOSI、SD DAT0(DO) = GPIO39 → MISO、SD CLK = GPIO43 → SCLK、SD DAT3 = GPIO42 → CS；CD = GPIO45（低有效）、**供电由芯片内部 LDO_VO4 提供**（`CONFIG_SD_CARD_PWR_LDO=4`、3300 mV，`esp_ldo_acquire_channel()` 上电 / `esp_ldo_release_channel()` 断电，不再用 GPIO46 开关）；4 MHz（降低瞬态电流与时序压力）。断电时所有卡信号线被拉低（`pins_park()`），避免通过 ESD 二极管反灌把卡置于半供电状态（这是 SD 卡变成电脑读不出来的原因）；**必须走 SPI**：P4 的 SDMMC 主机只有一个时钟分频器供两个 slot 共用，slot 1 是协处理器的 SDIO 链路，用 SDMMC slot 0（识别时降频 400 kHz）会把 Wi-Fi/蓝牙链路打死（见 `components/sd_card/sd_card.c`） |
 | 音频 DAC ES8389 + TC8002D | I2C0：SDA GPIO19 / SCL GPIO18（地址 0x20）；I2S0：MCLK GPIO17、SCLK GPIO16、LRCK GPIO14、DSDIN GPIO15（ASDOUT GPIO13 未用）；功放 SHUTDOWN = GPIO20（**低 = 开、高 = 关断**，`CONFIG_BOARD_ES8389_PA_SHUTDOWN_LEVEL=0`）。ES8389 用内部 PLL（`use_mclk=false`，支持 8/16/44.1/48/96 kHz），16 bit 立体声 |
 | 日志 / 烧录 | USB-Serial/JTAG（USB1，GPIO24/25），115200 8N1 |
 
@@ -44,7 +44,7 @@
 | `main/app_main.c` | 启动流程（见第 3 节）、`radio_restore_task`（开机恢复 Wi-Fi/蓝牙）、`weather_service_start()`、KNX/设备模型自检、堆统计日志 |
 | `gui/ui_core` | LVGL 任务（栈在 PSRAM）、`lv_mem_psram.c`（LVGL 堆放 PSRAM 的自定义分配器）、MIPI-DSI + PPA 刷新（draw buffer 在内部 SRAM）、触摸输入、背光、无触控熄屏、深浅主题（`ui_theme`）、跨任务事件队列（`ui_event`）、`firmware_version.h` |
 | `gui/ui_nav` | 页面注册表、前进/返回栈、标题栏状态（时间/日期、KNX 在线、Wi-Fi/蓝牙图标；时间来自 KNX 时间对象，未配置时用 SNTP/NTP 系统时间，时区由 ETS「Coordinates location setting」里的 `Time difference from Universal Time (UTC+)` 参数决定（`dm_ui_timezone_minutes()`，XML 默认 27 = UTC+8，`app_main` 里 `apply_timezone()` 换算成 POSIX TZ），`ui_pages.c` 每秒检查一次且只在变化时刷标签） |
-| `gui/ui_pages` | `home`（天气卡片 + 音乐播放卡片并排 + XML 首页环境项 + 功能入口，主页下拉打开设置面板）、`ui_weather_card.c`（首页天气卡片，Lottie 动画从 W25Q128 读）、`ui_music_card.c`（首页音乐播放卡片：曲目/进度/上一首/播放暂停/下一首/音量/输出切换）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 网络 / KNX / 系统信息）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗、软键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
+| `gui/ui_pages` | `home`（左列天气卡片 + 其下并排的内部温度/内部湿度卡片（两者宽度之和 = 天气卡片宽度，三张卡片总高 = 音乐卡片高度）+ 右侧音乐播放卡片 + 功能入口，主页下拉打开设置面板）、`ui_weather_card.c`（首页天气卡片，Lottie 动画从 W25Q128 读）、`ui_music_card.c`（首页音乐播放卡片：曲目/进度/上一首/播放暂停/下一首/音量/输出切换）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 网络 / KNX / 系统信息）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗、软键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
 | `gui/ui_widgets` | 自绘控件库：`ui_switch`、`ui_button`、`ui_card`、`ui_device_card`、`ui_slider`、`ui_gauge`、`ui_chart`、`ui_temperature`、`ui_air_quality`、`ui_icon`、`ui_dialog`、`ui_popup`、`ui_navigation`、`ui_status_bar`、`ui_lottie`（ThorVG 矢量动画，固定帧率） |
 | `components/weather_service` | 用 ETS 经纬度（`地点经纬度设置`）请求 Open-Meteo：当前天气 + 今日/昨日最高最低温 + 今日紫外线 + PM2.5，15 分钟刷新一次，结果经 `UI_EVENT_WEATHER` 通知界面 |
 | `components/device_model` | 由 `KNX_Smart_Panel_720.xml` 生成的房间/设备/字段模型（`device_model_xml.c`）、分组对象绑定与面板级对象（时间/日期/屏幕/接近感应等 `dm_system_*`）、`device_model_ui.c` 把模型映射成控件（含天气卡片用的经纬度 `dm_ui_location()`） |
@@ -52,8 +52,8 @@
 | `components/knx_app` | 应用侧参数访问：`knxprod.h`（由 `tools/make_knxprod.py` 从 `KNX_Smart_Panel_720.h` 生成）、未编程时使用 XML 默认参数镜像 |
 | `components/wifi_hosted` | 协处理器电源管理（EN）、Wi-Fi STA（扫描/连接/重连/凭据 NVS）、协处理器芯片与固件信息（`wifi_hosted_cp_info`） |
 | `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`）、PCM 源钩子（`bt_audio_set_pcm_source()`，音乐播放时由 audio_manager 供数据） |
-| `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放（SHUTDOWN 低 = 开）、MP3 音量与触控音量**各自独立**、触控声音会话 `board_es8389_touch_open/write/idle/close()`（codec 只在第一次触摸时配置一次；相邻触摸之间只开关功放 `touch_idle()`，并使能功放前让 DAC 输出静音 15 ms —— 避免每次点击都通过 I2C 重新配置 codec / 反复关断 I2S 时钟造成的爆音与杂音） |
-| `components/touch_sound` | 触控声音：第一次触摸时给 TC8002D 上电（SHUTDOWN 拉低）→ 播放 `/audio/touch_click.wav`（W25Q128 上，源文件 `resources/fs/audio/touch_click.wav`，44.1 kHz/16 bit/立体声 100 ms；缺失时回退 35 ms 合成音）；触摸期间功放**保持开启**，最后一次点击 500 ms 后只关断功放（`IDLE_CLOSE_MS`，codec 保持已配置；在设置里关掉开关或 MP3 开始播放时才释放 DAC）；开关与音量存 NVS（`panel/touch_snd`、`panel/touch_vol`）。播放任务栈在 **PSRAM**，NVS 写入另起 2.5 KB 内部 RAM 小任务（写 flash 时 cache 关闭，PSRAM 栈不能碰） |
+| `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放（SHUTDOWN 低 = 开）、MP3 音量与触控音量**各自独立**、功放使能开关 `board_es8389_set_amp_enabled()`（由设置里的「静音」控制，SHUTDOWN 不再随触摸/播放反复开关；不静音时 DAC 常驻 44.1 kHz 输出静音，功放输入始终是确定电平）、空闲/触控会话 `board_es8389_touch_open/write/close()`（codec 只在第一次使用时配置一次） |
+| `components/touch_sound` | 触控声音：播放 `/audio/touch_click.wav`（W25Q128 上，源文件 `resources/fs/audio/touch_click.wav`，44.1 kHz/16 bit/立体声 100 ms；缺失时回退 35 ms 合成音）；功放由设置里的「静音」开关统一控制（不再随触摸开关）；开关与音量存 NVS（`panel/touch_snd`、`panel/touch_vol`）。播放任务栈在 **PSRAM**，NVS 写入另起 2.5 KB 内部 RAM 小任务（写 flash 时 cache 关闭，PSRAM 栈不能碰） |
 | `components/sd_card` | SD 卡（SPI3，**自带的只读块驱动** + FatFs 自定义磁盘 `ff_diskio_register`，UTF-8 文件名）：CMD0/8/41/58/59/9/16/17，**不走 `sdmmc_card_init()`**（它会强制读 ACMD13 SD 状态寄存器，卡不回就整个挂载失败，而块读写其实都正常）；上电/断电顺序、信号线拉低、CD 检测、容量查询；挂载失败 15 s 重试、每次插入最多 3 次（`SD_CARD_MAX_ATTEMPTS`），之后卡槽保持断电直到拔插或点「文件夹」；失败时打印实际文件系统类型（FAT 损坏 / exFAT / NTFS / 无）；**`sd_card_format()`** 用 `f_mkfs(FM_FAT32)` 重建分区表 + FAT32（只在格式化期间允许写块，平时磁盘接口拒绝写入） |
 | `components/audio_manager` | 输出路由（本机 ES8389 / 蓝牙 A2DP）：单声道↔立体声、重采样到 44.1 kHz（蓝牙）、PSRAM 64 KB 环形缓冲给 A2DP 数据回调、音量（本机 = 寄存器，蓝牙 = 软件增益） |
 | `components/mp3_player` | SD 卡 MP3 播放（含 `CMD_FORMAT`：在播放任务里格式化卡后自动重新挂载并重扫）：扫描 `/sdcard/mp3` 与 `/sdcard`、ID3v2/ID3v1 标题与歌手、时长估算、`esp_audio_codec` 简单解码器逐帧解码播放、上一首/下一首/跳转/音量，状态经 `UI_EVENT_MUSIC` 通知界面；所有缓冲与任务栈在 PSRAM |
@@ -85,12 +85,12 @@
 
 * 页面由 `KNX_Smart_Panel_720.xml` 决定：`home`（天气卡片 + 首页环境项 + 4 个功能入口）、`page1..n`
   （每个 XML 功能页一个，单通道或 Icon 宫格）、`channel`（从功能页 `ui_nav_push` 进入的设备控制页）。
-* 首页第一行是并排的两张卡片（`lv_obj_update_layout()` 后拉齐高度）：左侧天气卡片（各占一半），
-  右侧音乐播放卡片（`gui/ui_pages/ui_music_card.c`）。
-* 首页天气卡片（`gui/ui_pages/ui_weather_card.c`，位于「环境」之上）：
+* 首页第一行（`build_media_row()`）：左列 = 天气卡片 + 其下并排的首页环境项卡片（内部温度 / 内部湿度），右列 = 音乐播放卡片；两张环境卡片宽度之和等于天气卡片宽度，左列三张卡片的高度之和等于音乐卡片高度（`lv_obj_update_layout()` 后按音乐卡片高度调整天气卡片，天气卡片内容高度为下限），
+  因为左列不能再高，天气卡片去掉了「比昨天高/低 x°」一行并压缩了内边距（`WC_GAP`/`WC_TILE_PAD` 8 px），去掉了「环境」小标题。
+* 首页天气卡片（`gui/ui_pages/ui_weather_card.c`，位于内部温度/内部湿度卡片之上）：
   * 左上定位图标 + ETS「地点经纬度设置」（`Latitude_longitude_setting_location`，默认 `Beijing, China`；
     文本不是中文时 `weather_service` 用 BigDataCloud 反向地理编码取中文地名，实测显示 `北京市西城区`），
-    大号当前温度（`th->font.number`），两行说明（`今天天气阴` + `比昨天高 2.9° ↑`），
+    大号当前温度（`th->font.number`），一行说明（`今天天气阴`），
     右上角是当前天气的 **Lottie 矢量动画**（`gui/ui_widgets/ui_lottie.c` + LVGL 自带 ThorVG，
     动画文件在 W25Q128 的 `/weather/weather_{sunny,partly_cloudy,cloudy,rainy,snowy,thunderstorm,foggy,windy}.json`）；
   * 第二行两个子卡：紫外线（`弱/中等/强/很强`）、微尘 PM2.5（`优/良/轻度/重度`），文字与卡片底色按等级着色；
@@ -135,7 +135,7 @@
   分「外观 / 屏幕 / 网络 / KNX / 系统信息」。
   * 外观：深色/浅色主题（默认深色，不写 NVS）；浅色主题背光按 55% 驱动。
   * 屏幕：亮度滑块（默认 80%）、屏幕开关、无触控熄屏时间（默认 60 s，最大 3600 s，存 NVS `panel/scr_off`）、
-    **触控声音**开关 + **触控音量**滑块（默认开 / 60%，存 NVS `panel/touch_snd`、`panel/touch_vol`；
+    **静音（关闭功放）**开关（`audio_manager_set_muted()`，控制 TC8002D 的 SHUTDOWN 使能，存 NVS `panel/amp_mute`；打开后本机喇叭全部静音，播放照常继续）、**触控声音**开关 + **触控音量**滑块（默认开 / 60%，存 NVS `panel/touch_snd`、`panel/touch_vol`；
     每次触摸面板喇叭响一声，拖音量滑块时会试听当前音量）、接近感应开关（ETS 参数）。
   * 网络：Wi-Fi / 蓝牙开关、AP 列表 + 密码软键盘、蓝牙「已配对设备 / 附近设备」列表（可取消配对）。
   * KNX：总线状态、物理地址、编程模式按钮（按钮中央 LED 反馈，绿色 = 编程模式，同步硬件按钮 GPIO49）。

@@ -47,6 +47,13 @@ const char *audio_manager_output_name(audio_output_t output);
 void audio_manager_set_volume(uint8_t percent);
 uint8_t audio_manager_volume(void);
 
+/* 静音 switch of the settings page: enables / disables the TC8002D amplifier
+ * (SHUTDOWN pin) as a whole, independent of touch or playback activity. Kept in
+ * NVS (panel/amp_mute). Playback keeps running while muted - only the local
+ * speaker is silent. */
+void audio_manager_set_muted(bool muted);
+bool audio_manager_muted(void);
+
 /* Stream control: `channels` is 1 (mono) or 2 (stereo). */
 esp_err_t audio_manager_open(uint32_t sample_rate, uint8_t channels);
 esp_err_t audio_manager_write(const void *pcm, size_t len);

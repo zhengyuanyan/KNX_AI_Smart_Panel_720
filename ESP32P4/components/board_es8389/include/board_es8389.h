@@ -63,18 +63,21 @@ uint8_t board_es8389_volume(void);
 
 esp_err_t board_es8389_set_mute(bool mute);
 
-/* Touch sound session. The first call configures the codec at `sample_rate` and
- * switches the amplifier on with `volume_percent`; the following ones only
- * update that volume and wake the amplifier, so a run of touches does not
- * reconfigure the codec over I2C every time (that produced the audible noise).
- * Returns ESP_ERR_INVALID_STATE while the music stream owns the DAC.
- *
- * board_es8389_touch_idle() switches the amplifier off again but keeps the codec
- * configured, board_es8389_touch_close() releases the DAC (codec off) - the
- * music stream does that implicitly when it opens. */
+/* Amplifier enable, the 静音 switch of the settings page. While enabled the
+ * TC8002D is simply left on (SHUTDOWN low) and the codec is kept running at
+ * silence between sounds, so the amplifier is not keyed per touch or per track
+ * any more; while disabled the SHUTDOWN pin stays high (hardware mute) and the
+ * idle session is closed. The music stream keeps playing while muted. */
+void board_es8389_set_amp_enabled(bool enabled);
+bool board_es8389_amp_enabled(void);
+
+/* Idle / touch sound session. The first call configures the codec at
+ * `sample_rate` with `volume_percent`; the following ones only update that
+ * volume, so a run of touches does not reconfigure the codec over I2C every
+ * time. Returns ESP_ERR_INVALID_STATE while the music stream owns the DAC.
+ * board_es8389_touch_close() releases the DAC (codec + amplifier off). */
 esp_err_t board_es8389_touch_open(uint32_t sample_rate, uint8_t volume_percent);
 esp_err_t board_es8389_touch_write(const void *pcm, size_t len);
-void board_es8389_touch_idle(void);
 void board_es8389_touch_close(void);
 bool board_es8389_touch_is_open(void);
 

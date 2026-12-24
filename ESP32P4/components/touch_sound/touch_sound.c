@@ -24,14 +24,9 @@ static const char *TAG = "touch_sound";
 #define NVS_STACK     2560       /* internal RAM */
 #define TASK_PRIO     4
 #define MIN_GAP_MS    80 /* ignore retriggers while a click is still sounding */
-/* The codec and the TC8002D amplifier stay on this long after the last click:
- * keying the amplifier for every single click is what made the panel pop. The
- * amplifier is off again as soon as the finger rests. */
-#define IDLE_CLOSE_MS 500
 
 #define NOTIFY_PLAY   BIT0
 #define NOTIFY_SAVE   BIT1
-#define NOTIFY_IDLE   BIT2
 
 /* Touch sound file: bundled in the internal resource image ("/littlefs/...")
  * and kept on the W25Q128 volume at "/audio/touch_click.wav", like the
@@ -282,27 +277,20 @@ static void load_sample(void)
 
 /* ---------------- tasks ---------------- */
 
-/* Sound task (PSRAM stack): plays the click PCM for each touch. The amplifier
- * is switched off again when no click arrived for IDLE_CLOSE_MS (the codec stays
- * configured, so the next touch only has to wake the amplifier). */
+/* Sound task (PSRAM stack): plays the click PCM for each touch. The codec and
+ * the amplifier are not keyed per click any more (see board_es8389: the 静音
+ * switch enables the TC8002D), so the task only has to write the samples. */
 static void sound_task(void *arg)
 {
     (void)arg;
     for (;;) {
         uint32_t flags = 0;
-        BaseType_t got = xTaskNotifyWait(0, NOTIFY_PLAY | NOTIFY_IDLE, &flags, pdMS_TO_TICKS(IDLE_CLOSE_MS));
+        xTaskNotifyWait(0, NOTIFY_PLAY, &flags, portMAX_DELAY);
         if (flags & NOTIFY_PLAY) {
             if (s_sample.pcm != NULL && s_enabled && s_volume > 0 &&
                 board_es8389_touch_open(s_sample.rate, s_volume) == ESP_OK) {
                 board_es8389_touch_write(s_sample.pcm, s_sample.bytes);
             }
-            continue;
-        }
-        if (got == pdFALSE) {
-            board_es8389_touch_idle(); /* amplifier off, codec stays ready */
-        }
-        if (flags & NOTIFY_IDLE) {
-            board_es8389_touch_close(); /* sound switched off: DAC off as well */
         }
     }
 }
@@ -368,7 +356,7 @@ esp_err_t touch_sound_init(void)
         s_nvs_task = NULL;
     }
     s_inited = true;
-    ESP_LOGI(TAG, "ready: %s, volume %u%% (sound task stack in PSRAM, TC8002D on while touching)",
+    ESP_LOGI(TAG, "ready: %s, volume %u%% (sound task stack in PSRAM, TC8002D followed by the 静音 switch)",
              s_enabled ? "on" : "off", (unsigned)s_volume);
     return ESP_OK;
 }
@@ -392,9 +380,6 @@ void touch_sound_set_enabled(bool on)
         return;
     }
     s_enabled = on;
-    if (!on && s_task != NULL) {
-        xTaskNotify(s_task, NOTIFY_IDLE, eSetBits); /* amplifier off right away */
-    }
     save_async();
 }
 

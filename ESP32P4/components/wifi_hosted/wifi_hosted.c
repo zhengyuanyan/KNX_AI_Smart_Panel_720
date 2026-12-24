@@ -83,9 +83,14 @@ static void post_status(bool connected)
 static void cp_pin_off(void)
 {
     static const int pins[] = {
-        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK, CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD,
-        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0,  CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1,
-        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2,  CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3,
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK,
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD,
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0,
+#if CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_4
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1,
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2,
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3,
+#endif
     };
     for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
         if (pins[i] >= 0) {

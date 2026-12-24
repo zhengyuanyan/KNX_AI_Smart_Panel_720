@@ -24,6 +24,7 @@
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_heap_caps.h"
+#include "esp_ldo_regulator.h"
 #include "esp_log.h"
 #include "ff.h"
 #include "diskio_impl.h"
@@ -49,6 +50,8 @@ static const char *TAG = "sd_card";
 #define SD_CARD_PDRV          0    /* physical drive registered with FatFs */
 #define SD_CARD_TOKEN_START   0xFE /* data block start token */
 #define SD_CARD_TOKEN_BUSY    0xFF
+#define STRINGIFY(x)          #x
+#define XSTRINGIFY(x)         STRINGIFY(x)
 #define SD_CARD_FORMAT_WORK   4096 /* FatFs work buffer while formatting */
 #define SD_CARD_DATA_TIMEOUT_MS 250 /* card -> data token, generous for slow cards */
 
@@ -62,7 +65,9 @@ static bool s_inited;
 static bool s_mounted;
 static TickType_t s_next_try;
 static uint32_t s_fail_count;
+#if CONFIG_SD_CARD_PWR_LDO <= 0 && CONFIG_SD_CARD_PWR_EN_GPIO >= 0
 static int s_pwr_level = CONFIG_SD_CARD_PWR_EN_LEVEL; /* level of "power on" */
+#endif
 static bool s_gave_up;   /* too many failed attempts for this insertion */
 static FATFS *s_fs;      /* FatFs work area, owned by the VFS registration */
 
@@ -77,9 +82,31 @@ static uint8_t s_ff[SD_CARD_SECTOR_SIZE + 32]; /* MOSI idle pattern, all 0xFF */
 
 /* ---------------- socket power ---------------- */
 
+static esp_ldo_channel_handle_t s_ldo; /* set while the card rail is up (LDO mode) */
+
 static void power_set(bool on)
 {
-#if CONFIG_SD_CARD_PWR_EN_GPIO >= 0
+#if CONFIG_SD_CARD_PWR_LDO > 0
+    if (on) {
+        if (s_ldo != NULL) {
+            return; /* already powered */
+        }
+        esp_ldo_channel_config_t cfg = {
+            .chan_id = CONFIG_SD_CARD_PWR_LDO,
+            .voltage_mv = CONFIG_SD_CARD_PWR_LDO_MV,
+            .voltage_stable_delay_us = 2000,
+        };
+        esp_err_t err = esp_ldo_acquire_channel(&cfg, &s_ldo);
+        if (err != ESP_OK) {
+            s_ldo = NULL;
+            ESP_LOGE(TAG, "SD card LDO_VO%d (%d mV) failed: %s", CONFIG_SD_CARD_PWR_LDO, CONFIG_SD_CARD_PWR_LDO_MV,
+                     esp_err_to_name(err));
+        }
+    } else if (s_ldo != NULL) {
+        esp_ldo_release_channel(s_ldo);
+        s_ldo = NULL;
+    }
+#elif CONFIG_SD_CARD_PWR_EN_GPIO >= 0
     gpio_set_level((gpio_num_t)CONFIG_SD_CARD_PWR_EN_GPIO, on ? s_pwr_level : !s_pwr_level);
 #else
     (void)on;
@@ -739,7 +766,7 @@ esp_err_t sd_card_init(void)
     }
     memset(s_ff, 0xFF, sizeof(s_ff));
     esp_err_t err = ESP_OK;
-#if CONFIG_SD_CARD_PWR_EN_GPIO >= 0
+#if CONFIG_SD_CARD_PWR_LDO <= 0 && CONFIG_SD_CARD_PWR_EN_GPIO >= 0
     gpio_config_t pwr = {
         .pin_bit_mask = 1ULL << CONFIG_SD_CARD_PWR_EN_GPIO,
         .mode = GPIO_MODE_OUTPUT,
@@ -752,7 +779,11 @@ esp_err_t sd_card_init(void)
         ESP_LOGE(TAG, "power enable GPIO%d failed: %s", CONFIG_SD_CARD_PWR_EN_GPIO, esp_err_to_name(err));
         return err;
     }
-    power_set(false);
+#endif
+    power_set(false); /* the rail is off until the card has to be mounted */
+#if CONFIG_SD_CARD_PWR_LDO > 0
+    ESP_LOGI(TAG, "SD card power: internal LDO_VO%d at %d mV (off until a card is mounted)",
+             CONFIG_SD_CARD_PWR_LDO, CONFIG_SD_CARD_PWR_LDO_MV);
 #endif
     pins_park(true); /* card lines low while the socket is unpowered */
 #if CONFIG_SD_CARD_CD_GPIO >= 0
@@ -845,9 +876,15 @@ esp_err_t sd_card_mount(void)
                           "removed and inserted again (or 弹出SD卡 / 文件夹 is used)",
                      esp_err_to_name(err), (unsigned)s_fail_count);
             ESP_LOGW(TAG, "check the wiring: SD CMD -> GPIO%d (MOSI), SD DAT0 -> GPIO%d (MISO), SD CLK -> "
-                          "GPIO%d, SD DAT3 -> GPIO%d (CS), CD -> GPIO%d, power enable -> GPIO%d",
+                          "GPIO%d, SD DAT3 -> GPIO%d (CS), CD -> GPIO%d, power -> %s",
                      CONFIG_SD_CARD_MOSI_GPIO, CONFIG_SD_CARD_MISO_GPIO, CONFIG_SD_CARD_SCLK_GPIO,
-                     CONFIG_SD_CARD_CS_GPIO, CONFIG_SD_CARD_CD_GPIO, CONFIG_SD_CARD_PWR_EN_GPIO);
+                     CONFIG_SD_CARD_CS_GPIO, CONFIG_SD_CARD_CD_GPIO,
+#if CONFIG_SD_CARD_PWR_LDO > 0
+                     "LDO_VO" XSTRINGIFY(CONFIG_SD_CARD_PWR_LDO) " (internal LDO)"
+#else
+                     "GPIO power enable"
+#endif
+            );
         }
     } else {
         s_next_try = xTaskGetTickCount() + pdMS_TO_TICKS(SD_CARD_RETRY_MS);

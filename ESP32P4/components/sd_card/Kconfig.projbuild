@@ -53,9 +53,25 @@ menu "Board: SD card (SPI mode)"
         bool "CD is low when a card is inserted"
         default y
 
+    config SD_CARD_PWR_LDO
+        int "SD card power from an internal LDO channel (1..4), -1 = use the GPIO switch"
+        range -1 4
+        default 4
+        help
+            The ESP32-P4 has four general purpose LDO channels (LDO_VO1..VO4);
+            LDO_VO3 drives the MIPI DSI PHY of the display, LDO_VO4 is free and
+            supplies the SD card socket on this board. The card is switched on
+            with esp_ldo_acquire_channel() and off with esp_ldo_release_channel().
+            Set to -1 to use CONFIG_SD_CARD_PWR_EN_GPIO instead.
+
+    config SD_CARD_PWR_LDO_MV
+        int "SD card LDO voltage (mV)"
+        range 1800 3600
+        default 3300
+
     config SD_CARD_PWR_EN_GPIO
         int "SD card power enable GPIO, -1 = none"
-        default 46
+        default -1
 
     config SD_CARD_PWR_EN_LEVEL
         int "Power enable level (1 = high, 0 = low)"

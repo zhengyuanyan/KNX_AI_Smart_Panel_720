@@ -7,11 +7,17 @@
 #include "freertos/idf_additions.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "nvs.h"
 #include "board_es8389.h"
 #include "bt_audio.h"
 #include "audio_manager.h"
 
 static const char *TAG = "audio_manager";
+
+/* 静音 switch: the amplifier enable, stored across reboots like the other
+ * panel settings. */
+#define AM_NVS_NS    "panel"
+#define AM_NVS_MUTED "amp_mute"
 
 #define AM_BT_RATE         BT_AUDIO_STREAM_RATE /* the A2DP source runs at 44.1 kHz */
 #define AM_BT_RING_BYTES   (64 * 1024)          /* ~370 ms of 44.1 kHz stereo */
@@ -38,6 +44,7 @@ static uint32_t s_rate;
 static uint8_t s_channels;
 static audio_output_t s_output = AUDIO_OUTPUT_LOCAL;
 static uint8_t s_volume = 70;
+static bool s_muted;
 static StreamBufferHandle_t s_ring;
 static SemaphoreHandle_t s_lock;
 static volatile bool s_abort_write;
@@ -151,6 +158,19 @@ static int32_t bt_pcm_pull(uint8_t *buf, int32_t len)
 
 /* ---------------- public API ---------------- */
 
+static void load_muted(void)
+{
+    nvs_handle_t handle;
+    if (nvs_open(AM_NVS_NS, NVS_READONLY, &handle) != ESP_OK) {
+        return;
+    }
+    uint8_t v = 0;
+    if (nvs_get_u8(handle, AM_NVS_MUTED, &v) == ESP_OK) {
+        s_muted = v != 0;
+    }
+    nvs_close(handle);
+}
+
 esp_err_t audio_manager_init(void)
 {
     if (s_inited) {
@@ -169,11 +189,34 @@ esp_err_t audio_manager_init(void)
         ESP_LOGW(TAG, "local codec not available: %s", esp_err_to_name(err));
     }
     board_es8389_set_volume(s_volume);
+    load_muted();
+    board_es8389_set_amp_enabled(!s_muted);
     s_inited = true;
-    ESP_LOGI(TAG, "ready: local %s, PSRAM buffers (convert 2 x %u KB, BT ring %u KB), volume %u%%",
+    ESP_LOGI(TAG, "ready: local %s, PSRAM buffers (convert 2 x %u KB, BT ring %u KB), volume %u%%, %s",
              err == ESP_OK ? "ES8389" : "unavailable", (unsigned)(AM_CONV_FRAMES * AM_CH_MAX * 2 / 1024),
-             (unsigned)(AM_BT_RING_BYTES / 1024), (unsigned)s_volume);
+             (unsigned)(AM_BT_RING_BYTES / 1024), (unsigned)s_volume, s_muted ? "muted (TC8002D off)" : "amplifier on");
     return ESP_OK;
+}
+
+void audio_manager_set_muted(bool muted)
+{
+    if (s_muted == muted) {
+        return;
+    }
+    s_muted = muted;
+    board_es8389_set_amp_enabled(!muted);
+    ESP_LOGI(TAG, "静音 %s: TC8002D %s", muted ? "on" : "off", muted ? "disabled" : "enabled");
+    nvs_handle_t handle;
+    if (nvs_open(AM_NVS_NS, NVS_READWRITE, &handle) == ESP_OK) {
+        nvs_set_u8(handle, AM_NVS_MUTED, muted ? 1 : 0);
+        nvs_commit(handle);
+        nvs_close(handle);
+    }
+}
+
+bool audio_manager_muted(void)
+{
+    return s_muted;
 }
 
 bool audio_manager_bt_available(void)

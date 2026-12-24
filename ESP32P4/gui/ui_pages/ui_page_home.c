@@ -1,10 +1,12 @@
 /* Home page (id "home"), built from the "Home page" block of the panel
  * configuration (dm_ui_* API: ETS parameter memory when the device is
  * programmed, XML defaults otherwise):
- *   - the Open-Meteo weather card (ui_weather_card) above the environment
- *     tiles: position from the ETS latitude / longitude parameters,
+ *   - media row: the Open-Meteo weather card (ui_weather_card) on the left,
+ *     the music player card on the right; the home item cards (内部温度,
+ *     内部湿度) sit side by side under the weather card, so the three cards of
+ *     the left column are exactly as tall as the music card,
  *   - Item 1 / Item 2 "Display function" (HP_IconDisplay): the environment
- *     status shown on the home page (default: 内部温度, 内部湿度) with the
+ *     status shown under the weather card (default: 内部温度, 内部湿度) with the
  *     configured description and unit text,
  *   - "Navigation function setting" Associated_function_1..4: optional quick
  *     access tiles (channel or linked function page).
@@ -206,8 +208,58 @@ static uint8_t resolve_field(const dm_ui_home_item_t *item)
     return field_id >= 0 ? (uint8_t)field_id : 0xFF;
 }
 
-/* Weather card on the left, music player card on the right, split in half and
- * stretched to the same height. */
+/* One home item tile (内部温度, 内部湿度, ...) of the home page. */
+static void env_tile_create(lv_obj_t *parent, const dm_ui_home_item_t *item, lv_coord_t width)
+{
+    const ui_theme_t *th = ui_theme_get();
+    if (parent == NULL || item == NULL) {
+        return;
+    }
+    lv_obj_t *tile = pg_card(parent);
+    if (tile == NULL) {
+        return;
+    }
+    lv_obj_set_width(tile, width);
+    lv_obj_set_style_pad_all(tile, HOME_TILE_PAD, 0);
+    lv_obj_set_style_pad_row(tile, 0, 0);
+
+    lv_obj_t *row = pg_flat(tile);
+    if (row == NULL) {
+        return;
+    }
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_column(row, 10, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    pg_icon_box(row, env_glyph(item->kind), env_color(item->kind), HOME_TILE_ICON);
+    lv_obj_t *col = pg_column(row);
+    if (col == NULL) {
+        return;
+    }
+    pg_column_fill(col);
+    pg_label_col_fill(pg_label(col, &th->text_small, item->name));
+    lv_obj_t *value_row = pg_row_start(col);
+    lv_obj_t *number = NULL;
+    if (value_row != NULL) {
+        lv_obj_set_width(value_row, LV_PCT(100));
+        lv_obj_set_style_pad_column(value_row, 4, 0);
+        lv_obj_set_flex_align(value_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+        number = pg_label(value_row, &th->text_title, "--");
+        if (item->unit[0] != '\0') {
+            pg_label(value_row, &th->text_small, item->unit);
+        }
+    }
+    if (s_ctx.item_count < HOME_MAX_ITEMS) {
+        home_item_t *entry = &s_ctx.items[s_ctx.item_count++];
+        entry->number = number;
+        entry->field_id = resolve_field(item);
+    }
+}
+
+/* Left column: the weather card above the home items (内部温度 / 内部湿度 side by
+ * side), right column: the music player card. The three cards of the left
+ * column are exactly as tall as the music card and the two item cards together
+ * are as wide as the weather card. */
 static void build_media_row(lv_obj_t *root)
 {
     lv_coord_t row_w = pg_content_width();
@@ -224,81 +276,66 @@ static void build_media_row(lv_obj_t *root)
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 
-    lv_obj_t *weather = ui_weather_card_create(row, weather_w);
+    lv_obj_t *left = pg_flat(row);
+    if (left == NULL) {
+        return;
+    }
+    lv_obj_set_width(left, weather_w);
+    lv_obj_set_height(left, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_row(left, gap, 0);
+    lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(left, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+
+    lv_obj_t *weather = ui_weather_card_create(left, weather_w);
     if (weather != NULL) {
         /* The card is on screen: ask for an update when the cached data is
          * old (weather_service rate-limits the request itself). */
         weather_service_refresh();
     }
-    /* Both cards keep their own content height: the music card stays compact
-     * instead of being stretched to the height of the weather card. */
-    (void)ui_music_card_create(row, music_w);
-}
 
-static void build_environment(lv_obj_t *root)
-{
-    const ui_theme_t *th = ui_theme_get();
     int count = dm_ui_home_item_count();
     if (count > HOME_MAX_ITEMS) {
         count = HOME_MAX_ITEMS;
     }
-    if (count == 0) {
-        return;
-    }
-    char trailing[32];
-    snprintf(trailing, sizeof(trailing), "%d 项", count);
-    pg_section(root, "环境", trailing);
-    lv_obj_t *grid = grid_create(root);
-    if (grid == NULL) {
-        return;
-    }
-    for (int i = 0; i < dm_ui_home_item_count() && i < HOME_MAX_ITEMS; i++) {
-        const dm_ui_home_item_t *item = dm_ui_home_item(i);
-        if (item == NULL || item->kind == 0) {
-            continue;
-        }
-        lv_obj_t *tile = pg_card(grid);
-        if (tile == NULL) {
-            continue;
-        }
-        lv_coord_t tile_w = tile_width();
-        lv_obj_set_width(tile, tile_w);
-        lv_obj_set_style_pad_all(tile, HOME_TILE_PAD, 0);
-        lv_obj_set_style_pad_row(tile, 0, 0);
-
-        lv_obj_t *row = pg_flat(tile);
-        if (row == NULL) {
-            continue;
-        }
-        lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_style_pad_column(row, 10, 0);
-        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        pg_icon_box(row, env_glyph(item->kind), env_color(item->kind), HOME_TILE_ICON);
-        lv_obj_t *col = pg_column(row);
-        if (col == NULL) {
-            continue;
-        }
-        pg_column_fill(col);
-        pg_label_col_fill(pg_label(col, &th->text_small, item->name));
-        lv_obj_t *value_row = pg_row_start(col);
-        lv_obj_t *number = NULL;
-        if (value_row != NULL) {
-            lv_obj_set_width(value_row, LV_PCT(100));
-            lv_obj_set_style_pad_column(value_row, 4, 0);
-            lv_obj_set_flex_align(value_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END,
-                                  LV_FLEX_ALIGN_END);
-            number = pg_label(value_row, &th->text_title, "--");
-            if (item->unit[0] != '\0') {
-                pg_label(value_row, &th->text_small, item->unit);
+    lv_obj_t *items = NULL;
+    if (count > 0) {
+        items = pg_flat(left);
+        if (items != NULL) {
+            lv_obj_set_size(items, LV_PCT(100), LV_SIZE_CONTENT);
+            lv_obj_set_style_pad_column(items, gap, 0);
+            lv_obj_set_flex_flow(items, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(items, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+            lv_coord_t item_w = (count >= 2) ? (weather_w - gap) / 2 : weather_w;
+            for (int i = 0; i < count; i++) {
+                const dm_ui_home_item_t *item = dm_ui_home_item(i);
+                if (item == NULL || item->kind == 0) {
+                    continue;
+                }
+                env_tile_create(items, item, item_w);
+            }
+            if (lv_obj_get_child_count(items) == 0) {
+                lv_obj_delete(items);
+                items = NULL;
             }
         }
-        if (s_ctx.item_count < HOME_MAX_ITEMS) {
-            home_item_t *entry = &s_ctx.items[s_ctx.item_count++];
-            entry->number = number;
-            entry->field_id = resolve_field(item);
-        }
     }
+
+    lv_obj_t *music = ui_music_card_create(row, music_w);
+    if (music == NULL || weather == NULL) {
+        return;
+    }
+    /* The music card is the reference: the weather card takes what is left of
+     * its height above the item cards (and grows when the music card is taller,
+     * e.g. while a track with an artist line is shown). */
+    lv_obj_update_layout(row);
+    lv_coord_t weather_nat = lv_obj_get_height(weather);
+    lv_coord_t music_h = lv_obj_get_height(music);
+    lv_coord_t left_h = lv_obj_get_height(left);
+    lv_coord_t weather_h = weather_nat + (music_h - left_h);
+    if (weather_h < weather_nat) {
+        weather_h = weather_nat; /* never clip the weather content */
+    }
+    lv_obj_set_height(weather, weather_h);
 }
 
 static void device_tile_create(lv_obj_t *grid, const dm_device_t *dev)
@@ -500,7 +537,6 @@ static lv_obj_t *home_create(ui_page_t *page, lv_obj_t *parent)
 
     if (scroll != NULL) {
         build_media_row(scroll);
-        build_environment(scroll);
         build_navigation_functions(scroll);
         if (s_ctx.item_count == 0 && s_ctx.tile_count == 0) {
             pg_empty(scroll, "主", "首页未配置显示项",

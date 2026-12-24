@@ -26,8 +26,8 @@
 #define MC_SIDE_BTN_D   44    /* previous / next button */
 #define MC_SLIDER_H     UI_SLIDER_TRACK_H
 #define MC_KNOB_ROOM    (UI_SLIDER_KNOB_PAD + UI_SLIDER_KNOB_SHADOW + 2)
-#define MC_BAR_ROOM     6 /* vertical room of the knob-less progress bar */
-#define MC_ACTION_H     44
+#define MC_BAR_ROOM     4 /* vertical room of the knob-less progress bar */
+#define MC_ACTION_H     40
 #define MC_RESULT_MS    4000 /* how long the format result stays on the card */
 
 typedef struct {
@@ -501,7 +501,7 @@ lv_obj_t *ui_music_card_create(lv_obj_t *parent, lv_coord_t width)
     if (width > 0) {
         lv_obj_set_width(card, width);
     }
-    lv_obj_set_style_pad_row(card, 6, 0);
+    lv_obj_set_style_pad_row(card, 4, 0);
     /* Content height: the card is as tall as its rows, it is not stretched to
      * the weather card next to it. */
     lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -560,8 +560,8 @@ lv_obj_t *ui_music_card_create(lv_obj_t *parent, lv_coord_t width)
     lv_obj_t *controls = pg_flat(card);
     if (controls != NULL) {
         lv_obj_set_size(controls, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_style_pad_top(controls, 4, 0);
-        lv_obj_set_style_pad_bottom(controls, 4, 0);
+        lv_obj_set_style_pad_top(controls, 2, 0);
+        lv_obj_set_style_pad_bottom(controls, 2, 0);
         lv_obj_set_style_pad_column(controls, 18, 0);
         lv_obj_set_flex_flow(controls, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(controls, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -624,7 +624,7 @@ lv_obj_t *ui_music_card_create(lv_obj_t *parent, lv_coord_t width)
     lv_obj_t *output = lv_obj_create(card);
     if (output != NULL) {
         lv_obj_remove_style_all(output);
-        lv_obj_set_size(output, LV_PCT(100), 40);
+        lv_obj_set_size(output, LV_PCT(100), 36);
         lv_obj_set_style_radius(output, th->metrics.small_radius, 0);
         lv_obj_set_style_bg_color(output, th->color.surface_alt, 0);
         lv_obj_set_style_bg_opa(output, LV_OPA_COVER, 0);

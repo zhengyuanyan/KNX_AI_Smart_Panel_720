@@ -36,11 +36,11 @@
 
 static const char *TAG = "ui_weather";
 
-#define WC_GAP          12  /* gap between the card rows and tiles */
+#define WC_GAP          8   /* gap between the card rows and tiles */
 #define WC_ANIM_SIZE    120 /* Lottie canvas, square */
 #define WC_LOTTIE_FPS   12  /* frames per second of the animation */
 #define WC_TILE_RADIUS  16
-#define WC_TILE_PAD     12
+#define WC_TILE_PAD     8
 #define WC_JSON_MAX     32768 /* the largest weather_*.json is about 9.5 KB */
 
 typedef struct {
@@ -54,7 +54,6 @@ typedef struct {
     lv_obj_t *location;
     lv_obj_t *temp;
     lv_obj_t *summary;
-    lv_obj_t *delta;
 
     lv_obj_t *uv_tile;
     lv_obj_t *uv_value;
@@ -101,7 +100,7 @@ static lv_obj_t *tile_create(lv_obj_t *parent, lv_coord_t width, lv_obj_t **labe
     lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(tile, WC_TILE_RADIUS, 0);
     lv_obj_set_style_pad_all(tile, WC_TILE_PAD, 0);
-    lv_obj_set_style_pad_row(tile, 2, 0);
+    lv_obj_set_style_pad_row(tile, 0, 0);
     lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_scrollable(tile, false);
@@ -203,8 +202,7 @@ static void show_placeholder(const char *location)
     weather_card_t *c = &s_card;
     lv_label_set_text(c->location, (location != NULL && location[0] != '\0') ? location : "当前位置");
     lv_label_set_text(c->temp, "--°");
-    lv_label_set_text(c->summary, "暂无天气数据");
-    lv_label_set_text(c->delta, "等待 Wi-Fi 联网后自动更新");
+    lv_label_set_text(c->summary, "等待 Wi-Fi 联网后自动更新");
     lv_label_set_text(c->uv_value, "—");
     lv_label_set_text(c->pm_value, "—");
     lv_label_set_text(c->feels_value, "--°");
@@ -232,15 +230,9 @@ void ui_weather_card_refresh(void)
     lv_label_set_text(c->location, (w.location[0] != '\0') ? w.location : "当前位置");
     snprintf(buf, sizeof(buf), "%.1f°", (double)w.temp_c);
     lv_label_set_text(c->temp, buf);
+    /* The "比昨天高/低 x°" line is gone: the card has to stay short enough to
+     * leave room for the item cards below it. */
     lv_label_set_text(c->summary, w.summary);
-
-    float delta = w.today_max_c - w.yesterday_max_c;
-    if (delta >= 0.0f) {
-        snprintf(buf, sizeof(buf), "比昨天高 %.1f° ↑", (double)delta);
-    } else {
-        snprintf(buf, sizeof(buf), "比昨天低 %.1f° ↓", (double)(-delta));
-    }
-    lv_label_set_text(c->delta, buf);
 
     /* UV index and PM2.5: coloured level text on a tinted tile. */
     weather_level_t uv = weather_uv_level(w.uv_max);
@@ -323,8 +315,6 @@ lv_obj_t *ui_weather_card_create(lv_obj_t *parent, lv_coord_t width)
             c->temp = pg_label(left, &th->text_number, "--°");
             c->summary = pg_label(left, &th->text, "");
             pg_label_col_fill(c->summary);
-            c->delta = pg_label(left, &th->text_small, "");
-            pg_label_col_fill(c->delta);
         }
 
         c->anim_box = pg_flat(top);

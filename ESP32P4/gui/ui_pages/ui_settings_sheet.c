@@ -27,6 +27,7 @@
 #include "board_touch_ft5x06.h"
 #include "ui_pages_common.h"
 #include "wifi_hosted.h"
+#include "audio_manager.h"
 #include "touch_sound.h"
 #include "ui_network.h"
 #include "ui_settings_sheet.h"
@@ -50,6 +51,7 @@ typedef struct {
     ui_slider_t *brightness;
     ui_slider_t *touch_volume;
     lv_obj_t *touch_sound_sw;
+    lv_obj_t *mute_sw;
     lv_obj_t *screen_on_sw;
     lv_obj_t *lock_sw;
     lv_obj_t *prox_sw;
@@ -188,6 +190,15 @@ static void touch_sound_switch_cb(lv_event_t *e)
     }
     lv_obj_t *sw = lv_event_get_current_target(e);
     touch_sound_set_enabled(lv_obj_has_state(sw, LV_STATE_CHECKED));
+}
+
+static void mute_switch_cb(lv_event_t *e)
+{
+    if (pg_busy() || lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) {
+        return;
+    }
+    lv_obj_t *sw = lv_event_get_current_target(e);
+    audio_manager_set_muted(lv_obj_has_state(sw, LV_STATE_CHECKED));
 }
 
 static void touch_volume_cb(ui_slider_t *slider, int32_t value, void *user_data)
@@ -329,6 +340,9 @@ static void refresh_system(void)
     }
     if (s_ctx.touch_sound_sw != NULL) {
         pg_switch_set_on(s_ctx.touch_sound_sw, touch_sound_enabled());
+    }
+    if (s_ctx.mute_sw != NULL) {
+        pg_switch_set_on(s_ctx.mute_sw, audio_manager_muted());
     }
     if (s_ctx.touch_volume != NULL) {
         ui_slider_set_value(s_ctx.touch_volume, (int32_t)touch_sound_volume());
@@ -516,8 +530,10 @@ static void build_screen(lv_obj_t *root)
     /* 屏幕未触控熄屏时间 (0 = 常亮), unit seconds. */
     ui_slider_create(card, NULL, "无触控熄屏", 0, SETTINGS_SCREEN_TIMEOUT_MAX, (int32_t)ui_core_screen_timeout(),
                      "s", screen_timeout_cb, NULL);
-    /* 触控声音: a click from the panel speaker (TC8002D is keyed on only while
-     * the click plays) and its volume. */
+    /* 静音: switches the TC8002D amplifier enable (SHUTDOWN pin) as a whole -
+     * the panel speaker is silent while it is on, touch sound included. */
+    s_ctx.mute_sw = switch_row(card, "静音（关闭功放）", audio_manager_muted(), mute_switch_cb, NULL);
+    /* 触控声音: a click from the panel speaker and its volume. */
     s_ctx.touch_sound_sw =
         switch_row(card, "触控声音", touch_sound_enabled(), touch_sound_switch_cb, NULL);
     s_ctx.touch_volume = ui_slider_create(card, NULL, "触控音量", 0, 100, (int32_t)touch_sound_volume(), "%",
