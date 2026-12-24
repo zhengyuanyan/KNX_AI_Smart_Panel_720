@@ -10,11 +10,12 @@
  * The two slots have their own card clock divider, but the host divider, the
  * clock source and the data timeout belong to the controller
  * (sd_host_slot_get_clk_dividers() in components/esp_driver_sdmmc). 4 MHz on
- * slot 1 (CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ) is host_div 2 / card_div 10, and
- * the card keeps that same host divider: it is probed at 300 kHz instead of the
- * SD spec's 400 kHz, because 400 kHz (SDMMC_FREQ_PROBING) is special-cased to
- * host_div 10 and would re-clock the SDIO slot while Wi-Fi is running. Keep
- * CONFIG_SD_CARD_MAX_FREQ_KHZ at or below 8 MHz for the same reason.
+ * slot 1 (CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ) is host_div 2 / card_div 10, so
+ * the card also runs at 4 MHz - the same divider pair - and the divider is put
+ * back right after the identification, which the driver does at 400 kHz
+ * (host_div 10). Keep CONFIG_SD_CARD_MAX_FREQ_KHZ at or below 8 MHz: above
+ * that the driver picks yet another divider for the card and re-clocks the
+ * SDIO slot with it.
  *
  * Socket power: the SDMMC IO domain (VDD_IO_5, pin 85) is fed by the internal
  * LDO_VO4 and the card's own VDD comes from that rail through the MOSFET that
@@ -51,7 +52,6 @@ static const char *TAG = "sd_card";
 #define SD_CARD_MAX_ATTEMPTS    3
 #define SD_CARD_PWR_SETTLE_MS   250 /* supply on -> card ready for CMD0 */
 #define SD_CARD_PWR_OFF_MS      120 /* supply off -> card fully discharged */
-#define SD_CARD_PROBE_CLOCK_KHZ 300 /* identification, see the file comment */
 #define SD_CARD_DATA_CLOCK_KHZ  CONFIG_SD_CARD_MAX_FREQ_KHZ
 #define SD_CARD_SECTOR_SIZE     512
 #define SD_CARD_DRIVE           "0:" /* FatFs drive of the card */
@@ -186,14 +186,6 @@ static esp_err_t card_init(void)
     }
     s_slot_up = true;
 
-    /* Before the first command: 300 kHz keeps the shared host divider of the
-     * controller the same as the SDIO slot's (see the file comment). */
-    err = sdmmc_host_set_card_clk(SDMMC_HOST_SLOT_0, SD_CARD_PROBE_CLOCK_KHZ);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "SDMMC slot 0 clock: %s", esp_err_to_name(err));
-        return err;
-    }
-
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.slot = SDMMC_HOST_SLOT_0;
     host.max_freq_khz = SD_CARD_DATA_CLOCK_KHZ;
@@ -207,9 +199,17 @@ static esp_err_t card_init(void)
         ESP_LOGE(TAG, "SD card init failed: %s", esp_err_to_name(err));
         free(s_card);
         s_card = NULL;
-        return err;
     }
-    return ESP_OK;
+    /* The identification runs at the 400 kHz of the driver, which is a
+     * different host clock divider than the 4 MHz of the SDIO slot on the same
+     * controller (see the file comment). Setting the data clock here puts the
+     * shared divider back - needed even when the card init failed, otherwise
+     * the co-processor's slot is left on the slow divider. */
+    esp_err_t clk_err = sdmmc_host_set_card_clk(SDMMC_HOST_SLOT_0, SD_CARD_DATA_CLOCK_KHZ);
+    if (clk_err != ESP_OK) {
+        ESP_LOGW(TAG, "SDMMC slot 0 clock: %s", esp_err_to_name(clk_err));
+    }
+    return err;
 }
 
 static void card_free(void)
