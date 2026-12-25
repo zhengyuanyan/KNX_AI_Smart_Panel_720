@@ -164,6 +164,27 @@ static void post_status(bool connected)
 
 /* ---------------- co-processor power ---------------- */
 
+/* EN (CONFIG_ESP_HOSTED_HOST_RESET_GPIO) is an open-drain output: the enable
+ * line of the co-processor module is pulled up on the module, so driving it
+ * high push-pull would fight that pull-up (and anything else on the same net).
+ * Low = the chip is held in reset, released (OD high + pull-up) = it runs. */
+static void cp_en_set(bool on)
+{
+    const gpio_num_t rst = (gpio_num_t)CONFIG_ESP_HOSTED_HOST_RESET_GPIO;
+    if (rst < 0) {
+        return;
+    }
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << rst,
+        .mode = GPIO_MODE_OUTPUT_OD,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&io);
+    gpio_set_level(rst, on ? 1 : 0);
+}
+
 static void cp_pin_off(void)
 {
     static const int pins[] = {
@@ -181,12 +202,7 @@ static void cp_pin_off(void)
             gpio_reset_pin((gpio_num_t)pins[i]);
         }
     }
-    const gpio_num_t rst = (gpio_num_t)CONFIG_ESP_HOSTED_HOST_RESET_GPIO;
-    if (rst >= 0) {
-        gpio_reset_pin(rst);
-        gpio_set_direction(rst, GPIO_MODE_OUTPUT);
-        gpio_set_level(rst, 0); /* EN low: co-processor held off */
-    }
+    cp_en_set(false); /* EN low: co-processor held off */
 }
 
 #define CP_NVS_NAMESPACE "cp_info"
@@ -275,7 +291,11 @@ static void cp_pins_drive_strength(void)
         CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK,
         CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CMD,
         CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0,
+#if CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_4
         CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D1,
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D2,
+        CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D3,
+#endif
     };
     for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
         if (pins[i] >= 0) {
@@ -298,13 +318,9 @@ static esp_err_t cp_power_up(void)
     if (s_link_dead) {
         return ESP_FAIL; /* the transport is wedged: do not touch it again */
     }
-    const gpio_num_t rst = (gpio_num_t)CONFIG_ESP_HOSTED_HOST_RESET_GPIO;
-    if (rst >= 0) {
-        gpio_reset_pin(rst);
-        gpio_set_direction(rst, GPIO_MODE_OUTPUT);
-        gpio_set_level(rst, 0); /* EN low: the chip is held in reset */
-    }
-    ESP_LOGI(TAG, "powering up the ESP32-PICO-D4 co-processor (EN=GPIO%d)", CONFIG_ESP_HOSTED_HOST_RESET_GPIO);
+    cp_en_set(false); /* EN low: the chip is held in reset */
+    ESP_LOGI(TAG, "powering up the ESP32-PICO-D4 co-processor (EN=GPIO%d, open-drain)",
+             CONFIG_ESP_HOSTED_HOST_RESET_GPIO);
     /* A real power-on reset (EN low for a while, then EN high and time for the
      * co-processor to bring its SDIO slave up) works much more reliably than
      * the 10 ms EN pulse of ESP-Hosted, which is why
@@ -312,13 +328,14 @@ static esp_err_t cp_power_up(void)
      * ESP-Hosted bring-up probe the running chip first and only pulse EN itself
      * when that probe fails. */
     vTaskDelay(pdMS_TO_TICKS(CP_POWER_OFF_MS));
-    if (rst >= 0) {
-        gpio_set_level(rst, 1);
-    }
+    cp_en_set(true);
     vTaskDelay(pdMS_TO_TICKS(CP_BOOT_MS));
 
     int rc = esp_hosted_init();
     if (rc == 0) {
+        /* esp_hosted_init() configures the EN pin for its own reset pulse:
+         * put it back to open-drain with the chip released. */
+        cp_en_set(true);
         cp_pins_drive_strength();
         rc = esp_hosted_connect_to_slave();
     }
