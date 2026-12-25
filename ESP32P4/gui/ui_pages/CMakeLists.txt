@@ -14,6 +14,7 @@ idf_component_register(
         "ui_task_list.c"
         "ui_ime_keyboard.c"
         "ui_ime_pinyin_dict.c"
+        "ui_ota.c"
     INCLUDE_DIRS "include"
     REQUIRES
         lvgl
@@ -37,5 +38,6 @@ idf_component_register(
         mp3_player
         touch_sound
         haptic
+        ota_service
         panel_log
 )

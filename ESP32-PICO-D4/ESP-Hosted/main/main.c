@@ -25,6 +25,8 @@
 #include "freertos/task.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_partition.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
 #include "nvs_flash.h"
@@ -169,6 +171,17 @@ void app_main(void)
     ESP_ERROR_CHECK(ret);
 
     ESP_LOGI(TAG, "ESP32-PICO-D4 co-processor starting: Wi-Fi + Bluetooth controller for the ESP32-P4 (ESP-Hosted, SDIO)");
+
+    /* A/B OTA (partitions.csv: ota_0 / ota_1 + otadata). An image written over
+     * the ESP-Hosted CP OTA RPC boots in "pending verify": confirm it as soon
+     * as this firmware is up, otherwise the next reset rolls back to the
+     * previous slot (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE). On a normal boot
+     * this is a no-op. */
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    if (running != NULL) {
+        ESP_LOGI(TAG, "running partition: %s (offset 0x%x)", running->label, (unsigned)running->address);
+    }
+    ESP_LOGI(TAG, "OTA image confirmed: %s", esp_err_to_name(esp_ota_mark_app_valid_cancel_rollback()));
 
     if (xTaskCreate(console_task, "console", 4096, NULL, 4, NULL) != pdPASS) {
         ESP_LOGE(TAG, "console task not created (heap %u bytes)", (unsigned)esp_get_free_heap_size());

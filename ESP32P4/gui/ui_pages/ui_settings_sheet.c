@@ -33,6 +33,8 @@
 #include "panel_log.h"
 #include "ui_network.h"
 #include "ui_task_list.h"
+#include "ui_ota.h"
+#include "ota_service.h"
 #include "ui_settings_sheet.h"
 
 #define SETTINGS_BRIGHTNESS_DEFAULT 80
@@ -77,6 +79,9 @@ typedef struct {
     lv_obj_t *sys_cp_chip;
     lv_obj_t *sys_cp_fw;
     lv_obj_t *sys_stacks;
+    lv_obj_t *ota_p4;
+    lv_obj_t *ota_pico;
+    lv_obj_t *sys_ota;
 } sheet_ctx_t;
 
 static sheet_ctx_t s_ctx;
@@ -375,6 +380,21 @@ static void task_list_row_cb(lv_event_t *e)
         ui_task_list_open();
     }
 }
+
+static void ota_p4_row_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        ui_ota_open(OTA_TARGET_P4);
+    }
+}
+
+static void ota_pico_row_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        ui_ota_open(OTA_TARGET_PICO);
+    }
+}
+
 static lv_obj_t *switch_row(lv_obj_t *parent, const char *name, bool on, lv_event_cb_t cb, void *user_data)
 {
     const ui_theme_t *th = ui_theme_get();
@@ -560,6 +580,25 @@ static void refresh_system_info(void)
             snprintf(buf, sizeof(buf), "未就绪");
         }
         label_set_if_changed(s_ctx.sys_flash, buf);
+    }
+    if (s_ctx.sys_ota != NULL) {
+        const char *part = ota_service_running_partition();
+        snprintf(buf, sizeof(buf), "%s（A/B 双系统）", part[0] != '\0' ? part : "--");
+        label_set_if_changed(s_ctx.sys_ota, buf);
+    }
+    if (s_ctx.ota_p4 != NULL) {
+        snprintf(buf, sizeof(buf), "%s", FIRMWARE_VERSION);
+        label_set_if_changed(s_ctx.ota_p4, buf);
+    }
+    if (s_ctx.ota_pico != NULL) {
+        wifi_hosted_cp_info_t cp;
+        memset(&cp, 0, sizeof(cp));
+        if (wifi_hosted_cp_info(&cp) && cp.hosted[0] != '\0') {
+            snprintf(buf, sizeof(buf), "ESP-Hosted %s", cp.hosted);
+        } else {
+            snprintf(buf, sizeof(buf), "--");
+        }
+        label_set_if_changed(s_ctx.ota_pico, buf);
     }
 }
 
@@ -950,6 +989,27 @@ static const char *reset_reason_text(esp_reset_reason_t reason)
     }
 }
 
+/* 固件升级: the two OTA targets. Each row opens the firmware file picker of
+ * ui_ota.c; the right hand side shows the version that is currently running. */
+static void build_ota(lv_obj_t *root)
+{
+    const ui_theme_t *th = ui_theme_get();
+    pg_section(root, "固件升级", NULL);
+    lv_obj_t *card = pg_card(root);
+    if (card == NULL) {
+        return;
+    }
+    s_ctx.ota_p4 = info_row_link(card, "面板固件（ESP32-P4）", ota_p4_row_cb);
+    s_ctx.ota_pico = info_row_link(card, "协处理器固件（ESP32-PICO-D4）", ota_pico_row_cb);
+    lv_obj_t *hint = pg_label(card, &th->text_small,
+                              "把 .bin 固件放到 SD 卡的 /firmware 目录（或根目录），点上面两行选文件升级。"
+                              "两块芯片都是 A/B 双系统，升级失败自动回滚，不会变砖。");
+    if (hint != NULL) {
+        lv_obj_set_width(hint, LV_PCT(100));
+        lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
+    }
+}
+
 static void build_system_info(lv_obj_t *root)
 {
     pg_section(root, "系统信息", NULL);
@@ -980,6 +1040,7 @@ static void build_system_info(lv_obj_t *root)
     s_ctx.sys_ram = info_row(card, "内部 RAM", "--");
     s_ctx.sys_psram = info_row(card, "PSRAM", "--");
     s_ctx.sys_stacks = info_row_link(card, "任务栈", task_list_row_cb);
+    s_ctx.sys_ota = info_row(card, "启动分区", "--");
     s_ctx.sys_flash = info_row(card, "字库存储", "--");
     s_ctx.sys_knx = info_row(card, "KNX 总线", "--");
     info_row(card, "复位原因", reset_reason_text(esp_reset_reason()));
@@ -1103,6 +1164,7 @@ void ui_settings_sheet_attach(lv_obj_t *parent)
         build_log(content);
         ui_network_build(content);
         build_knx(content);
+        build_ota(content);
         build_system_info(content);
     }
 

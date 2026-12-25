@@ -27,6 +27,7 @@
 #include "touch_sound.h"
 #include "haptic.h"
 #include "panel_log.h"
+#include "ota_service.h"
 
 static const char *TAG = "app_main";
 
@@ -215,6 +216,11 @@ void app_main(void)
     // Give the LVGL task time to render the first frame before turning on the panel backlight.
     vTaskDelay(pdMS_TO_TICKS(100));
     ui_core_backlight_set(80);
+
+    /* A/B OTA: the image that was just installed over OTA boots in "pending
+     * verify"; confirm it now that the UI is up (a no-op on a normal boot). If a
+     * new image never gets here the bootloader rolls back on the next reset. */
+    ota_service_confirm_boot();
 
     ESP_LOGI(TAG, "Phase 3 boot complete, fw=%s touch=%s knx=%s", FIRMWARE_VERSION,
              board_touch_is_available() ? "ready" : "unavailable",

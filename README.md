@@ -37,6 +37,7 @@
 | `ESP32P4/components/audio_manager` | 音频输出路由（本机 / 蓝牙 A2DP）、音量、重采样与环形缓冲 |
 | `ESP32P4/components/mp3_player` | SD 卡 MP3 播放（`esp_audio_codec` 解码 + ID3） |
 | `ESP32P4/components/font_storage` `board_*` | W25Q128 (LittleFS) 字库 + 天气动画存储、MIPI-DSI 屏、触摸、SPI 屏驱动 |
+| `ESP32P4/components/ota_service` | A/B 双系统固件升级（面板 `esp_ota_*` / 协处理器 ESP-Hosted CP OTA RPC）、固件文件校验 |
 | `ESP32P4/KNX_Smart_Panel_720.xml` | ETS 产品数据库（OpenKNXproducer 输入） |
 | `ESP32P4/build.ps1` `pack_baggages.ps1` | XML → `.knxprod` / `.h` / 设备模型 的构建脚本 |
 | `ESP32P4/resources/` | 内部 littlefs 资源（字库、提示音、`weather/*.json` 天气动画），`tools/build_littlefs.py` 生成镜像 |
@@ -61,6 +62,9 @@
   配对设备自动回连；标题栏图标按最近使用排序；Wi-Fi/蓝牙开关状态掉电保持。
 * 蓝牙音频：A2DP Source，连接后播放 W25Q128 上的提示音 `/audio/tone.wav`，并可作为音乐播放器的输出。
 * 协处理器按需上电：Wi-Fi/蓝牙都关闭时 ESP32-PICO-D4 保持关断（P4 GPIO27 拉低）。
+* **A/B 双系统 OTA**：面板和协处理器都用 `ota_0` / `ota_1` + `otadata`，设置页「固件升级」卡片里选 SD 卡
+  `/firmware` 下的 `.bin` 即可升级（面板固件 / 协处理器固件各一个入口），新镜像第一次启动自己确认，
+  起不来则 bootloader 自动回滚到旧槽，不会变砖；界面同步显示「启动分区」（`ota_0` / `ota_1`）。
 
 ## 编译
 
@@ -90,8 +94,13 @@ idf.py merge-bin
 python -m esptool --chip esp32p4 -p COM6 -b 460800 --before default-reset --after hard-reset `
   write-flash --flash-mode dio --flash-size 32MB --flash-freq 80m `
   0x2000 build\bootloader\bootloader.bin 0x8000 build\partition_table\partition-table.bin `
-  0x10000 build\knx_smart_panel_720.bin 0x410000 resources\littlefs.bin
+  0x10000 build\ota_data_initial.bin 0x20000 build\knx_smart_panel_720.bin `
+  0x820000 resources\littlefs.bin
 ```
+
+分区表是 A/B 双系统（`ota_0` 0x20000/4M、`ota_1` 0x420000/4M、`littlefs` 0x820000/8M）；
+之后的日常升级在面板「设置 → 固件升级」里选 SD 卡的 `.bin` 做，见
+[ESP32P4/README.md](ESP32P4/README.md) 第 12 节。
 
 协处理器烧录见 [ESP32-PICO-D4/ESP-Hosted/README.md](ESP32-PICO-D4/ESP-Hosted/README.md)（第 4 节）。
 

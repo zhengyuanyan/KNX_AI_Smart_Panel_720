@@ -47,7 +47,7 @@
 | `main/app_main.c` | 启动流程（见第 3 节）、`radio_restore_task`（开机恢复 Wi-Fi/蓝牙）、`weather_service_start()`、KNX/设备模型自检、堆统计日志 |
 | `gui/ui_core` | LVGL 任务（栈在 PSRAM）、`lv_mem_psram.c`（LVGL 堆放 PSRAM 的自定义分配器）、MIPI-DSI + PPA 刷新（draw buffer 在 PSRAM）、触摸输入、背光、无触控熄屏、深浅主题（`ui_theme`）、跨任务事件队列（`ui_event`）、`firmware_version.h` |
 | `gui/ui_nav` | 页面注册表、前进/返回栈、标题栏状态（时间/日期、KNX 在线、Wi-Fi/蓝牙图标；时间来自 KNX 时间对象，未配置时用 SNTP/NTP 系统时间，时区由 ETS「Coordinates location setting」里的 `Time difference from Universal Time (UTC+)` 参数决定（`dm_ui_timezone_minutes()`，XML 默认 27 = UTC+8，`app_main` 里 `apply_timezone()` 换算成 POSIX TZ），`ui_pages.c` 每秒检查一次且只在变化时刷标签） |
-| `gui/ui_pages` | `home`（左列天气卡片 + 其下并排的内部温度/内部湿度卡片（两者宽度之和 = 天气卡片宽度，三张卡片总高 = 音乐卡片高度）+ 右侧音乐播放卡片 + 功能入口，主页下拉打开设置面板）、`ui_weather_card.c`（首页天气卡片，Lottie 动画从 W25Q128 读）、`ui_music_card.c`（首页音乐播放卡片：曲目/进度/上一首/播放暂停/下一首/音量/输出切换）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 触控感知 / 日志 / 网络 / KNX / 系统信息，每个分组一张卡片）、`ui_task_list.c`（设置里点开的任务栈弹窗）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗）、`ui_ime_keyboard.c` + `ui_ime_pinyin_dict.c`（搜狗风格的软键盘：中文拼音 26 键 + LVGL lv_ime_pinyin 候选条、英文 QWERTY、数字键盘、特殊符号键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
+| `gui/ui_pages` | `home`（左列天气卡片 + 其下并排的内部温度/内部湿度卡片（两者宽度之和 = 天气卡片宽度，三张卡片总高 = 音乐卡片高度）+ 右侧音乐播放卡片 + 功能入口，主页下拉打开设置面板）、`ui_weather_card.c`（首页天气卡片，Lottie 动画从 W25Q128 读）、`ui_music_card.c`（首页音乐播放卡片：曲目/进度/上一首/播放暂停/下一首/音量/输出切换）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 触控感知 / 日志 / 网络 / KNX / 固件升级 / 系统信息，每个分组一张卡片）、`ui_ota.c`（「固件升级」卡片的弹窗：选文件 → 确认 → 进度，见第 12 节）、`ui_task_list.c`（设置里点开的任务栈弹窗）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗）、`ui_ime_keyboard.c` + `ui_ime_pinyin_dict.c`（搜狗风格的软键盘：中文拼音 26 键 + LVGL lv_ime_pinyin 候选条、英文 QWERTY、数字键盘、特殊符号键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
 | `gui/ui_widgets` | 自绘控件库：`ui_switch`、`ui_button`、`ui_card`、`ui_device_card`、`ui_slider`、`ui_gauge`、`ui_chart`、`ui_temperature`、`ui_air_quality`、`ui_icon`、`ui_dialog`、`ui_popup`、`ui_navigation`、`ui_status_bar`、`ui_lottie`（ThorVG 矢量动画，固定帧率） |
 | `components/weather_service` | 用 ETS 经纬度（`地点经纬度设置`）请求 Open-Meteo：当前天气 + 今日/昨日最高最低温 + 今日紫外线 + PM2.5，15 分钟刷新一次，结果经 `UI_EVENT_WEATHER` 通知界面 |
 | `components/device_model` | 由 `KNX_Smart_Panel_720.xml` 生成的房间/设备/字段模型（`device_model_xml.c`）、分组对象绑定与面板级对象（时间/日期/屏幕/接近感应等 `dm_system_*`）、`device_model_ui.c` 把模型映射成控件（含天气卡片用的经纬度 `dm_ui_location()`） |
@@ -65,12 +65,13 @@
 | `components/font_storage` | W25Q128 上的 LittleFS 卷（原始 lfs API + `esp_flash`，卷容量按芯片实际容量（16 MB）建立；容量与旧卷不符时自动格式化并重新灌入字库），开机把内部 `/littlefs/fonts`（字库）和 `/littlefs/weather`（天气 Lottie 动画，`.json`）同步到 W25Q128（每个目录各自一份大小 + CRC32 清单），提供按需读字形、`font_storage_open()` 读动画 JSON 与 `font_storage_write_file()` |
 | `components/resource_manager` | `font_manager.c`：把 W25Q128 注册成 LVGL 文件驱动 `L:`（按需读取字形），并给每个字体内置字形位图缓存（512 项 LRU，A8 mask 存 PSRAM） |
 | `components/system_service` | `sys_storage.c`：挂载内部 `littlefs` 分区到 `/littlefs` |
+| `components/ota_service` | 固件升级（见第 12 节）：`ota_service_check_file()` 校验 SD 卡上的 `.bin`（镜像 magic、芯片 id、app 描述符的项目名：面板 `knx_smart_panel_720` / 协处理器 `eh_cp_wifi_bt_audio`，并回读文件内的版本号），`ota_service_start()` 起内部 RAM 栈的 `ota` 任务写固件（面板走 `esp_ota_begin/write/end` + `esp_ota_set_boot_partition`，协处理器走 ESP-Hosted 的 `esp_hosted_cp_ota_begin/write/end/activate` RPC，按最大分片 `EH_HOST_CP_OTA_CHUNK_MAX` 传输），`ota_service_confirm_boot()` 在开机 UI 起来后 `esp_ota_mark_app_valid_cancel_rollback()` |
 | `components/board_fl7702ni` / `board_w25q128` | 屏 + 触摸驱动 / 外部 SPI flash 驱动（引脚均来自 Kconfig） |
 | `KNX_Smart_Panel_720.xml` `.h` `.knxprod` | ETS 产品数据库（OpenKNXproducer 输入 / 生成物） |
 | `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
 | `resources/` | `fs/`（字库 + 提示音 + `weather/*.json` 天气动画，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
 | `tools/` | `build_littlefs.py`（资源镜像）、`gen_device_model.py`（XML → 设备模型）、`make_knxprod.py`（.h → knxprod.h）、`gen_fonts.ps1`（从 Noto Sans SC 生成 LVGL 字库） |
-| `partitions.csv` | nvs 0x9000/24K、phy_init 0xf000/4K、factory 0x10000/4M、littlefs 0x410000/8M |
+| `partitions.csv` | nvs 0x9000/24K、phy_init 0xf000/4K、otadata 0x10000/8K、ota_0 0x20000/4M、ota_1 0x420000/4M、littlefs 0x820000/8M（A/B 双系统，见第 12 节） |
 
 ## 3. 启动流程（`app_main`）
 
@@ -85,7 +86,8 @@
 9. `audio_manager_init()`（读 NVS 的静音 / 音乐音量 → ES8389 + PSRAM 缓冲，起内部 RAM 的 `audio_nvs` 任务）→ `touch_sound_init()`（读 NVS 开关/音量，起 `touch_sound` 任务）
    → `haptic_init()`（读 NVS 的振动开关/强度/效果/电机，把 DRV2605 挂到编解码器的 I2C 总线并配置，起内部 RAM 的 `haptic_nvs` 任务）
    → `mp3_player_start()`（挂 SD 卡探测、起 `mp3_player` 任务，PSRAM 栈）
-10. 等首帧渲染后打开背光（80%），打印 `Phase 3 boot complete, fw=..., heap: internal ... / PSRAM ...`
+10. 等首帧渲染后打开背光（80%）→ `ota_service_confirm_boot()`（确认 A/B 升级后的新镜像，普通启动是空操作，见第 12 节），
+    打印 `Phase 3 boot complete, fw=..., heap: internal ... / PSRAM ...`
 
 ## 4. 界面
 
@@ -434,12 +436,16 @@ python -m esptool --chip esp32p4 -p COM6 -b 460800 --before default-reset --afte
   write-flash --flash-mode dio --flash-size 32MB --flash-freq 80m `
   0x2000 build\bootloader\bootloader.bin `
   0x8000 build\partition_table\partition-table.bin `
-  0x10000 build\knx_smart_panel_720.bin `
-  0x410000 resources\littlefs.bin
+  0x10000 build\ota_data_initial.bin `
+  0x20000 build\knx_smart_panel_720.bin `
+  0x820000 resources\littlefs.bin
 ```
 
-只改了应用代码时只烧 `0x10000` 即可；换了字库/提示音要重烧 `0x410000`（W25Q128 上的副本会在下次
-开机按大小 + CRC32 自动更新）。
+只改了应用代码时只烧 `0x20000` 即可；`0x10000` 的 `ota_data_initial.bin` 只是把启动槽重置成
+`ota_0`（用 `idf.py flash` 时因为 `--diff-with` 内容没变会被跳过，要手工写一次才生效）；换了字库/提示音
+要重烧 `0x820000`（W25Q128 上的副本会在下次开机按大小 + CRC32 自动更新）。**分区表改过以后
+littlefs 的偏移变了（0x410000 → 0x820000），旧的 KNX EEPROM 镜像（`/littlefs/knx_eeprom.bin`）不会
+跟着搬，ETS 需要重新编程设备。**
 
 ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `%USERPROFILE%\bin\OpenKNXproducer.exe`）
 与 ETS 的 XmlSigning 程序集）；`pack_baggages.ps1` 单独打包 Baggages。
@@ -456,6 +462,7 @@ ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `
 | Audio codec | `CODEC_ES8389_SUPPORT=y`，其余 `CODEC_*_SUPPORT=n`；`AUDIO_DECODER_MP3_SUPPORT=y`，其余 `AUDIO_DECODER_*` / `AUDIO_SIMPLE_DEC_*` / `AUDIO_ENCODER_*` 全关；ESP-GMF 播放器：`ESP_AUDIO_SIMPLE_PLAYER_FILE_EN=y`、`..._HTTP_EN=n`、`..._EMBED_FLASH_EN=n`、`ESP_AUDIO_SIMPLE_PLAYER_RESAMPLE_EN=y` + `AUDIO_SIMPLE_PLAYER_RESAMPLE_DEST_RATE=44100`、`ESP_AUDIO_SIMPLE_PLAYER_CH_CVT_EN=y` + `AUDIO_SIMPLE_PLAYER_CH_CVT_DEST=2`、`..._BIT_CVT_EN=n`；`FATFS_API_ENCODING_UTF_8=y` |
 | KNX Service | `KNX_TPUART_CHIP_NCN5120` / `KNX_TPUART_CHIP_TPUART2`、`KNX_TPUART_UART_PORT`、`KNX_TPUART_TX/RX/SAVE_GPIO`、`KNX_PROG_BUTTON_GPIO`、`KNX_PROG_LED_GPIO`、`KNX_EEPROM_PATH` |
 | UI Core | `UI_DISPLAY_ROTATION_0/90/180/270`（默认 180） |
+| Bootloader | `BOOTLOADER_APP_ROLLBACK_ENABLE=y`（A/B 升级的新镜像先 `pending verify`，确认失败自动回滚，见第 12 节） |
 | Wi-Fi | `WIFI_HOSTED_SSID`/`PASSWORD`（默认空，通过界面设置）、`WIFI_HOSTED_MAX_RETRY` |
 | Bluetooth audio | `BT_AUDIO_DEVICE_NAME`（默认 `KNX_Panel_720`）、`BT_AUDIO_SCAN_ON_BOOT` |
 | Font storage | `FONT_STORAGE_VERIFY_ON_BOOT`（开机会校验 W25Q128 字库 CRC32） |
@@ -509,3 +516,38 @@ I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB fre
 * 仓库总览与硬件架构：[../README.md](../README.md)
 * 协处理器固件、接线、烧录与联调记录：[../ESP32-PICO-D4/ESP-Hosted/README.md](../ESP32-PICO-D4/ESP-Hosted/README.md)
 * 字库与提示音资源说明：[resources/fs/README.txt](resources/fs/README.txt)
+
+## 12. 固件升级（A/B 双系统 OTA）
+
+面板和协处理器都是 **A/B 双系统**（`ota_0` / `ota_1` + `otadata`，`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`），
+升级失败不会变砖：
+
+* 新固件写到**没在运行**的那个槽，写完 `esp_ota_set_boot_partition()` 切槽并重启；
+* 新镜像第一次启动处于 `pending verify`，`app_main` 在 UI 起来后调 `ota_service_confirm_boot()` →
+  `esp_ota_mark_app_valid_cancel_rollback()` 才算生效（协处理器侧同样在 `cp_main` 里确认，日志
+  `cp_main: OTA image confirmed: ESP_OK`）；
+* 如果新镜像起不来（或确认前就 crash / 复位），bootloader 下一次启动自动**回滚**到原来的槽
+  （实测：把一启动就 `abort()` 的镜像装进 `ota_1`，面板复位后自动从 `ota_0` 启动，正常开机）。
+
+界面：设置面板最下面新增「**固件升级**」卡片，两行入口 —— 「面板固件（ESP32-P4）」（显示当前
+`FIRMWARE_VERSION`）和「协处理器固件（ESP32-PICO-D4）」（显示 `ESP-Hosted x.y.z`）。点进去是
+`ui_ota.c` 的三段式弹窗：
+
+1. **选文件**：列 SD 卡 `/firmware`（没有这个目录就从 `/sdcard` 开始）里的 `.bin`，可进子目录；
+   选中后立刻用 `ota_service_check_file()` 校验，不是给这个目标的固件（芯片 id / app 描述符项目名不符）
+   就在列表下方红字提示「这个固件不是给 ESP32-P4 的」；
+2. **确认**：显示目标、文件名、文件内版本号，点「开始升级」；
+3. **进度**：进度条 + 百分比 + 状态文字（`ota_service_message()`），升完自动重启（面板升级重启面板，
+   协处理器升级会切它的槽并重启它，面板也重启一次重新建 SDIO 链路）。
+
+约定：把 `build\knx_smart_panel_720.bin` 和 `ESP32-PICO-D4\ESP-Hosted\build\eh_cp_wifi_bt_audio.bin`
+拷到 SD 卡的 `/firmware` 目录即可。**协处理器要传纯 app 镜像（`eh_cp_wifi_bt_audio.bin`），不能传
+`merged-binary.bin`**（后者带 bootloader + 分区表，是串口烧写用的）。协处理器升级前必须先让协处理器
+上电（开 Wi-Fi 或蓝牙），否则 `esp_hosted_cp_ota_begin()` 会失败并提示「协处理器无响应」。
+
+`ota` 任务用内部 RAM 栈和内部 RAM 读缓冲（`esp_ota_write()` 期间 cache 关闭，PSRAM 不可用）；写 flash
+期间 PPA 取不到 PSRAM，正在进行的刷新会丢，所以 `ota_task` 起来后先等 `OTA_UI_SETTLE_MS`（300 ms）
+让进度弹窗画完再开始擦写，`ui_ota.c` 的 `build()` 每次换页也会整层 `lv_obj_invalidate()` 重画。
+
+设置面板「系统信息」里新增「启动分区」一行，显示当前运行的槽（`ota_0` / `ota_1`，后面标
+「A/B 双系统」）。

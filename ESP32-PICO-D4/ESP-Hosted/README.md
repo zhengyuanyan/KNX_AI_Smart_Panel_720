@@ -39,11 +39,11 @@ ESP32-P4 (host, KNX 智能面板)                      ESP32-PICO-D4 (coprocesso
 
 | 文件 | 作用 |
 | :--- | :--- |
-| `main/main.c` | NVS 初始化、串口控制台（`status` / `poweroff` / `help`）、开机复位原因日志；ESP-Hosted CP 由 constructor 在 `app_main()` 之前自动初始化 |
+| `main/main.c` | NVS 初始化、串口控制台（`status` / `poweroff` / `help`）、开机复位原因日志；ESP-Hosted CP 由 constructor 在 `app_main()` 之前自动初始化；**A/B 升级**：打印 `running partition: ota_0/ota_1` 后调用 `esp_ota_mark_app_valid_cancel_rollback()` 确认镜像 |
 | `main/Kconfig.projbuild` | `CP_CONSOLE_HELP_ONLY` |
-| `sdkconfig.defaults` | ESP-Hosted CP：`CP_FEAT_WIFI=y`、`CP_FEAT_BT=y`、`CP_BT_ENABLED=y`、`CP_FEAT_BT_HCI_VHCI=y`、`CP_FEAT_BT_AUTO_INIT=y`、`BT_ENABLED=y`、`BT_CONTROLLER_ONLY=y`、coex |
+| `sdkconfig.defaults` | ESP-Hosted CP：`CP_FEAT_WIFI=y`、`CP_FEAT_BT=y`、`CP_BT_ENABLED=y`、`CP_FEAT_BT_HCI_VHCI=y`、`CP_FEAT_BT_AUTO_INIT=y`、`BT_ENABLED=y`、`BT_CONTROLLER_ONLY=y`、coex；`BOOTLOADER_APP_ROLLBACK_ENABLE=y`（A/B 回滚） |
 | `sdkconfig.defaults.esp32` | ESP32 目标：240 MHz、Wi-Fi 缓冲、`BTDM_CTRL_MODE_BTDM=y`、`BTDM_CTRL_HCI_MODE_VHCI=y`、Wi-Fi 核 1 / BT 核 0、IRAM 优化 |
-| `partitions.csv` | 4 MB flash：nvs / phy_init / factory app 3 MB |
+| `partitions.csv` | 4 MB flash：nvs 0x9000/24K、phy_init 0xf000/4K、otadata 0x10000/8K、**ota_0 0x20000/0x1f0000（1.94 MB）、ota_1 0x210000/0x1f0000**（A/B 双系统；app 现在约 0x11ca20，剩余 43 %） |
 
 > 老版本里跑在本芯片的 Bluedroid + A2DP Source + 测试旋律已经搬到 ESP32-P4 的
 > `ESP32P4/components/bt_audio/`（hosted BT：`esp_hosted_bt_host_stack_setup()` + Bluedroid）。
@@ -69,6 +69,8 @@ idf.py merge-bin                     # 生成 build\merged-binary.bin（bootload
   烧完按一下**复位键**启动（COM15 那块）。
 
 注意：
+* `merged-binary.bin` = bootloader + **新的 A/B 分区表 / otadata** + app（烧到 0x0 会把启动槽重置成 `ota_0`）。
+  日常升级不用串口，走面板「设置 → 固件升级」（见第 8 节）；
 * 波特率用 115200 最稳（460800 在部分板子上报 `Invalid head of packet`）；
 * 串口监视器会独占 COM 口，先关掉；
 * **必须人工进下载模式**：这块板的 USB-UART（FT232，COM15）没有把 DTR/RTS 接到 EN/GPIO0，所以
@@ -154,7 +156,26 @@ cp_main: ESP32-PICO-D4 co-processor starting: Wi-Fi + Bluetooth controller for t
 * 老版本（本芯片本地跑 A2DP 时）踩过的坑：`fgets()` 只认 `\n` 导致串口命令无响应（已改逐字节
   `fgetc` + CR/LF + 回显）；`ESP_A2D_CONNECTION_STATE_EVT == 0` 与内部事件号冲突（现内部事件 ≥ 0xff00）。
 
-## 8. LVGL / KNX 任务栈放在 PSRAM
+## 8. A/B 双系统与无线升级（OTA）
+
+本芯片改成 **A/B 双系统**（`partitions.csv` 里 `otadata` + `ota_0` / `ota_1` 各 1.94 MB，
+`sdkconfig.defaults` 打开 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`），由 ESP32-P4 通过 ESP-Hosted 的
+**CP OTA RPC** 升级，不再需要插串口：
+
+* `cp_main` 启动时打印 `running partition: ota_0 (offset 0x20000)` / `ota_1 (offset 0x210000)`，
+  随后 `esp_ota_mark_app_valid_cancel_rollback()`（`OTA image confirmed: ESP_OK`）；
+* 主机侧（`ESP32P4/components/ota_service`）把 `eh_cp_wifi_bt_audio.bin`（**纯 app 镜像**）用
+  `esp_hosted_cp_ota_begin/write/end` 按最大分片（SDIO 下 `EH_HOST_CP_OTA_CHUNK_MAX`）发过来，从机侧
+  `req_ota_begin_handler()` 用 `esp_ota_get_next_update_partition()` + `esp_ota_begin(OTA_WITH_SEQUENTIAL_WRITES)`
+  写进**另一个**槽，`req_ota_end_handler()` 里 `esp_ota_end()` + `esp_ota_set_boot_partition()`，最后
+  `esp_hosted_cp_ota_activate()` 触发从机重启进新槽（约 500 ms）；
+* 新固件第一次启动若没能确认（起不来 / 崩溃），bootloader 下一次复位自动回滚到旧槽，烧坏不会变砖；
+* 主机侧要求 `CONFIG_ESP_HOSTED_HOST_FEAT_OTA=y` + `CONFIG_ESP_HOSTED_HOST_FEAT_OTA_READY=y`，
+  从机侧 `CONFIG_ESP_HOSTED_CP_FEAT_SYSTEM=y`（本工程都已打开）；
+* 第一次给老固件（factory 单系统）换成分区表还是得走一次串口烧 `merged-binary.bin`（见第 4 节），
+  之后就可以只用面板「设置 → 固件升级 → 协处理器固件」升级了。
+
+## 9. LVGL / KNX 任务栈放在 PSRAM
 
 P4 的内部 SRAM 要留给 DMA 缓冲和 flash cache 友好的分配，所以两个大户的任务栈搬到 PSRAM：
 

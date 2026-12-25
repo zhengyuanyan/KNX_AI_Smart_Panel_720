@@ -26,6 +26,11 @@ CONFIG_BT_CONTROLLER_ONLY=y
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 
 # Flash, partitions, OS
+# A/B OTA (partitions.csv has ota_0 / ota_1 + otadata): an image written over
+# ESP-Hosted OTA boots in pending verify; main.c calls
+# esp_ota_mark_app_valid_cancel_rollback() once this firmware is up, otherwise
+# the next reset rolls back to the previous slot.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
