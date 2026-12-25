@@ -71,8 +71,15 @@ idf.py merge-bin                     # 生成 build\merged-binary.bin（bootload
 注意：
 * 波特率用 115200 最稳（460800 在部分板子上报 `Invalid head of packet`）；
 * 串口监视器会独占 COM 口，先关掉；
+* **必须人工进下载模式**：这块板的 USB-UART（FT232，COM15）没有把 DTR/RTS 接到 EN/GPIO0，所以
+  `idf.py -p COM15 flash`（`--before default-reset`）进不去；要先用下面的 esptool 命令起好（它会一直
+  `Connecting...`），再按 **BOOT + 点 RESET**。也可以加 `--connect-attempts 0` 让 esptool 一直等；
+* **GPIO2 必须是低电平**：ESP32 进串口下载模式要求复位沿上 GPIO0 和 **GPIO2** 都为低，而 GPIO2 就是
+  SDIO D0（P4 的 GPIO29），板上还有上拉。面板上跑着的 P4 固件在 SDIO 建链失败后会**保持协处理器上电并把
+  这条线拉低**（`cp_hold_for_flashing()`，日志里会打印提示），所以只要 P4 已经跑过建链失败（开机 20 s 左右日志里出现 did not answer），
+  直接按 BOOT + RESET 就能烧；如果 D0 上有外部上拉而 P4 没在拉低，需要自己把它接地或串 10 k 下拉；
 * 若面板已经连着 P4 且 P4 正在运行，**EN(GPIO27) 被 P4 拉低时本芯片处于复位**，串口无输出属正常
-  ——先在面板设置里打开 Wi-Fi/蓝牙开关把它唤醒。
+  ——先在面板设置里打开 Wi-Fi/蓝牙开关把它唤醒（或者让 P4 建链失败，它会把 EN 释放并拉低 GPIO2）。
 
 ## 5. 串口控制台（115200 8N1）
 

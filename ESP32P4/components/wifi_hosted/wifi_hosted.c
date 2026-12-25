@@ -43,7 +43,7 @@
  * If the chip does not answer, Wi-Fi and Bluetooth simply stay off (the panel
  * itself keeps working) instead of the panel restarting. */
 #define CP_POWER_OFF_MS 300 /* EN low: the chip is held in reset and discharges */
-#define CP_BOOT_MS      900 /* EN high -> the co-processor runs its SDIO slave */
+#define CP_BOOT_MS      1500 /* EN high -> the co-processor runs its SDIO slave */
 
 static uint32_t s_users; /* WIFI_HOSTED_USER_* claims keeping the co-processor on */
 static bool s_cp_on;
@@ -185,7 +185,9 @@ static void cp_en_set(bool on)
     gpio_set_level(rst, on ? 1 : 0);
 }
 
-static void cp_pin_off(void)
+/* The SDIO lines back to plain inputs, so neither side is driven while the
+ * co-processor is off (or while it is being reflashed). */
+static void cp_pins_park(void)
 {
     static const int pins[] = {
         CONFIG_ESP_HOSTED_HOST_SDIO_PIN_CLK,
@@ -202,7 +204,33 @@ static void cp_pin_off(void)
             gpio_reset_pin((gpio_num_t)pins[i]);
         }
     }
+}
+
+static void cp_pin_off(void)
+{
+    cp_pins_park();
     cp_en_set(false); /* EN low: co-processor held off */
+}
+
+/* A co-processor that did not answer is NOT put back into reset: the ESP32
+ * only enters its serial download mode with GPIO2 low at the reset edge, and
+ * GPIO2 is the SDIO D0 line (P4 GPIO29, which has a pull-up on the board). Holding
+ * the chip powered with D0 driven low therefore leaves it ready for a manual
+ * reflash through its own USB-UART: press BOOT, tap RESET, then write
+ * merged-binary.bin at 0x0 (see ESP32-PICO-D4/ESP-Hosted/README.md). Holding
+ * EN low instead would keep the chip in reset and make flashing impossible. */
+static void cp_hold_for_flashing(void)
+{
+    cp_pins_park();
+    cp_en_set(true); /* keep the chip powered, EN released */
+    const gpio_num_t d0 = (gpio_num_t)CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0;
+    if (d0 >= 0) {
+        gpio_set_direction(d0, GPIO_MODE_OUTPUT);
+        gpio_set_level(d0, 0); /* GPIO2 low = download-mode strapping */
+    }
+    ESP_LOGW(TAG, "co-processor left powered with its GPIO2 (SDIO D0, P4 GPIO%d) held low: press BOOT and tap "
+                  "RESET on the PICO board, then flash merged-binary.bin at 0x0 on its USB-UART",
+             CONFIG_ESP_HOSTED_HOST_SDIO_PIN_D0);
 }
 
 #define CP_NVS_NAMESPACE "cp_info"
@@ -348,7 +376,7 @@ static esp_err_t cp_power_up(void)
 
     ESP_LOGE(TAG, "ESP32-PICO-D4 co-processor did not answer (error %d): Wi-Fi and Bluetooth stay "
                   "unavailable (check the SDIO wiring, then power cycle the panel)", rc);
-    cp_pin_off();
+    cp_hold_for_flashing();
     return ESP_FAIL;
 }
 
