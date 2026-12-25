@@ -137,7 +137,9 @@ const ui_theme_t *ui_theme_get(void);
 ui_theme_mode_t ui_theme_mode(void);
 const char *ui_theme_mode_name(ui_theme_mode_t mode);
 
-/* Must be called from the UI thread (LVGL locked). */
+/* Must be called from the UI thread (LVGL locked). The chosen mode is kept in
+ * NVS (namespace "panel", key "theme") and loaded again by ui_theme_init(),
+ * so the panel comes back in the theme it was left in. */
 void ui_theme_set_mode(ui_theme_mode_t mode);
 void ui_theme_toggle_mode(void);
 

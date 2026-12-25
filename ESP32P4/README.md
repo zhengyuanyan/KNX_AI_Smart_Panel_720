@@ -143,7 +143,8 @@
   * 启动日志 `ui_pages: registered pages from ... (x in the bottom bar, y as sub-page)` 可核对结果。
 * 设置面板（`ui_settings_sheet.c`）：主页向下拉动或点击顶部把手呼出，向上滑或点「收起」关闭；
   分「外观 / 屏幕 / 触控感知 / 日志 / 网络 / KNX / 系统信息」，每个分组一张卡片。
-  * 外观：深色/浅色主题（默认深色，不写 NVS）；浅色主题背光按 55% 驱动。
+  * 外观：深色/浅色主题（默认深色，存 NVS `panel/theme`，重启后保持上次的选择；开机在
+    `ui_theme_init()` 里先读出来再套配色，界面从第一帧就是上次的主题）；浅色主题背光按 55% 驱动。
   * 屏幕：亮度滑块（默认 80%）、无触控熄屏时间（默认 60 s，最大 3600 s，存 NVS `panel/scr_off`）、
     屏幕开关、整机屏锁开关、接近感应开关（后三项是 ETS 参数）。
   * 触控感知（独立卡片 `build_touch()`）：**静音（关闭功放）**开关（`audio_manager_set_muted()`，控制 TC8002D 的
@@ -273,6 +274,7 @@
 | `bt_names/<12 位 hex 地址>` | 已配对设备名字（Bluedroid 只保存链路密钥） |
 | `cp_info/chip`、`hosted`、`chip_id` | 协处理器芯片与 ESP-Hosted 固件版本（断电时仍可显示） |
 | `panel/scr_off` | 无触控熄屏时间（秒） |
+| `panel/theme` | 界面主题（0 = 深色，1 = 浅色，设置面板 → 外观） |
 | `panel/touch_vol` | 触控音量（0–100，0 = 不出声） |
 | `panel/log_sd`、`log_uart` | 本地日志（写 SD 卡）与串口日志开关（0/1） |
 | `panel/amp_mute` | 「静音（关闭功放）」开关（0/1，1 = TC8002D SHUTDOWN 关断） |
@@ -298,6 +300,7 @@
 | `panel_log`（优先级 2） | 6 KB，**PSRAM** | `xTaskCreateWithCaps()`；每 500 ms 把 PSRAM 环形缓冲里的日志追加写入 `/sdcard/log/panel_N.log`（写卡不关 flash cache，PSRAM 栈安全） |
 | `panel_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做本地/串口日志开关的 NVS 写入（写 flash 关 cache，PSRAM 栈不能碰） |
 | `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off` 的 NVS 写入（`xTaskNotifyGive` 唤醒） |
+| `theme_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做「界面主题」的 NVS 写入（`ui_theme_set_mode()` 跑在 LVGL 任务里，PSRAM 栈不能碰 flash） |
 | `knx_flash` | 4 KB，内部 RAM | 代理 `/littlefs/knx_eeprom.bin` 读写，4 KB 内部缓冲分块拷贝 |
 | `wifi_scan`（优先级 4） | 4 KB，**PSRAM** | `xTaskCreateWithCaps()`；`wifi_hosted_wifi_scan()` 扫描 AP，只做无线操作、不碰主 flash |
 | `net_job` / `radio_restore` / `link_recovery` / `knx_link` / `touch_poll` / `knx_selftest` | 内部 RAM | Wi-Fi / 蓝牙开关动作、开机恢复、UI↔KNX 状态桥、触摸轮询、KNX 自检（`knx_selftest` 读 KNX 存储、`link_recovery` 会重写协处理器 NVS，都必须用内部 RAM 栈） |
@@ -328,7 +331,7 @@ FreeRTOS 统计字段（每个 TCB 约 12 B）、栈大小缓存（PSRAM）和�
 **PSRAM 栈任务不能触发主 flash 访问**：NVS / 内部 littlefs 读写时 flash cache 被关闭，整片 PSRAM
 不可访问，IDF 会在 `spi_flash_disable_interrupts_caches_and_other_cpu()` 中断言失败 panic
 （`esp_task_stack_is_sane_cache_disabled()`；设置里的「静音」开关曾经因此重启）。
-所以 UI 与 KNX 任务里的主 flash 操作都交给内部 RAM 栈的小任务（`ui_nvs`、`panel_nvs`、`touch_nvs`、`audio_nvs`、`haptic_nvs`）；
+所以 UI 与 KNX 任务里的主 flash 操作都交给内部 RAM 栈的小任务（`ui_nvs`、`theme_nvs`、`panel_nvs`、`touch_nvs`、`audio_nvs`、`haptic_nvs`）；
 外部 W25Q128 在 SPI2 上，`esp_flash_*` 只取总线锁、不关 cache，LVGL 直接读字形是安全的。
 
 实测（一次典型开机日志）：

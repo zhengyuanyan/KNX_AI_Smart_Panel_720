@@ -1,6 +1,9 @@
 #include <string.h>
 #include "esp_log.h"
 #include "lvgl.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs.h"
 #include "ui_theme.h"
 #include "ui_core.h"
 #include "font_manager.h"
@@ -12,6 +15,14 @@ static const char *TAG = "ui_theme";
 #define FONT_PATH_BODY  "L:/fonts/ui_font_20.bin"
 #define FONT_PATH_TITLE "L:/fonts/ui_font_28.bin"
 
+/* The theme switch (设置面板 → 外观) is kept across reboots. The save runs in
+ * its own internal RAM task: ui_theme_set_mode() is called from the LVGL task,
+ * whose stack is in PSRAM, and a flash write disables the cache - and with it
+ * the whole PSRAM - so the LVGL task itself must never touch NVS. */
+#define THEME_NVS_NS       "panel"
+#define THEME_NVS_KEY      "theme"
+#define THEME_NVS_STACK    2560 /* internal RAM */
+
 static ui_theme_t s_theme;
 static bool s_initialized;
 static lv_font_t *s_font_small;
@@ -19,6 +30,7 @@ static lv_font_t *s_font_body;
 static lv_font_t *s_font_title;
 static ui_theme_change_cb_t s_listeners[UI_THEME_MAX_LISTENERS];
 static void *s_listener_data[UI_THEME_MAX_LISTENERS];
+static TaskHandle_t s_nvs_task;
 
 const char *ui_theme_mode_name(ui_theme_mode_t mode)
 {
@@ -341,6 +353,43 @@ static void styles_apply(void)
     lv_style_set_shadow_offset_y(&s_theme.nav_bar, 6);
 }
 
+/* ---------------- NVS persistence of the theme ---------------- */
+
+static void nvs_save_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        nvs_handle_t handle;
+        if (nvs_open(THEME_NVS_NS, NVS_READWRITE, &handle) != ESP_OK) {
+            continue;
+        }
+        nvs_set_u8(handle, THEME_NVS_KEY, (uint8_t)s_theme.mode);
+        nvs_commit(handle);
+        nvs_close(handle);
+    }
+}
+
+static void theme_save(void)
+{
+    if (s_nvs_task != NULL) {
+        xTaskNotifyGive(s_nvs_task);
+    }
+}
+
+static void theme_load(void)
+{
+    nvs_handle_t handle;
+    if (nvs_open(THEME_NVS_NS, NVS_READONLY, &handle) != ESP_OK) {
+        return;
+    }
+    uint8_t value = 0;
+    if (nvs_get_u8(handle, THEME_NVS_KEY, &value) == ESP_OK && value <= (uint8_t)UI_THEME_LIGHT) {
+        s_theme.mode = (ui_theme_mode_t)value;
+    }
+    nvs_close(handle);
+}
+
 esp_err_t ui_theme_init(void)
 {
     if (s_initialized) {
@@ -348,7 +397,12 @@ esp_err_t ui_theme_init(void)
     }
     memset(&s_theme, 0, sizeof(s_theme));
     s_theme.mode = UI_THEME_DARK;
+    theme_load();
     s_theme.name = ui_theme_mode_name(s_theme.mode);
+    if (xTaskCreate(nvs_save_task, "theme_nvs", THEME_NVS_STACK, NULL, 2, &s_nvs_task) != pdPASS) {
+        s_nvs_task = NULL;
+        ESP_LOGW(TAG, "NVS task not created, the theme switch is not persisted");
+    }
 
     s_font_body = font_manager_load(FONT_PATH_BODY);
     s_font_small = font_manager_load(FONT_PATH_SMALL);
@@ -547,6 +601,7 @@ void ui_theme_set_mode(ui_theme_mode_t mode)
     ui_core_backlight_refresh();
     ESP_LOGI(TAG, "theme switched to %s (backlight %u%%)", s_theme.name,
              (unsigned)ui_core_backlight_percent());
+    theme_save();
     for (int i = 0; i < UI_THEME_MAX_LISTENERS; i++) {
         if (s_listeners[i] != NULL) {
             s_listeners[i](mode, s_listener_data[i]);
