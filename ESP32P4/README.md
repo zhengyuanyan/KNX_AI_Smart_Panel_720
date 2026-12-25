@@ -30,7 +30,7 @@
 
 | 模块 | 引脚 / 参数 |
 | :--- | :--- |
-| 屏 FL7702NI 720×720 MIPI-DSI | 电源 GPIO22（低有效）、复位 GPIO47、背光 PWM GPIO21（高有效，20 kHz）；DSI 750 Mbps/lane，**DPI 40 MHz**（240 MHz 时钟源 6 分频，正好 40 MHz，帧率 ≈ 52 Hz），LVGL 渲染 RGB565、PPA 硬件 180° 旋转写入 PSRAM 里的 RGB888 帧缓冲。**时钟不能随便往上调**：60 MHz 时像素数据率 60 MHz × 24 bit = 1.44 Gbps，而 2 lane × 750 Mbps 只有 1.5 Gbps（占用 96%），且 DPI 从 PSRAM 取帧缓冲的速率也要 93 MB/s，一旦取数来不及（DSI FIFO underrun），IDF 驱动注释里写得很明白「the LCD display may already becomes blue」——屏会整屏发蓝闪一下，而帧缓冲内容始终是对的、`dbg` 采样也看不到异常。40 MHz 时链路占用 64%、取数 62 MB/s，「设置面板滑入 / 打开任务栈」这类全屏重绘不再闪蓝 |
+| 屏 FL7702NI 720×720 MIPI-DSI | 电源 GPIO22（低有效）、复位 GPIO47、背光 PWM GPIO21（高有效，20 kHz）；DSI 750 Mbps/lane，**DPI 46 MHz**（HAL 吸附到 240 MHz 的 5 分频 = 48 MHz，`compensated hfp=150, htotal=1050`，刷新 ≈ **60 Hz**），LVGL 渲染 RGB565、PPA 硬件 180° 旋转写入 PSRAM 里的 RGB888 帧缓冲。**时钟不能随便往上调**：60 MHz 时像素数据率 60 MHz × 24 bit = 1.44 Gbps，而 2 lane × 750 Mbps 只有 1.5 Gbps（占用 96%），且 DPI 从 PSRAM 取帧缓冲的速率也要 93 MB/s，一旦取数来不及（DSI FIFO underrun），IDF 驱动注释里写得很明白「the LCD display may already becomes blue」——屏会整屏发蓝闪一下，而帧缓冲内容始终是对的、`dbg` 采样也看不到异常。60 MHz 时确实会闪；40 MHz（52 Hz）是留足余量的保守值，46/48 MHz 配上 256 KB L2 cache、48 行 draw buffer 后整屏重画快了 1.7 倍（见「渲染性能」），实测不再闪蓝 |
 | 触摸 FT6336U | 软件 I2C：SDA GPIO35 / SCL GPIO36，400 kHz；INT GPIO26、RST GPIO23、地址 **0x48**（`CONFIG_BOARD_TOUCH_ADDR`）；轮询 6 ms |
 | W25Q128 字库盘（SPI2） | 16 MB SPI NOR（JEDEC 0xEF4018；兼容旧板 8 MB W25Q64），/CS GPIO7、DI GPIO8、CLK GPIO9、DO GPIO10、/WP GPIO11、/HOLD GPIO6，20 MHz，0x0B 快速读 |
 | KNX TPUart（NCN5120） | UART1 TX GPIO50 / RX GPIO51（19200 → 38400 8E1）；SAVE 输入 GPIO52（低有效）；编程按钮 GPIO49（低有效）；编程 LED 由界面自绘（`CONFIG_KNX_PROG_LED_GPIO=-1`） |
@@ -288,7 +288,7 @@
 
 | 任务 | 栈 | 说明 |
 | :--- | :--- | :--- |
-| `lvgl`（core 1，优先级 5） | 32 KB，**PSRAM** | `xTaskCreatePinnedToCoreWithCaps()`；失败回退内部 RAM。天气卡片的 Lottie 动画在 LVGL Locker 内由 ThorVG 解析 + 光栅化，需要比普通控件深得多的栈（12 KB 时加载动画会 `Stack protection fault`）。**LVGL 的内存全部放 PSRAM**（堆 `lv_mem_psram.c`、两块 draw buffer、任务栈），内部 RAM 留给音频 / KNX / DMA；屏闪蓝靠 DPI 40 MHz 的带宽余量解决（见第 2 节屏那一行） |
+| `lvgl`（core 1，优先级 5） | 32 KB，**PSRAM** | `xTaskCreatePinnedToCoreWithCaps()`；失败回退内部 RAM。天气卡片的 Lottie 动画在 LVGL Locker 内由 ThorVG 解析 + 光栅化，需要比普通控件深得多的栈（12 KB 时加载动画会 `Stack protection fault`）。**LVGL 的内存全部放 PSRAM**（堆 `lv_mem_psram.c`、两块 48 行 draw buffer、任务栈），内部 RAM 留给音频 / KNX / DMA / 256 KB L2 cache；屏闪蓝靠 DPI 时钟余量（46 MHz → 48 MHz ≈ 60 Hz）加上 256 KB L2 cache 的带宽余量解决（见第 1 节屏那一行） |
 | `knx_stack`（优先级 5） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`，自删用 `vTaskDeleteWithCaps()` |
 | `weather`（优先级 3） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`；HTTPS 请求与 JSON 解析，不占 UI 任务时间 |
 | `mp3_player`（优先级 4，低于 LVGL 任务） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`；SD 卡探测/挂载、命令队列（播放/暂停/上一首/下一首/跳转/重扫）、轮询 GMF 播放器状态 |
@@ -311,7 +311,7 @@
 `MALLOC_CAP_DEFAULT` 分配，落在了 PSRAM（`ppa_priv.h` 的 `PPA_MEM_ALLOC_CAPS`），中断里读这些结构体时一旦
 撞上 flash cache 被关闭的窗口就会缺页；这两个 3 KB 的栈搬回内部 RAM 后连续 20+ 次开机不再复现。
 `touch_snd`、`panel_log`、`knx_stack`、`weather`、`mp3_player` 这些 PSRAM 栈任务本身不做主 flash 操作，保持 PSRAM。
-`lvgl`（32 KB）的栈同样在 **PSRAM**：LVGL 的堆、draw buffer、任务栈全都在 PSRAM，内部 RAM 只留非 LVGL 的东西（屏闪蓝是靠 DPI 40 MHz 的余量解决的，不是靠搬栈）。
+`lvgl`（32 KB）的栈同样在 **PSRAM**：LVGL 的堆、draw buffer、任务栈全都在 PSRAM，内部 RAM 只留非 LVGL 的东西（屏闪蓝是靠 DPI 时钟 + 256 KB L2 cache 的余量解决的，不是靠搬栈）。
 
 **Lottie 动画在被遮挡时暂停**（`ui_lottie.c` 的 `canvas_covered()`）：动画画布被设置面板或
 `lv_layer_top()` 上的模态弹窗整块盖住时直接跳过渲染，露出后再继续。否则 12 fps 的 ThorVG 渲染 + 每帧
@@ -319,8 +319,8 @@
 
 任务栈弹窗自己的数据都在 PSRAM：任务快照 `s_rows`/`TaskStatus` 数组，以及只在弹窗打开期间存在的界面上下文
 （`tl_ctx_t`，含 48 行的行表：任务名 + 明细/CPU 标签 + 是否仍在运行）；内部 RAM 里的常驻开销只剩
-FreeRTOS 统计字段（每个 TCB 约 12 B）、栈大小缓存（PSRAM）和一个指针。实测开机内部 RAM 空闲约 271 KB
-（LVGL 的堆 / draw buffer / 32 KB 栈全在 PSRAM 之后；它们放内部 RAM 时只剩约 166 KB）。
+FreeRTOS 统计字段（每个 TCB 约 12 B）、栈大小缓存（PSRAM）和一个指针。实测开机内部 RAM 空闲约 232 KB
+（LVGL 的堆 / draw buffer / 32 KB 栈全在 PSRAM 之后，且 L2 cache 已从 128 KB 加到 256 KB 又占掉 128 KB；两者都没做时只剩约 166 KB）。
 
 任务栈弹窗需要 FreeRTOS 的统计功能（`sdkconfig.defaults` 已打开）：
 `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS` + `CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64`（
@@ -338,8 +338,8 @@ FreeRTOS 统计字段（每个 TCB 约 12 B）、栈大小缓存（PSRAM）和�
 
 | 时刻 | 内部 RAM 空闲 | PSRAM 空闲 |
 | :--- | ---: | ---: |
-| `heap: internal ...`（启动末尾，`Phase 3 boot complete` 之后） | ≈ 300 KB（最大连续块 256 KB） | 30.68 MB |
-| `heap after radios`（Wi-Fi + Bluedroid 起来后） | ≈ 195–240 KB（最大连续块 150–196 KB） | 30.61 MB |
+| `heap: internal ...`（启动末尾，`Phase 3 boot complete` 之后） | 232 KB（最大连续块 192 KB）；L2 cache 128 KB 时是 ≈ 300 KB | 30.54 MB |
+| `heap after radios`（Wi-Fi + Bluedroid 起来后） | 127–153 KB（最大连续块 88–113 KB）；128 KB 时是 ≈ 195–240 KB | 30.47 MB |
 
 （加入 ES8389 + 蓝牙 A2DP PCM 缓冲 + MP3 解码器后，内部 RAM 比上一版少约 10 KB：
 MP3 解码器实例在内部 RAM，其余音频缓冲（转换、环形、PCM、曲目表）都在 PSRAM。）
@@ -350,7 +350,7 @@ TLS 会话还会临时占用约 50 KB 内部 RAM，请求结束即释放。）
 
 PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆（控件/样式/绘制层，`lv_mem_psram.c`）、
 提示音 64 KB、两个任务栈 20 KB、字形位图缓存。LVGL 的内存走自定义分配器（PSRAM），
-内部 RAM 只留 DMA 用的小块；LVGL 的堆、两块 24 行 draw buffer（各 34.5 KB）和 32 KB 任务栈都在 PSRAM。
+内部 RAM 只留 DMA 用的小块；LVGL 的堆、两块 48 行 draw buffer（各 69 KB）和 32 KB 任务栈都在 PSRAM。
 普通 `malloc` 仍受 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384` 影响小于 16 KB 的落在内部 RAM。
 
 ### 渲染性能（滚动流畅度）
@@ -360,20 +360,38 @@ PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆�
 | 优化 | 说明 |
 | :--- | :--- |
 | 字形位图缓存（`font_manager.c`） | LVGL 的 binfont 每次绘制都从 W25Q128 读压缩位图再解压。加 512 项/字体的 LRU 缓存（解码后的 A8 mask 放 PSRAM）后，滚动时不再有 flash 读取：5 → 16 fps |
-| draw buffer 放 **PSRAM**（`ui_core.c`，`UI_DRAW_BUF_LINES 24`，`UI_DRAW_BUF_CAPS`） | 两份 24 行 RGB565 缓冲区（各 34.5 KB）放 PSRAM，渲染后由 PPA 旋转/转 RGB888 写入帧缓冲；PSRAM 分配失败时回退内部 SRAM。历史上这两块缓冲放内部 SRAM 更快（CPU 写 PSRAM 约 60 MB/s，写内部 SRAM 约 1 GB/s；PPA 读内部 SRAM 比读 PSRAM 快约 3 倍，单块 720×120：3.7 ms → 0.31 ms），现在为了把内部 RAM 全部让给音频 / KNX / DMA 又放了 PSRAM，实测这个刷新率下观感没有明显差别 |
+| draw buffer 放 **PSRAM**（`ui_core.c`，`UI_DRAW_BUF_LINES 48`，`UI_DRAW_BUF_CAPS`） | 两份 48 行 RGB565 缓冲区（各 69 KB）放 PSRAM，渲染后由 PPA 旋转/转 RGB888 写入帧缓冲；PSRAM 分配失败时回退内部 SRAM。历史上这两块缓冲放内部 SRAM 更快（CPU 写 PSRAM 约 60 MB/s，写内部 SRAM 约 1 GB/s；PPA 读内部 SRAM 比读 PSRAM 快约 3 倍，单块 720×120：3.7 ms → 0.31 ms），现在为了把内部 RAM 全部让给音频 / KNX / DMA 又放了 PSRAM，实测这个刷新率下观感没有明显差别 |
 | 设置面板只更新变化的标签 | `label_set_if_changed()`：每秒刷新的 10 个标签文本不变时不 `lv_label_set_text`，避免无谓的整块重绘 |
 | LVGL 堆放 PSRAM（`gui/ui_core/lv_mem_psram.c`） | `CONFIG_LV_USE_CUSTOM_MALLOC=y`，`lv_malloc_core/realloc/free` 用 `heap_caps_*` 从 PSRAM 分配：内部 RAM 回收约 71 KB（控件、样式、绘制层都不再占用内部 RAM）。滚动的软件渲染因此略慢约 10%（46 → 40 fps @32 行 / 35 fps @24 行），换来内部 RAM 余量回到优化前的水平 |
+| **L2 cache 256 KB / 128 B 行**（`sdkconfig.defaults`：`CONFIG_CACHE_L2_CACHE_256KB`、`CONFIG_CACHE_L2_CACHE_LINE_128B`） | LVGL 的堆、draw buffer、字形缓存都在 PSRAM，每帧的读写全走外部存储的 cache 通路；256 KB + 128 B 行比默认的 128 KB + 64 B 行少一半 refill。代价是 128 KB 内部 SRAM（开机空闲 370 → 232 KB）。实测（首页全屏失效后 `lv_refr_now()` 20 次平均）：**107.5 → 74.3 ms**（9.3 → 13.5 fps） |
 
-`UI_DRAW_BUF_LINES` 的取舍：每多 8 行 = 2 × 720 × 8 × 2 = 23 KB 内部 RAM，帧率约 +5 fps
-（24 行 35 fps / 288 KB 空闲；32 行 40 fps / 264 KB 空闲）。
+整屏重画耗时（首页整屏 `lv_obj_invalidate()` + `lv_refr_now()`，20 次平均，含 ThorVG 动画那一块）：
+
+| 配置 | 整屏一帧 | 折合 |
+| :--- | :--- | :--- |
+| 原始（L2 128 KB/64 B，24 行，无 XIP） | 107.5 ms | 9.3 fps |
+| + L2 256 KB/128 B | 74.3 ms | 13.5 fps |
+| + draw buffer 48 行 | 57–68 ms（多次开机平均 ≈ 63） | 15.8 fps |
+| （对照）再开 `CONFIG_SPIRAM_XIP_FROM_PSRAM` | 55.9 ms | 17.9 fps |
+
+`CONFIG_SPIRAM_XIP_FROM_PSRAM`（把 .text/.rodata 拷到 PSRAM 里取指）**默认不开**：只多约 10 %
+（在 57–68 ms 的抖动范围内），却要多占 3.2 MB PSRAM，并把取指压到给 DSI 扫描供数的那条 PSRAM
+总线上（那条总线不够用就是屏闪蓝的成因）；另外开着它的 10 次开机里有 3 次 panic（`dma2d` 中断里读
+PSRAM 结构体 / tick hook 读内部 RAM 都报 Load access fault），关掉后 6 次开机全正常。
+
+`UI_DRAW_BUF_LINES` 的取舍：每多 8 行 = 2 × 720 × 8 × 2 = 23 KB 内存，帧率约 +5 fps
+（24 行 35 fps / 288 KB 空闲；32 行 40 fps / 264 KB 空闲 —— 那条曲线是在 draw buffer 还放内部 SRAM 时测的）。
+现在 draw buffer 在 PSRAM，行数只花 PSRAM；48 行比 24 行少一半 PPA 传输次数（整屏 30 → 15 次），实测再快约 6 %。
 
 天气动画（`ui_lottie.c`）不在 LVGL 的动画定时器里重画：`lv_lottie` 自带的 `lv_anim` 每个动画 tick
 （`LV_DEF_REFR_PERIOD` = 8 ms，最多 125 次/秒）都会重新解析/光栅化一帧；这里改用独立定时器按 12 fps
 渲染 120×120 的 ARGB8888 画布（ThorVG 直接画进 `lv_draw_buf`，再用 `lv_image_cache_drop()` +
 `lv_obj_invalidate()` 让 LVGL 重画该区域），对象不可见时跳过渲染，实测 120 帧/10 s（12 fps 准点）。
 
-其它相关调整：DPI 时钟 50 → 60 MHz → **40 MHz**（帧率 65 → 78 → 52 Hz；60 MHz 把 DSI 链路顶到 96% 占用，
-设置面板/任务栈这类全屏重绘会偶发 DSI 取数不及、屏闪蓝，40 MHz 留足余量后实测不再闪，滑动手感没有明显差别）；
+其它相关调整：DPI 时钟 50 → 60 MHz → 40 MHz（帧率 65 → 78 → 52 Hz；60 MHz 把 DSI 链路顶到 96% 占用，
+设置面板/任务栈这类全屏重绘会偶发 DSI 取数不及、屏闪蓝，40 MHz 留足余量后实测不再闪）；现在用
+**46 MHz**（HAL 会吸附到 48 MHz，`compensated hfp=150, htotal=1050`，约 **60 Hz** 刷新），加上上面的
+cache 优化后整屏重画本身快了 1.7 倍，扫描取数也更有余量；万一再出现闪蓝，把 `BOARD_DPI_CLK_MHZ` 调回 40 即可；
 `CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT` 保持 1（试过 2，无收益）；卡片阴影保持 12 px（去掉只多 ~15%）。
 `lv_mem_psram.c` 的符号在 `gui/ui_core/CMakeLists.txt` 里用
 `-Wl,--undefined=lv_mem_init` 锚定——LVGL 的静态库排在 ui_core 之前，否则该目标文件不会被链接进来。
@@ -420,7 +438,7 @@ ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `
 
 | 分类 | 选项 |
 | :--- | :--- |
-| Board: FL7702NI | `BOARD_LCD_PWR_GPIO`/`_ON_LEVEL`、`BOARD_LCD_RST_GPIO`、`BOARD_LCD_BL_GPIO`/`_ON_LEVEL`/`_PWM_FREQ_HZ`、`BOARD_DSI_LANE_BITRATE_MBPS`（750 Mbps）、`BOARD_DPI_CLK_MHZ`（60 MHz，帧率 ≈ 78 Hz）、`BOARD_TOUCH_I2C_SDA/SCL/FREQ`、`BOARD_TOUCH_ADDR/INT/RST`、`BOARD_TOUCH_POLL_MS`、`BOARD_TOUCH_SWAP_XY/MIRROR_X/MIRROR_Y` |
+| Board: FL7702NI | `BOARD_LCD_PWR_GPIO`/`_ON_LEVEL`、`BOARD_LCD_RST_GPIO`、`BOARD_LCD_BL_GPIO`/`_ON_LEVEL`/`_PWM_FREQ_HZ`、`BOARD_DSI_LANE_BITRATE_MBPS`（750 Mbps）、`BOARD_DPI_CLK_MHZ`（46 → HAL 吸附 48 MHz，刷新 ≈ 60 Hz；40 = 52 Hz 保守值）、`BOARD_TOUCH_I2C_SDA/SCL/FREQ`、`BOARD_TOUCH_ADDR/INT/RST`、`BOARD_TOUCH_POLL_MS`、`BOARD_TOUCH_SWAP_XY/MIRROR_X/MIRROR_Y` |
 | Board: W25Q128 | `BOARD_W25Q128_CS/MOSI/CLK/MISO/WP/HOLD_GPIO`、`BOARD_W25Q128_SPI_FREQ_MHZ`、`BOARD_W25Q128_FAST_READ` |
 | Board: ES8389 | `BOARD_ES8389_I2C_PORT`、`_I2C_SDA_GPIO`（19）、`_I2C_SCL_GPIO`（18）、`_MCLK_GPIO`（17）、`_SCLK_GPIO`（16）、`_DSDIN_GPIO`（15）、`_LRCK_GPIO`（14）、`_PA_SHUTDOWN_GPIO`（20）、`_PA_SHUTDOWN_LEVEL`（0 = 低电平开功放） |
 | Board: SD card | `SD_CARD_CLK/CMD_GPIO`（43/44）、`SD_CARD_D0..D3_GPIO`（39/40/41/42）、`SD_CARD_CD_GPIO`（45）+ `_CD_ACTIVE_LOW`、`SD_CARD_PWR_LDO`（4）+ `_PWR_LDO_MV`（3300）、`SD_CARD_PWR_EN_GPIO`（46）+ `_PWR_EN_LEVEL`（**0 = 低电平供电**，实测 GPIO46 低 = 卡上电）、`SD_CARD_MAX_FREQ_KHZ`（4000，**上限 8000**）、`SD_CARD_INTERNAL_PULLUP` |

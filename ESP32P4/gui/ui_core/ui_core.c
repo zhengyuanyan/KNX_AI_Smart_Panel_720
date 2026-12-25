@@ -29,8 +29,10 @@ static const char *TAG = "ui_core";
  * the internal RAM stays free for the KNX stack's peers, the audio buffers and
  * everything the DSI scanout needs. They fall back to internal SRAM if the
  * PSRAM allocation fails. The chunk is flushed into the DSI frame buffer by
- * the PPA right after it was rendered. */
-#define UI_DRAW_BUF_LINES   24
+ * the PPA right after it was rendered. 48 lines (69 KB per buffer in RGB565)
+ * instead of 24 cuts the number of PPA transfers of a full screen redraw from
+ * 30 to 15, which measured ~6 % faster on the home page. */
+#define UI_DRAW_BUF_LINES   48
 #define UI_DRAW_BUF_CAPS    (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define UI_DMA_ALIGN        64 /* cache line size */
 /* Render in RGB565 (2 bytes/px) and let the PPA rotate + convert to RGB888 on its
@@ -597,3 +599,4 @@ esp_err_t ui_core_init(const board_fl7702ni_t *board)
              board_touch_is_available() ? "enabled" : "unavailable");
     return ESP_OK;
 }
+

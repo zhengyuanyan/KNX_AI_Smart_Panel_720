@@ -3,6 +3,20 @@ CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_HEX=y
 CONFIG_SPIRAM_SPEED_200M=y
+# L2 cache: 256 KB with 128 byte lines. LVGL renders into PSRAM draw buffers
+# and the PPA/DSI read them back, so the external memory path of the cache is
+# the hot path of every frame; the bigger cache with longer lines cuts the
+# refills and lifts the full screen render rate (measured with the same test
+# screen: 128 KB/64 B -> 256 KB/128 B). Costs 128 KB of internal SRAM.
+CONFIG_CACHE_L2_CACHE_256KB=y
+CONFIG_CACHE_L2_CACHE_LINE_128B=y
+# Execution from PSRAM (CONFIG_SPIRAM_XIP_FROM_PSRAM) is deliberately left OFF:
+# it copies .text/.rodata (~3.2 MB) into PSRAM at boot and fetches the code
+# from there, which measured only ~10 % on the full screen frame (within the
+# run to run noise) while it puts the instruction fetch on the same PSRAM bus
+# that feeds the DSI scanout (that bus running dry is what made the panel
+# flash blue) - and 3 of 10 test boots panicked with it enabled, 0 of 6 without.
+CONFIG_SPIRAM_XIP_FROM_PSRAM=n
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_FREERTOS_HZ=1000
@@ -42,12 +56,15 @@ CONFIG_LV_IME_PINYIN_USE_K9_MODE=n
 CONFIG_LV_IME_PINYIN_CAND_TEXT_NUM=6
 CONFIG_LV_IME_PINYIN_USE_DEFAULT_DICT=n
 
-# MIPI DPI pixel clock: the DPI clock source is PLL_F240M, 40 MHz = 240/6 exactly
-# (52 Hz frame rate with the panel timing below). Do not go higher: at 60 MHz the
-# 24 bit pixel stream needs 1.44 Gbps of the 1.5 Gbps of the two 750 Mbps DSI lanes
-# (96 %) and the scanout has to pull 93 MB/s out of PSRAM, so the DSI runs dry on
-# full screen redraws and the panel flashes blue.
-CONFIG_BOARD_DPI_CLK_MHZ=40
+# MIPI DPI pixel clock: the DPI clock source is PLL_F240M. The HAL snaps the
+# requested value to a divider of 240 MHz, so 46 MHz becomes 48 MHz (with the
+# horizontal front porch compensated to 150 -> htotal 1050), which is ~60 Hz
+# with the panel timing below. Do not go much higher: the 24 bit pixel stream
+# of 60 MHz needs 1.44 Gbps of the 1.5 Gbps of the two 750 Mbps DSI lanes (96 %)
+# and the scanout has to pull 93 MB/s out of PSRAM, so the DSI runs dry on full
+# screen redraws and the panel flashes blue. 40 MHz (240/6, 52 Hz) is the
+# conservative setting if a blue flash ever shows up again.
+CONFIG_BOARD_DPI_CLK_MHZ=46
 CONFIG_BOARD_LCD_PWR_GPIO=22
 CONFIG_BOARD_LCD_PWR_ON_LEVEL=0
 CONFIG_BOARD_LCD_RST_GPIO=47
