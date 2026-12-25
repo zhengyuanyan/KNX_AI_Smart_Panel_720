@@ -23,15 +23,14 @@ static const char *TAG = "ui_core";
 #define UI_HOR_RES          UI_CORE_HOR_RES
 #define UI_VER_RES          UI_CORE_VER_RES
 #define UI_FB_BYTES_PER_PIXEL 3 /* DPI frame buffer is always RGB888 */
-/* Two RGB565 draw buffers of 24 lines (34 KB each) live in internal SRAM.
- * Rendering into the internal SRAM is far faster than into PSRAM (measured
- * ~1 GB/s vs ~60 MB/s for a memset), and it keeps the PSRAM bus free for the
- * PPA and the DPI scanout. The chunk is flushed into the DSI frame buffer by
- * the PPA right after it was rendered. Every 8 lines cost 2 x 720 x 8 x 2 =
- * 23 KB of internal SRAM; 24 lines is the sweet spot between the chunk count
- * (flushes per frame) and the internal RAM left for the rest of the system. */
+/* Two RGB565 draw buffers of 24 lines (34 KB each) live in PSRAM: all LVGL
+ * memory (heap, draw buffers, task stack) is kept out of the internal RAM, so
+ * the internal RAM stays free for the KNX stack's peers, the audio buffers and
+ * everything the DSI scanout needs. They fall back to internal SRAM if the
+ * PSRAM allocation fails. The chunk is flushed into the DSI frame buffer by
+ * the PPA right after it was rendered. */
 #define UI_DRAW_BUF_LINES   24
-#define UI_DRAW_BUF_CAPS    (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#define UI_DRAW_BUF_CAPS    (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define UI_DMA_ALIGN        64 /* cache line size */
 /* Render in RGB565 (2 bytes/px) and let the PPA rotate + convert to RGB888 on its
  * way into the DPI frame buffer. Set to 0 to render in RGB888 for full colour depth. */
@@ -39,13 +38,11 @@ static const char *TAG = "ui_core";
 #define UI_LVGL_TICK_MS     2
 /* 32 KB: the weather card's Lottie animations are parsed and rasterised by
  * ThorVG on this task, which needs far more stack than the LVGL widgets. The
- * stack lives in internal RAM: every LVGL call touches its stack, and a stack
- * in PSRAM adds a constant stream of small PSRAM accesses on top of the DSI
- * scanout, which then underruns and turns the panel blue. */
+ * stack lives in PSRAM, so the size costs nothing but address space. */
 #define UI_TASK_STACK_SIZE  32768
 #define UI_TASK_PRIORITY    5
 #define UI_TASK_CORE        1 /* keep rendering off core 0 (touch polling, system tasks) */
-#define UI_TASK_STACK_CAPS  (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#define UI_TASK_STACK_CAPS  (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
 static board_fl7702ni_t s_board;
 static lv_display_t *s_display;
@@ -489,17 +486,17 @@ esp_err_t ui_core_init(const board_fl7702ni_t *board)
 
     uint32_t draw_buf_lines = UI_DRAW_BUF_LINES;
     size_t draw_buf_size = (size_t)UI_HOR_RES * draw_buf_lines * s_draw_bpp;
-    const char *draw_buf_where = "internal SRAM";
+    const char *draw_buf_where = "PSRAM";
     s_draw_buf1 = heap_caps_aligned_alloc(UI_DMA_ALIGN, draw_buf_size, UI_DRAW_BUF_CAPS);
     s_draw_buf2 = heap_caps_aligned_alloc(UI_DMA_ALIGN, draw_buf_size, UI_DRAW_BUF_CAPS);
     if (s_draw_buf1 == NULL || s_draw_buf2 == NULL) {
-        ESP_LOGW(TAG, "no internal SRAM for the draw buffers (%u bytes each), using PSRAM",
+        ESP_LOGW(TAG, "no PSRAM for the draw buffers (%u bytes each), using internal SRAM",
                  (unsigned)draw_buf_size);
         free(s_draw_buf1);
         free(s_draw_buf2);
-        draw_buf_where = "PSRAM";
-        s_draw_buf1 = heap_caps_aligned_alloc(UI_DMA_ALIGN, draw_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        s_draw_buf2 = heap_caps_aligned_alloc(UI_DMA_ALIGN, draw_buf_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        draw_buf_where = "internal SRAM";
+        s_draw_buf1 = heap_caps_aligned_alloc(UI_DMA_ALIGN, draw_buf_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        s_draw_buf2 = heap_caps_aligned_alloc(UI_DMA_ALIGN, draw_buf_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
     if (s_draw_buf1 == NULL || s_draw_buf2 == NULL) {
         ESP_LOGE(TAG, "allocate LVGL draw buffers failed (%u bytes each)", (unsigned)draw_buf_size);

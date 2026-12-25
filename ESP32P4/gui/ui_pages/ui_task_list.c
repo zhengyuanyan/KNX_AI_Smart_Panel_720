@@ -4,7 +4,8 @@
  *
  *   +------------------------------------------------+
  *   | 任务栈                                          |
- *   | 21 个任务 · 栈合计 96 KB（PSRAM 72 / 内部 24）    |
+ *   | 32 个任务 · 栈合计 183 KB（PSRAM 82 / 内部 101）  |
+ *   | [ 内部 RAM (25) ] [ PSRAM (7) ]                 |
  *   | +--------------------------------------------+ |
  *   | | 1   lvgl                           运行 12% | |
  *   | |     32 KB PSRAM · 优先级 5 · Core 1         | |
@@ -15,10 +16,12 @@
  *   |                                      [关闭]    |
  *   +------------------------------------------------+
  *
- * The rows are numbered and ordered by stack size (biggest first) once, when
- * the dialog opens. The one-second refresh only rewrites the texts: a task
- * that is gone keeps its row (marked "已退出") and a new task is appended, so
- * the list never reorders itself and never flickers.
+ * The two tabs split the tasks by where their stack lives: internal RAM and
+ * PSRAM. Each tab has its own scrolling list, numbered and ordered by stack
+ * size (biggest first) once, when the dialog opens. The one-second refresh
+ * only rewrites the texts: a task that is gone keeps its row (marked "已退出")
+ * and a new task is appended, so a list never reorders itself and never
+ * flickers.
  *
  * The FreeRTOS run time statistics (CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS)
  * and the core id in TaskStatus_t (CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID)
@@ -27,6 +30,7 @@
  * allocated the stack) and its "high water mark" is the smallest free stack
  * ever measured. */
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -40,8 +44,9 @@
 #include "ui_task_list.h"
 
 #define TL_MAX_TASKS  40 /* tasks read per sample */
-#define TL_MAX_ROWS   48 /* rows the dialog can hold, exited tasks keep theirs */
+#define TL_MAX_ROWS   48 /* rows per group the dialog can hold, exited tasks keep theirs */
 #define TL_MAX_STACK_CACHE 64 /* distinct task names whose stack size is cached */
+#define TL_GROUPS     2  /* 0 = tasks whose stack is in internal RAM, 1 = in PSRAM */
 #define TL_ROW_HEIGHT 86
 #define TL_REFRESH_MS 1000
 /* uxTaskGetSystemState() walks every stack of the system to find its high water
@@ -72,11 +77,21 @@ typedef struct {
 typedef struct {
     lv_obj_t *dlg;
     lv_obj_t *summary;
-    lv_obj_t *list;
+    lv_obj_t *tab[TL_GROUPS];      /* 内部 RAM / PSRAM switch */
+    lv_obj_t *tab_label[TL_GROUPS];
+    lv_obj_t *list[TL_GROUPS];     /* one scrolling list per group */
     lv_timer_t *tick;
-    int count; /* rows holding a task or a task that has exited */
-    tl_row_t rows[TL_MAX_ROWS];
+    int active;                    /* group on screen */
+    int count[TL_GROUPS];          /* rows holding a task or a task that has exited */
+    tl_row_t rows[TL_GROUPS][TL_MAX_ROWS];
 } tl_ctx_t;
+
+static const char *const s_group_name[TL_GROUPS] = {"内部 RAM", "PSRAM"};
+
+static int group_of(const tl_task_t *t)
+{
+    return t->in_psram ? 1 : 0;
+}
 
 static tl_ctx_t *s_ctx; /* PSRAM: only alive while the dialog is open */
 static tl_task_t *s_rows; /* PSRAM */
@@ -300,15 +315,15 @@ static void summary_update(int count)
     label_set_if_changed(s_ctx->summary, buf);
 }
 
-/* Appends one row at the end of the list; the row position is also the number
- * shown in front of the task name. */
-static bool add_row(const tl_task_t *t)
+/* Appends one row at the end of the list of `group`; the row position is also
+ * the number shown in front of the task name. */
+static bool add_row(int group, const tl_task_t *t)
 {
     const ui_theme_t *th = ui_theme_get();
-    if (s_ctx == NULL || s_ctx->list == NULL || s_ctx->count >= TL_MAX_ROWS) {
+    if (s_ctx == NULL || s_ctx->list[group] == NULL || s_ctx->count[group] >= TL_MAX_ROWS) {
         return false;
     }
-    lv_obj_t *row = lv_obj_create(s_ctx->list);
+    lv_obj_t *row = lv_obj_create(s_ctx->list[group]);
     if (row == NULL) {
         return false;
     }
@@ -323,7 +338,7 @@ static bool add_row(const tl_task_t *t)
     lv_obj_set_scrollable(row, false);
     lv_obj_set_clickable(row, false);
 
-    tl_row_t *entry = &s_ctx->rows[s_ctx->count];
+    tl_row_t *entry = &s_ctx->rows[group][s_ctx->count[group]];
     memset(entry, 0, sizeof(*entry));
     snprintf(entry->name, sizeof(entry->name), "%s", t->name);
     entry->seen = true;
@@ -331,7 +346,7 @@ static bool add_row(const tl_task_t *t)
     lv_obj_t *seq = lv_label_create(row);
     if (seq != NULL) {
         char buf[16];
-        snprintf(buf, sizeof(buf), "%d", s_ctx->count + 1);
+        snprintf(buf, sizeof(buf), "%d", s_ctx->count[group] + 1);
         lv_obj_set_width(seq, 30);
         lv_obj_set_style_text_align(seq, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_color(seq, th->color.text_muted, 0);
@@ -376,25 +391,26 @@ static bool add_row(const tl_task_t *t)
         lv_label_set_text(cpu, buf);
         entry->cpu = cpu;
     }
-    s_ctx->count++;
+    s_ctx->count[group]++;
     return true;
 }
 
-/* First row that holds this task and was not matched by the current sample. */
-static int find_row(const char *name)
+/* First row of `group` that holds this task and was not matched by the current
+ * sample. */
+static int find_row(int group, const char *name)
 {
-    for (int i = 0; i < s_ctx->count; i++) {
-        if (!s_ctx->rows[i].seen && strcmp(s_ctx->rows[i].name, name) == 0) {
+    for (int i = 0; i < s_ctx->count[group]; i++) {
+        if (!s_ctx->rows[group][i].seen && strcmp(s_ctx->rows[group][i].name, name) == 0) {
             return i;
         }
     }
     return -1;
 }
 
-static void row_update(int idx, const tl_task_t *t)
+static void row_update(int group, int idx, const tl_task_t *t)
 {
     const ui_theme_t *th = ui_theme_get();
-    tl_row_t *entry = &s_ctx->rows[idx];
+    tl_row_t *entry = &s_ctx->rows[group][idx];
     char detail[128];
     detail_text(t, detail, sizeof(detail));
     label_set_if_changed(entry->detail, detail);
@@ -413,10 +429,10 @@ static void row_update(int idx, const tl_task_t *t)
     lv_label_set_text(entry->cpu, cpu);
 }
 
-static void row_mark_exited(int idx)
+static void row_mark_exited(int group, int idx)
 {
     const ui_theme_t *th = ui_theme_get();
-    lv_obj_t *cpu = s_ctx->rows[idx].cpu;
+    lv_obj_t *cpu = s_ctx->rows[group][idx].cpu;
     if (cpu == NULL) {
         return;
     }
@@ -428,50 +444,93 @@ static void row_mark_exited(int idx)
     lv_label_set_text(cpu, "已退出");
 }
 
-/* Fills the list once, biggest stack first; the numbers follow that order. */
+/* Tab captions carry the number of tasks of the group. */
+static void tabs_update(void)
+{
+    for (int g = 0; g < TL_GROUPS; g++) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%s (%d)", s_group_name[g], s_ctx->count[g]);
+        label_set_if_changed(s_ctx->tab_label[g], buf);
+        pg_pill_set_active(s_ctx->tab[g], g == s_ctx->active);
+    }
+}
+
+static void tabs_apply(void)
+{
+    for (int g = 0; g < TL_GROUPS; g++) {
+        if (s_ctx->list[g] != NULL) {
+            lv_obj_set_hidden(s_ctx->list[g], g != s_ctx->active);
+        }
+        pg_pill_set_active(s_ctx->tab[g], g == s_ctx->active);
+    }
+}
+
+static void tab_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED || s_ctx == NULL) {
+        return;
+    }
+    s_ctx->active = (int)(intptr_t)lv_event_get_user_data(e);
+    tabs_apply();
+}
+
+/* Fills both lists once, biggest stack first inside each group; the numbers
+ * follow that order. */
 static void build_rows(void)
 {
-    if (s_ctx == NULL || s_ctx->list == NULL) {
+    if (s_ctx == NULL) {
         return;
     }
     int count = sample(false);
     sort_rows(count);
-    lv_obj_clean(s_ctx->list);
-    s_ctx->count = 0;
+    for (int g = 0; g < TL_GROUPS; g++) {
+        if (s_ctx->list[g] != NULL) {
+            lv_obj_clean(s_ctx->list[g]);
+        }
+        s_ctx->count[g] = 0;
+    }
     for (int i = 0; i < count; i++) {
-        if (!add_row(&s_rows[i])) {
+        if (!add_row(group_of(&s_rows[i]), &s_rows[i])) {
             break;
         }
     }
+    tabs_update();
     summary_update(count);
 }
 
 /* Refreshes the tasks already listed; one that started later is appended at
- * the end and one that exited keeps its row and is marked as gone, so the
- * order (and with it the numbering) never changes while the dialog is open. */
+ * the end of its group and one that exited keeps its row and is marked as
+ * gone, so the order (and with it the numbering) never changes while the
+ * dialog is open. */
 static void refresh(void)
 {
     if (s_ctx == NULL) {
         return;
     }
     int count = sample(false);
-    for (int i = 0; i < s_ctx->count; i++) {
-        s_ctx->rows[i].seen = false;
+    for (int g = 0; g < TL_GROUPS; g++) {
+        for (int i = 0; i < s_ctx->count[g]; i++) {
+            s_ctx->rows[g][i].seen = false;
+        }
     }
     for (int i = 0; i < count; i++) {
-        int idx = find_row(s_rows[i].name);
+        int group = group_of(&s_rows[i]);
+        int idx = find_row(group, s_rows[i].name);
         if (idx >= 0) {
-            s_ctx->rows[idx].seen = true;
-            row_update(idx, &s_rows[i]);
-        } else if (!add_row(&s_rows[i])) {
+            s_ctx->rows[group][idx].seen = true;
+            row_update(group, idx, &s_rows[i]);
+        } else if (!add_row(group, &s_rows[i])) {
             break;
         }
     }
-    for (int i = 0; i < s_ctx->count; i++) {
-        if (!s_ctx->rows[i].seen) {
-            row_mark_exited(i);
+    for (int g = 0; g < TL_GROUPS; g++) {
+        for (int i = 0; i < s_ctx->count[g]; i++) {
+            if (!s_ctx->rows[g][i].seen) {
+                row_mark_exited(g, i);
+            }
         }
     }
+    tabs_update();
     summary_update(count);
 }
 
@@ -539,16 +598,35 @@ void ui_task_list_open(void)
         lv_label_set_text(s_ctx->summary, "");
     }
 
-    s_ctx->list = lv_obj_create(card);
-    if (s_ctx->list != NULL) {
-        lv_obj_remove_style_all(s_ctx->list);
-        lv_obj_set_width(s_ctx->list, LV_PCT(100));
-        lv_obj_set_flex_grow(s_ctx->list, 1);
-        lv_obj_set_flex_flow(s_ctx->list, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(s_ctx->list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-        lv_obj_set_style_pad_row(s_ctx->list, 6, 0);
-        lv_obj_set_scrollable(s_ctx->list, true);
-        lv_obj_set_scroll_dir(s_ctx->list, LV_DIR_VER);
+    lv_obj_t *tabs = pg_row_start(card);
+    if (tabs != NULL) {
+        lv_obj_set_height(tabs, 46);
+        for (int g = 0; g < TL_GROUPS; g++) {
+            s_ctx->tab[g] = pg_pill(tabs, s_group_name[g], g == s_ctx->active, tab_cb,
+                                    (void *)(intptr_t)g);
+            if (s_ctx->tab[g] == NULL) {
+                continue;
+            }
+            lv_obj_set_flex_grow(s_ctx->tab[g], 1);
+            lv_obj_set_height(s_ctx->tab[g], 46);
+            s_ctx->tab_label[g] = lv_obj_get_child(s_ctx->tab[g], 0);
+        }
+    }
+
+    for (int g = 0; g < TL_GROUPS; g++) {
+        s_ctx->list[g] = lv_obj_create(card);
+        if (s_ctx->list[g] == NULL) {
+            continue;
+        }
+        lv_obj_remove_style_all(s_ctx->list[g]);
+        lv_obj_set_width(s_ctx->list[g], LV_PCT(100));
+        lv_obj_set_flex_grow(s_ctx->list[g], 1);
+        lv_obj_set_flex_flow(s_ctx->list[g], LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(s_ctx->list[g], LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_row(s_ctx->list[g], 6, 0);
+        lv_obj_set_scrollable(s_ctx->list[g], true);
+        lv_obj_set_scroll_dir(s_ctx->list[g], LV_DIR_VER);
+        lv_obj_set_hidden(s_ctx->list[g], g != s_ctx->active);
     }
 
     lv_obj_t *footer = pg_row(card);

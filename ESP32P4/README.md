@@ -43,7 +43,7 @@
 | 路径 | 作用 |
 | :--- | :--- |
 | `main/app_main.c` | 启动流程（见第 3 节）、`radio_restore_task`（开机恢复 Wi-Fi/蓝牙）、`weather_service_start()`、KNX/设备模型自检、堆统计日志 |
-| `gui/ui_core` | LVGL 任务（栈在 PSRAM）、`lv_mem_psram.c`（LVGL 堆放 PSRAM 的自定义分配器）、MIPI-DSI + PPA 刷新（draw buffer 在内部 SRAM）、触摸输入、背光、无触控熄屏、深浅主题（`ui_theme`）、跨任务事件队列（`ui_event`）、`firmware_version.h` |
+| `gui/ui_core` | LVGL 任务（栈在 PSRAM）、`lv_mem_psram.c`（LVGL 堆放 PSRAM 的自定义分配器）、MIPI-DSI + PPA 刷新（draw buffer 在 PSRAM）、触摸输入、背光、无触控熄屏、深浅主题（`ui_theme`）、跨任务事件队列（`ui_event`）、`firmware_version.h` |
 | `gui/ui_nav` | 页面注册表、前进/返回栈、标题栏状态（时间/日期、KNX 在线、Wi-Fi/蓝牙图标；时间来自 KNX 时间对象，未配置时用 SNTP/NTP 系统时间，时区由 ETS「Coordinates location setting」里的 `Time difference from Universal Time (UTC+)` 参数决定（`dm_ui_timezone_minutes()`，XML 默认 27 = UTC+8，`app_main` 里 `apply_timezone()` 换算成 POSIX TZ），`ui_pages.c` 每秒检查一次且只在变化时刷标签） |
 | `gui/ui_pages` | `home`（左列天气卡片 + 其下并排的内部温度/内部湿度卡片（两者宽度之和 = 天气卡片宽度，三张卡片总高 = 音乐卡片高度）+ 右侧音乐播放卡片 + 功能入口，主页下拉打开设置面板）、`ui_weather_card.c`（首页天气卡片，Lottie 动画从 W25Q128 读）、`ui_music_card.c`（首页音乐播放卡片：曲目/进度/上一首/播放暂停/下一首/音量/输出切换）、`page<n>`（XML 功能页：单通道或 6 宫格图标）、`channel`（设备控制页）、`settings`（设置面板：外观 / 屏幕 / 网络 / KNX / 系统信息）、`ui_task_list.c`（设置里点开的任务栈弹窗）、`ui_network.c`（Wi-Fi/蓝牙开关与弹窗）、`ui_ime_keyboard.c` + `ui_ime_pinyin_dict.c`（搜狗风格的软键盘：中文拼音 26 键 + LVGL lv_ime_pinyin 候选条、英文 QWERTY、数字键盘、特殊符号键盘）、`ui_pages_common.c`（卡片/行/开关等排版助手） |
 | `gui/ui_widgets` | 自绘控件库：`ui_switch`、`ui_button`、`ui_card`、`ui_device_card`、`ui_slider`、`ui_gauge`、`ui_chart`、`ui_temperature`、`ui_air_quality`、`ui_icon`、`ui_dialog`、`ui_popup`、`ui_navigation`、`ui_status_bar`、`ui_lottie`（ThorVG 矢量动画，固定帧率） |
@@ -158,10 +158,13 @@
       弹窗关闭时（`LV_EVENT_DELETE`）键盘状态复位。
   * KNX：总线状态、物理地址、编程模式按钮（按钮中央 LED 反馈，绿色 = 编程模式，同步硬件按钮 GPIO49）。
   * 系统信息：固件、固件版本、芯片、协处理器（`ESP32-PICO-D4 · ESP32`）、协处理器固件（`ESP-Hosted 3.1.0`）、运行时间、内部 RAM、PSRAM、**任务栈**（行内摘要 `N 个任务 · 内部 x KB · 点此查看 ›`，点开是全屏弹窗 `ui_task_list.c`）、字库存储、KNX 总线、复位原因、显示、LVGL 版本。
-  * 任务栈弹窗（`gui/ui_pages/ui_task_list.c`）：`lv_layer_top()` 模态，按栈大小从大到小列出**所有**任务（当前 32 个），
-    行首带排列序号（1…N，栈大小相同时按任务名排序，保证顺序固定）；
+  * 任务栈弹窗（`gui/ui_pages/ui_task_list.c`）：`lv_layer_top()` 模态，顶部两个页签 **内部 RAM (n)** / **PSRAM (n)**
+    （`pg_pill`，点一下切换，两个滚动列表各自独立、只显示当前页签那个），分别列出栈在内部 RAM 和栈在 PSRAM 的任务，
+    每个页签内按栈大小从大到小排列（当前共 32 个：内部 RAM 25 个、PSRAM 7 个），
+    行首带该页签内的排列序号（1…N，栈大小相同时按任务名排序，保证顺序固定）；
     每行左侧任务名 + 明细 `栈 x KB PSRAM/内部 RAM · 已用 x KB · 峰值余量 x KB · 优先级 n · Core x`，
     右侧 `状态 CPU%`。行只在打开弹窗时创建一次，每秒刷新的刷新只重写变化的文本（文本不变就不动标签），
+    页签标题里的数量（`内部 RAM (25)` / `PSRAM (7)`）随刷新更新；
     任务快照本身做了节流：`uxTaskGetSystemState()` 会为每个任务逐字节扫描栈来算水位（含 PSRAM 里的栈），
     实测一次约 2 ms，所以最多 3 秒取一次样（打开弹窗时强制取一次），栈大小另按任务名缓存
     （`heap_caps_get_containing_block_size()` 要走完整条 TLSF 块链，一秒 31 次也是 2~3 ms 的 PSRAM 突发）；
@@ -261,7 +264,7 @@
 
 | 任务 | 栈 | 说明 |
 | :--- | :--- | :--- |
-| `lvgl`（core 1，优先级 5） | 32 KB，**内部 RAM** | `xTaskCreatePinnedToCoreWithCaps()`；失败回退普通创建。天气卡片的 Lottie 动画在 LVGL Locker 内由 ThorVG 解析 + 光栅化，需要比普通控件深得多的栈（12 KB 时加载动画会 `Stack protection fault`）。**栈放在内部 RAM**：LVGL 每次函数调用、每个局部变量都碰栈，栈在 PSRAM 里等于给 DSI 取帧缓冲再叠一股持续的小数据流，屏会闪蓝（详见上面屏那一行） |
+| `lvgl`（core 1，优先级 5） | 32 KB，**PSRAM** | `xTaskCreatePinnedToCoreWithCaps()`；失败回退内部 RAM。天气卡片的 Lottie 动画在 LVGL Locker 内由 ThorVG 解析 + 光栅化，需要比普通控件深得多的栈（12 KB 时加载动画会 `Stack protection fault`）。**LVGL 的内存全部放 PSRAM**（堆 `lv_mem_psram.c`、两块 draw buffer、任务栈），内部 RAM 留给音频 / KNX / DMA；屏闪蓝靠 DPI 40 MHz 的带宽余量解决（见第 2 节屏那一行） |
 | `knx_stack`（优先级 5） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`，自删用 `vTaskDeleteWithCaps()` |
 | `weather`（优先级 3） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`；HTTPS 请求与 JSON 解析，不占 UI 任务时间 |
 | `mp3_player`（优先级 4，低于 LVGL 任务） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`；SD 卡探测/挂载、命令队列（播放/暂停/上一首/下一首/跳转/重扫）、轮询 GMF 播放器状态 |
@@ -281,7 +284,7 @@
 `MALLOC_CAP_DEFAULT` 分配，落在了 PSRAM（`ppa_priv.h` 的 `PPA_MEM_ALLOC_CAPS`），中断里读这些结构体时一旦
 撞上 flash cache 被关闭的窗口就会缺页；这两个 3 KB 的栈搬回内部 RAM 后连续 20+ 次开机不再复现。
 `touch_snd`、`panel_log`、`knx_stack`、`weather`、`mp3_player` 这些 PSRAM 栈任务本身不做主 flash 操作，保持 PSRAM。
-`lvgl`（32 KB）已经搬回**内部 RAM**：它的栈每秒被访问成千上万次，放在 PSRAM 会持续占显示取数所需的带宽，屏会闪蓝（见第 2 节屏那一行）。
+`lvgl`（32 KB）的栈同样在 **PSRAM**：LVGL 的堆、draw buffer、任务栈全都在 PSRAM，内部 RAM 只留非 LVGL 的东西（屏闪蓝是靠 DPI 40 MHz 的余量解决的，不是靠搬栈）。
 
 **Lottie 动画在被遮挡时暂停**（`ui_lottie.c` 的 `canvas_covered()`）：动画画布被设置面板或
 `lv_layer_top()` 上的模态弹窗整块盖住时直接跳过渲染，露出后再继续。否则 12 fps 的 ThorVG 渲染 + 每帧
@@ -289,8 +292,8 @@
 
 任务栈弹窗自己的数据都在 PSRAM：任务快照 `s_rows`/`TaskStatus` 数组，以及只在弹窗打开期间存在的界面上下文
 （`tl_ctx_t`，含 48 行的行表：任务名 + 明细/CPU 标签 + 是否仍在运行）；内部 RAM 里的常驻开销只剩
-FreeRTOS 统计字段（每个 TCB 约 12 B）、栈大小缓存（PSRAM）和一个指针。实测开机内部 RAM 空闲约 166 KB
-（把 LVGL 的 32 KB 栈搬回内部 RAM 之后；搬之前是 307 KB，但那版屏会闪蓝）。
+FreeRTOS 统计字段（每个 TCB 约 12 B）、栈大小缓存（PSRAM）和一个指针。实测开机内部 RAM 空闲约 271 KB
+（LVGL 的堆 / draw buffer / 32 KB 栈全在 PSRAM 之后；它们放内部 RAM 时只剩约 166 KB）。
 
 任务栈弹窗需要 FreeRTOS 的统计功能（`sdkconfig.defaults` 已打开）：
 `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS` + `CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64`（
@@ -319,7 +322,7 @@ TLS 会话还会临时占用约 50 KB 内部 RAM，请求结束即释放。）
 
 PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆（控件/样式/绘制层，`lv_mem_psram.c`）、
 提示音 64 KB、两个任务栈 20 KB、字形位图缓存。LVGL 的内存走自定义分配器（PSRAM），
-内部 RAM 只留 DMA 用的小块（如 2 × 24 行 draw buffer 共 69 KB）。
+内部 RAM 只留 DMA 用的小块；LVGL 的堆、两块 24 行 draw buffer（各 34.5 KB）和 32 KB 任务栈都在 PSRAM。
 普通 `malloc` 仍受 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384` 影响小于 16 KB 的落在内部 RAM。
 
 ### 渲染性能（滚动流畅度）
@@ -329,7 +332,7 @@ PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆�
 | 优化 | 说明 |
 | :--- | :--- |
 | 字形位图缓存（`font_manager.c`） | LVGL 的 binfont 每次绘制都从 W25Q128 读压缩位图再解压。加 512 项/字体的 LRU 缓存（解码后的 A8 mask 放 PSRAM）后，滚动时不再有 flash 读取：5 → 16 fps |
-| draw buffer 放内部 SRAM（`ui_core.c`，`UI_DRAW_BUF_LINES 24`） | CPU 写 PSRAM 实测只有约 60 MB/s，写内部 SRAM 约 1 GB/s。两份 24 行 RGB565 缓冲区（各 34.5 KB）放内部 SRAM 渲染，再由 PPA 旋转/转 RGB888 写入 PSRAM 帧缓冲：16 → 35 fps；同时 PPA 读内部 SRAM 也比读 PSRAM 快 3 倍（单块 720×120：3.7 ms → 0.31 ms/23k px） |
+| draw buffer 放 **PSRAM**（`ui_core.c`，`UI_DRAW_BUF_LINES 24`，`UI_DRAW_BUF_CAPS`） | 两份 24 行 RGB565 缓冲区（各 34.5 KB）放 PSRAM，渲染后由 PPA 旋转/转 RGB888 写入帧缓冲；PSRAM 分配失败时回退内部 SRAM。历史上这两块缓冲放内部 SRAM 更快（CPU 写 PSRAM 约 60 MB/s，写内部 SRAM 约 1 GB/s；PPA 读内部 SRAM 比读 PSRAM 快约 3 倍，单块 720×120：3.7 ms → 0.31 ms），现在为了把内部 RAM 全部让给音频 / KNX / DMA 又放了 PSRAM，实测这个刷新率下观感没有明显差别 |
 | 设置面板只更新变化的标签 | `label_set_if_changed()`：每秒刷新的 10 个标签文本不变时不 `lv_label_set_text`，避免无谓的整块重绘 |
 | LVGL 堆放 PSRAM（`gui/ui_core/lv_mem_psram.c`） | `CONFIG_LV_USE_CUSTOM_MALLOC=y`，`lv_malloc_core/realloc/free` 用 `heap_caps_*` 从 PSRAM 分配：内部 RAM 回收约 71 KB（控件、样式、绘制层都不再占用内部 RAM）。滚动的软件渲染因此略慢约 10%（46 → 40 fps @32 行 / 35 fps @24 行），换来内部 RAM 余量回到优化前的水平 |
 
