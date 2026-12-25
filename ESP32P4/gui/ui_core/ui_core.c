@@ -17,6 +17,7 @@
 #include "board_touch_ft5x06.h"
 #include "font_manager.h"
 #include "touch_sound.h"
+#include "haptic.h"
 
 static const char *TAG = "ui_core";
 
@@ -196,6 +197,7 @@ static void lvgl_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     /* Touch sound on the press edge (touch_sound_play() only pokes a task). */
     if (state.pressed && !s_touch_down) {
         touch_sound_play();
+        haptic_play();
     }
     s_touch_down = state.pressed;
 }

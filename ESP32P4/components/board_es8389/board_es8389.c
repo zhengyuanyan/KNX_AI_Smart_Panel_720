@@ -303,6 +303,11 @@ bool board_es8389_is_ready(void)
     return s_ready;
 }
 
+i2c_master_bus_handle_t board_es8389_i2c_bus(void)
+{
+    return s_i2c_bus;
+}
+
 static void hw_close(void)
 {
     esp_codec_dev_close(s_codec_dev);

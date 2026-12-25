@@ -17,6 +17,7 @@
 │ bt_audio      hosted BT + Bluedroid + A2DP Source + 提示音           │
 │ audio_manager 本机 ES8389 / 蓝牙 A2DP 输出路由（环形缓冲 + 重采样）    │
 │ mp3_player    SD 卡 MP3 播放（ESP-GMF esp_audio_simple_player）      │
+│ haptic        DRV2605 振动反馈（espp/drv2605，I2C 0x5A + EN GPIO12） │
 │ panel_log     日志钩子：串口 / PSRAM 环形缓冲 → /sdcard/log          │
 │ font_storage  W25Q128 (LittleFS) 字库 + 天气动画；sys_storage 内部资源 │
 └──────┬───────────────┬──────────────┬──────────────┬──────────────┘
@@ -36,6 +37,7 @@
 | 协处理器 SDIO（slot 1） | CLK GPIO33、CMD GPIO30、D0 GPIO29、D1 GPIO28、D2 GPIO32、D3 GPIO31；EN GPIO27（低 = 断电）；**1 位，4 MHz**（`CONFIG_ESP_HOSTED_HOST_SDIO_BUS_WIDTH_1=y` + `CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ=4000`；4 位在这块板子上连枚举都过不去，2 MHz 反而更差）。协处理器用 EN 做真正的上电复位（`CP_POWER_OFF_MS` 拉低 300 ms → 放开 900 ms 后再探测），并设 `CONFIG_ESP_HOSTED_HOST_CP_RESET_STRATEGY_ONLY_IF_NECESSARY`：ESP-Hosted 先探测已启动的协处理器，探测失败才用它自己那个 10 ms 的 EN 脉冲再试一次。**已查清的问题**：链路断开时协处理器本身是活的（串口日志正常、Wi-Fi 还在），断的是 SDIO 总线——先是一次数据 CRC 错（0x109），之后所有命令超时（0x107），SDMMC slot 1 就此卡死，连 `esp_hosted_deinit()` 都不再返回。所以关掉 `CONFIG_ESP_HOSTED_HOST_TRANSPORT_RESTART_ON_FAILURE`（不再由 ESP-Hosted 自己 `abort()`），并且**不再因为链路失效而重启面板**：`wifi_hosted.c` 收到 `EH_HOST_EVENT_TRANSPORT_FAILURE` 只把状态标成失效（`s_link_dead`）并打一条日志，Wi-Fi/蓝牙停用，界面、KNX、音频继续正常工作（`esp_hosted_deinit()` 在传输死掉后不会返回，所以链路死时 `wifi_stop()`/`cp_power_down()` 也跳过所有会和协处理器说话的调用，避免卡死 UI 任务）；建链失败同理，只打日志让面板继续跑。**最关键的稳定化改动是关掉 Wi-Fi 省电**（`esp_wifi_set_ps(WIFI_PS_NONE)`）：省电模式下协处理器 Wi-Fi 在第一笔数据前后要进出 modem sleep，SDIO 链路每次都是在这个点断的；关掉以后 9 次启动里 8 次链路一直保持，两次 2 分钟长跑都没断。另外 Wi-Fi 发射功率限到 13 dBm（`CONFIG_WIFI_HOSTED_TX_POWER_QDBM=52`）以减小 3.3 V 瞬态压降。**遗留**：SDIO 走线（杜邦/排线）本身是薄弱环节（espressif/esp-hosted 文档也这么写），偶发断链仍可能发生，但只是 Wi-Fi/蓝牙停用、面板不再重启；换短而牢的走线、保证共地、别再让协处理器同时被面板和它的 USB-UART 板供电 |
 | SD 卡（SDMMC slot 0，4 位，FAT） | SD CLK = GPIO43、SD CMD = GPIO44、SD DAT0..DAT3 = GPIO39..42（P4 的 SDMMC slot 0 原生引脚，与协处理器的 slot 1 共用同一个 SDMMC 控制器）；CD = GPIO45（低有效）、**VDD 来自芯片内部 LDO_VO4**（`CONFIG_SD_CARD_PWR_LDO=4`、3300 mV：LDO4 给 VDD_IO_5 / 引脚 85 这个 IO 域和卡供电轨，启动时 `esp_ldo_acquire_channel()` 一次并**保持常开**），**卡本身的 VDD 再经 GPIO46 驱动的外接 MOS 管开关**（`CONFIG_SD_CARD_PWR_EN_GPIO=46`、`_PWR_EN_LEVEL=0`：低电平导通）；断电时所有卡信号线拉低、slot 0 从控制器上摘掉（`pins_park()`），避免通过 ESD 二极管反灌把卡置于半供电状态（这是 SD 卡变成电脑读不出来的原因）。**两个 slot 共用控制器的 host 分频器/时钟源**：slot 1 的 4 MHz 是 host_div=2/card_div=10，卡也用 4 MHz（同一组分频）；驱动做识别时固定 400 kHz（host_div=10），所以 `card_init()` 在 `sdmmc_card_init()` 之后**无条件**再设一次 4 MHz，把共用分频器拉回来（识别失败时也要设，否则协处理器的 slot 会停在慢分频上）。注意不要在第一笔传输之前调用 `sdmmc_host_set_card_clk()`：那会把 slot 状态置成 READY 但 `slot->clk_src` 仍是 0，下一笔传输里 `sd_host_calc_freq()` 直接 `assert` 崩溃（这是之前插卡就“蓝屏重启”的原因）；`CONFIG_SD_CARD_MAX_FREQ_KHZ` 上限 8000，再高驱动会为卡选另一个 host 分频从而改掉 SDIO slot 的时钟 |
 | 音频 DAC ES8389 + TC8002D | I2C0：SDA GPIO19 / SCL GPIO18（地址 0x20）；I2S0：MCLK GPIO17、SCLK GPIO16、LRCK GPIO14、DSDIN GPIO15（ASDOUT GPIO13 未用）；功放 SHUTDOWN = GPIO20（**低 = 开、高 = 关断**，`CONFIG_BOARD_ES8389_PA_SHUTDOWN_LEVEL=0`）。ES8389 用内部 PLL（`use_mclk=false`，支持 8/16/44.1/48/96 kHz），16 bit 立体声 |
+| 振动 DRV2605（I2C，与音频共用总线） | SDA GPIO19 / SCL GPIO18（和 ES8389 同一条 I2C0，地址 **0x5A**，100 kHz）、EN GPIO12（高 = 使能，`CONFIG_HAPTIC_DRV2605_EN_GPIO`）；`components/haptic` 通过 `board_es8389_i2c_bus()` 把编解码器的总线借过来加一个器件，不再在同样的引脚上新建第二条总线（EN 拉低时器件掉电，寄存器恢复默认，重新使能会重建驱动）。驱动用 esp-cpp 的 `espp/drv2605`；振动强度写 RATEDV 0x16 / CLAMPV 0x17（约 21.59 mV/步，100 % = `CONFIG_HAPTIC_DRIVE_MAX` = 150 ≈ 3.2 V，对应 3.3 V 马达供电），ECM 走开环（CONTROL3 bit5 = 1，幅度跟 OD_CLAMP 走、库 1）、LRA 走闭环（RATEDV 定幅度、库 6） |
 | 日志 / 烧录 | USB-Serial/JTAG（USB1，GPIO24/25），115200 8N1 |
 
 ## 2. 目录结构
@@ -55,6 +57,7 @@
 | `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`）、PCM 源钩子（`bt_audio_set_pcm_source()`，音乐播放时由 audio_manager 供数据） |
 | `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放（SHUTDOWN 低 = 开）、MP3 音量与触控音量**各自独立**、功放使能开关 `board_es8389_set_amp_enabled()`（由设置里的「静音」控制，SHUTDOWN 不再随触摸/播放反复开关；不静音时 DAC 常驻 44.1 kHz 输出静音，功放输入始终是确定电平）、空闲/触控会话 `board_es8389_touch_open/write/close()`（codec 只在第一次使用时配置一次）。音量走**感知曲线** `board_es8389_volume_db()`：0 = 静音，1..100 = -30…0 dB（约 0.3 dB/步，`ES8389_VOLUME_RANGE_DB`），用 `esp_codec_dev_set_vol_curve()` 装进编解码器，蓝牙软件增益用同一条曲线的 `board_es8389_volume_gain()`。**SHUTDOWN 引脚在 `board_es8389_init()` 的最后才配置**：先把输出锁存写成「关断」电平再打开输出驱动，引脚不会出现低电平毛刺（低 = 开功放，复位默认就是低），避免开机时把编解码器上电瞬态放大成破音 |
 | `components/touch_sound` | 触控声音：播放 `/audio/touch_click.wav`（W25Q128 上，源文件 `resources/fs/audio/touch_click.wav`，44.1 kHz/16 bit/立体声 100 ms；缺失时回退 35 ms 合成音）；功放由设置里的「静音」开关统一控制（不再随触摸开关）；只有音量存 NVS（`panel/touch_vol`，0 = 不出声，没有独立的开关）。播放任务栈在 **PSRAM**，NVS 写入另起 2.5 KB 内部 RAM 小任务（写 flash 时 cache 关闭，PSRAM 栈不能碰） |
+| `components/haptic` | 振动反馈（DRV2605，`espp/drv2605` 组件）：`haptic_init()` 清 EN、把 0x5A 挂到编解码器的 I2C 总线并探测（STATUS 的 device id 3/7；没有芯片只打日志，面板照常运行）、起内部 RAM 的 `haptic_nvs` 任务；`haptic_play()` 用内部触发模式播放 WAVESEQ1 里的效果（先读 GO 位 0x0C，上一段还在播就跳过，不叠加）；`haptic_set_enabled()`（振动开关，关 = EN 拉低、驱动销毁）、`haptic_set_intensity()`（振动强度 0–100，立刻改 RATEDV/CLAMPV）、`haptic_set_motor()`（ECM/LRA，换马达会重建 `espp::Drv2605`，因为 espp 把马达类型和校准配置放在 protected）、`haptic_set_effect()`（16 个带中文名的 ROM 波形）。四项存 NVS（`panel/haptic_on`/`haptic_int`/`haptic_eff`/`haptic_motor`），写入由 `haptic_nvs` 任务做（400 ms 防抖）。面板每次按下的瞬间（`ui_core.c` 的 `lvgl_touch_read_cb()`）在触控提示音之后调用 `haptic_play()` |
 | `components/sd_card` | SD 卡（**SDMMC slot 0、4 位**，按 IDF 官方 `sd_card` 示例：`SDMMC_HOST_DEFAULT()` + `SDMMC_SLOT_CONFIG_DEFAULT()` + `esp_vfs_fat_sdmmc_mount()`，UTF-8 文件名，挂载点 `/sdcard`）：上电/断电顺序（LDO_VO4 + GPIO46 MOSFET）、信号线拉低、CD 检测；容量与剩余空间用 `esp_vfs_fat_info()`；`sdmmc_host_init()` 是单例（协处理器可能已经建过控制器），卸载时只摘掉 slot 0（`sdmmc_host_deinit_slot(0)`），**不会 deinit 整个控制器**（那会把 slot 1 的 SDIO 链路一起拆掉）；挂载失败 15 s 重试、每次插入最多 3 次（`SD_CARD_MAX_ATTEMPTS`），之后卡槽保持断电直到拔插或点「文件夹」；**`sd_card_format()`** 用官方的 `esp_vfs_fat_sdcard_format()` 重建 FAT（FAT 坏到挂不上时走 `esp_vfs_fat_sdmmc_mount(format_if_mount_failed=true)` 官方路径），不再自己写分区表/FAT |
 | `components/audio_manager` | 输出路由（本机 ES8389 / 蓝牙 A2DP）：单声道↔立体声、重采样到 44.1 kHz（蓝牙）、PSRAM 64 KB 环形缓冲给 A2DP 数据回调、音量（本机 = 寄存器，蓝牙 = 软件增益；存 NVS `panel/music_vol`，重启后恢复）、「静音」功放使能（存 NVS `panel/amp_mute`）；两项的 NVS 写入都由内部 RAM 的 `audio_nvs` 任务做（400 ms 合并，滑块拖动只写一次）——界面回调跑在 PSRAM 栈的 LVGL 任务里，直接写 flash 会触发 `esp_task_stack_is_sane_cache_disabled()` 断言重启 |
 | `components/mp3_player` | SD 卡 MP3 播放（含 `CMD_FORMAT`：在播放任务里格式化卡后自动重新挂载并重扫）：扫描 `/sdcard/mp3` 与 `/sdcard`、ID3v2/ID3v1 标题与歌手、时长估算；**解码播放用官方 `espressif/esp_audio_simple_player`（ESP-GMF，ESP-ADF v3 的播放引擎）**：`file:///sdcard/...mp3` URI → 文件 IO → `aud_dec`（MP3）→ 重采样/声道转换到 44.1 kHz 立体声 16 bit → PCM 回调写 `audio_manager`；上一首/下一首/暂停/继续/跳转/音量，状态经 `UI_EVENT_MUSIC` 通知界面；任务与缓冲在 PSRAM |
@@ -80,6 +83,7 @@
 7. `wifi_hosted_init()` 只把协处理器 EN 拉低（断电）；`radio_restore_task` 2 s 后按 NVS 里保存的开关状态启动 Wi-Fi / 蓝牙
 8. `weather_service_start()` 起 `weather` 任务（PSRAM 栈）：等 Wi-Fi 连上 → SNTP 对时 → 请求 Open-Meteo（见第 6 节）
 9. `audio_manager_init()`（读 NVS 的静音 / 音乐音量 → ES8389 + PSRAM 缓冲，起内部 RAM 的 `audio_nvs` 任务）→ `touch_sound_init()`（读 NVS 开关/音量，起 `touch_sound` 任务）
+   → `haptic_init()`（读 NVS 的振动开关/强度/效果/电机，把 DRV2605 挂到编解码器的 I2C 总线并配置，起内部 RAM 的 `haptic_nvs` 任务）
    → `mp3_player_start()`（挂 SD 卡探测、起 `mp3_player` 任务，PSRAM 栈）
 10. 等首帧渲染后打开背光（80%），打印 `Phase 3 boot complete, fw=..., heap: internal ... / PSRAM ...`
 
@@ -147,6 +151,13 @@
     `audio_nvs` 任务异步做，界面任务（PSRAM 栈）里不会碰 flash）+ **触控音量**滑块（默认 60%，存 NVS
     `panel/touch_vol`，0 = 不出声；拖滑块时会试听当前音量）。触控声音不再单独设开关（原来那个「触控声音」开关已去掉，
     音量 0 即静音，功放使能由「静音」统一管）。
+    同一张卡片里还有 DRV2605 的振动：**振动**开关（`haptic_set_enabled()`，关 = EN 拉低、芯片掉电，存 NVS
+    `panel/haptic_on`）、**振动强度**滑块（0–100 %，默认 60，拖动时每步立刻改 RATEDV/CLAMPV 并试振，存
+    `panel/haptic_int`）、**振动效果**（点开列表弹窗，16 个 ROM 波形带中文名：强烈点击 / 清脆点击 / 柔和碰撞 /
+    双击 / 三击 / 柔和蜂鸣 / 强烈蜂鸣 / 短提醒 / 长提醒 / 尖锐轻点 / 蜂鸣 / 强脉冲 / 过渡点击 / 过渡低鸣 / 长蜂鸣 /
+    平滑轻鸣，当前项高亮，点选即试振、弹窗不关可以连着对比，存 `panel/haptic_eff`）、**振动电机**（弹窗二选一：
+    偏心转子（ECM）/ 线性马达（LRA），换马达会重建 DRV2605 并试振，存 `panel/haptic_motor`）。四项的 NVS 写入都由
+    内部 RAM 的 `haptic_nvs` 任务异步做（400 ms 防抖）。
   * 日志（独立卡片 `build_log()`）：**本地日志**开关（`panel_log_set_local()`，日志写到 SD 卡 `/sdcard/log`，
     默认关，存 NVS `panel/log_sd`）、**串口日志**开关（`panel_log_set_uart()`，USB 串口输出，默认开，量产后可关掉，
     存 NVS `panel/log_uart`）。
@@ -266,6 +277,10 @@
 | `panel/log_sd`、`log_uart` | 本地日志（写 SD 卡）与串口日志开关（0/1） |
 | `panel/amp_mute` | 「静音（关闭功放）」开关（0/1，1 = TC8002D SHUTDOWN 关断） |
 | `panel/music_vol` | 音乐音量（0–100，音乐卡片的音量滑块） |
+| `panel/haptic_on` | 「振动」开关（0/1） |
+| `panel/haptic_int` | 振动强度（0–100，0 = 不振） |
+| `panel/haptic_eff` | 振动效果序号（0–15，对应效果表里的中文名） |
+| `panel/haptic_motor` | 振动电机（0 = ECM，1 = LRA） |
 
 ## 7. 内存与任务
 
@@ -279,6 +294,7 @@
 | `touch_snd`（优先级 4） | 4 KB，**PSRAM** | `xTaskCreateWithCaps()`；播触控提示音（`board_es8389_touch_open/write`，DAC 会话保持打开，功放只跟设置里的「静音」开关走，不再按每次点击开关） |
 | `touch_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做触控音量的 NVS 写入（内部 RAM 栈才能碰 flash） |
 | `audio_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做静音开关 / 音乐音量的 NVS 写入（同上；400 ms 防抖，滑块拖动只写一次） |
+| `haptic_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做振动开关 / 强度 / 效果 / 电机的 NVS 写入（同上；400 ms 防抖，拖滑块只写一次）。振动本身不占任务：`haptic_play()` 只是在 LVGL 任务里发一次 I2C（先读 GO 位，再写 GO = 1） |
 | `panel_log`（优先级 2） | 6 KB，**PSRAM** | `xTaskCreateWithCaps()`；每 500 ms 把 PSRAM 环形缓冲里的日志追加写入 `/sdcard/log/panel_N.log`（写卡不关 flash cache，PSRAM 栈安全） |
 | `panel_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做本地/串口日志开关的 NVS 写入（写 flash 关 cache，PSRAM 栈不能碰） |
 | `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off` 的 NVS 写入（`xTaskNotifyGive` 唤醒） |
@@ -312,7 +328,7 @@ FreeRTOS 统计字段（每个 TCB 约 12 B）、栈大小缓存（PSRAM）和�
 **PSRAM 栈任务不能触发主 flash 访问**：NVS / 内部 littlefs 读写时 flash cache 被关闭，整片 PSRAM
 不可访问，IDF 会在 `spi_flash_disable_interrupts_caches_and_other_cpu()` 中断言失败 panic
 （`esp_task_stack_is_sane_cache_disabled()`；设置里的「静音」开关曾经因此重启）。
-所以 UI 与 KNX 任务里的主 flash 操作都交给内部 RAM 栈的小任务（`ui_nvs`、`panel_nvs`、`touch_nvs`、`audio_nvs`）；
+所以 UI 与 KNX 任务里的主 flash 操作都交给内部 RAM 栈的小任务（`ui_nvs`、`panel_nvs`、`touch_nvs`、`audio_nvs`、`haptic_nvs`）；
 外部 W25Q128 在 SPI2 上，`esp_flash_*` 只取总线锁、不关 cache，LVGL 直接读字形是安全的。
 
 实测（一次典型开机日志）：
@@ -376,7 +392,8 @@ python tools\build_littlefs.py --src resources\fs --output resources\littlefs.bi
 首次构建会由 `main/idf_component.yml` 与各组件的 `idf_component.yml` 拉取 `lvgl/lvgl` 9.6.1、
 `joltwallet/littlefs` 1.23.4、`espressif/esp_hosted` 3.1.0、`espressif/esp_codec_dev` 2.0.0-rc2（ES8389）、
 `espressif/esp_audio_simple_player` 1.2.0（MP3 播放，带 `gmf_core` / `gmf_audio` / `gmf_io` /
-`esp_audio_codec` 2.7.0 / `esp_audio_effects` / `esp_asrc` / `esp_muxer`）到 `managed_components/`
+`esp_audio_codec` 2.7.0 / `esp_audio_effects` / `esp_asrc` / `esp_muxer`）、`espp/drv2605` 1.6.0（DRV2605 振动驱动，
+带 `espp/base_peripheral` / `espp/base_component` / `espp/logger` / `espp/format` / `espp/cli`）到 `managed_components/`
 （已在 `.gitignore` 中）。
 
 烧录（ESP32-P4 USB-Serial/JTAG，示例 COM6，`sdkconfig.defaults` 已把 flash 设为 32 MB）：
@@ -404,6 +421,7 @@ ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `
 | Board: W25Q128 | `BOARD_W25Q128_CS/MOSI/CLK/MISO/WP/HOLD_GPIO`、`BOARD_W25Q128_SPI_FREQ_MHZ`、`BOARD_W25Q128_FAST_READ` |
 | Board: ES8389 | `BOARD_ES8389_I2C_PORT`、`_I2C_SDA_GPIO`（19）、`_I2C_SCL_GPIO`（18）、`_MCLK_GPIO`（17）、`_SCLK_GPIO`（16）、`_DSDIN_GPIO`（15）、`_LRCK_GPIO`（14）、`_PA_SHUTDOWN_GPIO`（20）、`_PA_SHUTDOWN_LEVEL`（0 = 低电平开功放） |
 | Board: SD card | `SD_CARD_CLK/CMD_GPIO`（43/44）、`SD_CARD_D0..D3_GPIO`（39/40/41/42）、`SD_CARD_CD_GPIO`（45）+ `_CD_ACTIVE_LOW`、`SD_CARD_PWR_LDO`（4）+ `_PWR_LDO_MV`（3300）、`SD_CARD_PWR_EN_GPIO`（46）+ `_PWR_EN_LEVEL`（**0 = 低电平供电**，实测 GPIO46 低 = 卡上电）、`SD_CARD_MAX_FREQ_KHZ`（4000，**上限 8000**）、`SD_CARD_INTERNAL_PULLUP` |
+| Haptic: DRV2605 | `HAPTIC_DRV2605_I2C_ADDR`（0x5A）、`HAPTIC_DRV2605_I2C_SPEED_KHZ`（100）、`HAPTIC_DRV2605_EN_GPIO`（12，-1 = 没有使能脚）、`HAPTIC_DRV2605_EN_LEVEL`（1）、`HAPTIC_DRIVE_MAX`（150 = 100 % 强度时的 RATEDV/CLAMPV 值 ≈ 3.2 V）、`HAPTIC_DEFAULT_INTENSITY`（60） |
 | Audio codec | `CODEC_ES8389_SUPPORT=y`，其余 `CODEC_*_SUPPORT=n`；`AUDIO_DECODER_MP3_SUPPORT=y`，其余 `AUDIO_DECODER_*` / `AUDIO_SIMPLE_DEC_*` / `AUDIO_ENCODER_*` 全关；ESP-GMF 播放器：`ESP_AUDIO_SIMPLE_PLAYER_FILE_EN=y`、`..._HTTP_EN=n`、`..._EMBED_FLASH_EN=n`、`ESP_AUDIO_SIMPLE_PLAYER_RESAMPLE_EN=y` + `AUDIO_SIMPLE_PLAYER_RESAMPLE_DEST_RATE=44100`、`ESP_AUDIO_SIMPLE_PLAYER_CH_CVT_EN=y` + `AUDIO_SIMPLE_PLAYER_CH_CVT_DEST=2`、`..._BIT_CVT_EN=n`；`FATFS_API_ENCODING_UTF_8=y` |
 | KNX Service | `KNX_TPUART_CHIP_NCN5120` / `KNX_TPUART_CHIP_TPUART2`、`KNX_TPUART_UART_PORT`、`KNX_TPUART_TX/RX/SAVE_GPIO`、`KNX_PROG_BUTTON_GPIO`、`KNX_PROG_LED_GPIO`、`KNX_EEPROM_PATH` |
 | UI Core | `UI_DISPLAY_ROTATION_0/90/180/270`（默认 180） |
@@ -423,6 +441,7 @@ I (13876) board_es8389: ES8389 ready: I2C0 SDA=19 SCL=18, I2S MCLK=17 SCLK=16 LR
 I (13877) audio_manager: ready: local ES8389, PSRAM buffers (convert 2 x 32 KB, BT ring 64 KB), volume 70%, amplifier on
 I (13884) touch_sound: touch sound: /audio/touch_click.wav, 100 ms, 4410 frames
 I (13884) touch_sound: ready: on, volume 60% (sound task stack in PSRAM, TC8002D followed by the 静音 switch)
+I (14071) haptic: DRV2605 ready: 偏心转子（ECM）, effect 0 (强烈点击), strength 60% (drive 90/150)
 I (13885) mp3_player: MP3 player ready (ESP-GMF esp_audio_simple_player, tasks + buffers in PSRAM)
 I (13985) app_main: Phase 3 boot complete, fw=1.0.0 touch=ready knx=offline
 I (13985) app_main: heap: internal 307227 B free (largest block 262144 B), PSRAM 30682864 B free

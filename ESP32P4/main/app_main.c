@@ -25,6 +25,7 @@
 #include "audio_manager.h"
 #include "mp3_player.h"
 #include "touch_sound.h"
+#include "haptic.h"
 #include "panel_log.h"
 
 static const char *TAG = "app_main";
@@ -199,6 +200,12 @@ void app_main(void)
     err = touch_sound_init();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "touch sound not ready: %s", esp_err_to_name(err));
+    }
+    /* DRV2605 vibration of the 触控感知 card: shares the codec I2C bus, so it
+     * comes up after the audio manager. */
+    err = haptic_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "vibration not ready: %s", esp_err_to_name(err));
     }
     err = mp3_player_start();
     if (err != ESP_OK) {

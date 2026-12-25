@@ -1,0 +1,4 @@
+dependencies:
+  idf: ">=5.4"
+  # DRV2605 haptic motor driver (ECM / LRA) of the esp-cpp espp project.
+  espp/drv2605: "^1.6.0"

@@ -32,6 +32,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "driver/i2c_master.h"
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -41,6 +42,12 @@ extern "C" {
 /* Brings up I2C, the I2S TX channel and the codec driver. Idempotent. */
 esp_err_t board_es8389_init(void);
 bool board_es8389_is_ready(void);
+
+/* The I2C master bus of the codec control interface (SDA = GPIO19,
+ * SCL = GPIO18). The DRV2605 haptic driver of the panel shares this bus, so it
+ * adds its own device to it instead of creating a second bus on the same pins.
+ * NULL until board_es8389_init() has succeeded. */
+i2c_master_bus_handle_t board_es8389_i2c_bus(void);
 
 /* Opens the DAC path (and switches the TC8002D amplifier on) for 16-bit stereo
  * PCM at `sample_rate` Hz. Re-opening with another rate is allowed. */

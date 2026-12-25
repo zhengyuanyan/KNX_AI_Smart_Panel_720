@@ -29,6 +29,7 @@
 #include "wifi_hosted.h"
 #include "audio_manager.h"
 #include "touch_sound.h"
+#include "haptic.h"
 #include "panel_log.h"
 #include "ui_network.h"
 #include "ui_task_list.h"
@@ -52,6 +53,10 @@ typedef struct {
     lv_obj_t *theme_value;
     ui_slider_t *brightness;
     ui_slider_t *touch_volume;
+    lv_obj_t *haptic_sw;
+    ui_slider_t *haptic_intensity;
+    lv_obj_t *haptic_effect;
+    lv_obj_t *haptic_motor;
     lv_obj_t *mute_sw;
     lv_obj_t *local_log_sw;
     lv_obj_t *uart_log_sw;
@@ -79,9 +84,11 @@ static int s_brightness = SETTINGS_BRIGHTNESS_DEFAULT;
 
 static void refresh_theme(void);
 static void refresh_system(void);
+static void refresh_haptic(void);
 static void refresh_knx(void);
 static void refresh_system_info(void);
 static void refresh_all(void);
+static void label_set_if_changed(lv_obj_t *label, const char *text);
 
 /* ---------------- animation ---------------- */
 
@@ -228,6 +235,37 @@ static void touch_volume_cb(ui_slider_t *slider, int32_t value, void *user_data)
     touch_sound_set_volume((uint8_t)value);
     /* Let the user hear the level they just picked. */
     touch_sound_play();
+}
+
+static void haptic_switch_cb(lv_event_t *e)
+{
+    if (pg_busy() || lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) {
+        return;
+    }
+    lv_obj_t *sw = lv_event_get_current_target(e);
+    bool on = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    haptic_set_enabled(on);
+    if (on) {
+        haptic_play(); /* let the user feel that the motor is on */
+    }
+}
+
+static void haptic_intensity_cb(ui_slider_t *slider, int32_t value, void *user_data)
+{
+    (void)slider;
+    (void)user_data;
+    if (pg_busy()) {
+        return;
+    }
+    if (value < 0) {
+        value = 0;
+    } else if (value > 100) {
+        value = 100;
+    }
+    haptic_set_intensity((uint8_t)value);
+    /* Feel the level that was just picked (haptic_play() drops the repeats
+     * while a waveform is still running). */
+    haptic_play();
 }
 
 static void system_bool_cb(lv_event_t *e)
@@ -388,6 +426,26 @@ static void refresh_system(void)
     if (s_ctx.prox_sw != NULL && dm_system_value(DM_SYS_PROXIMITY_ENABLE, &v)) {
         pg_switch_set_on(s_ctx.prox_sw, v.v.boolean);
     }
+    pg_busy_set(false);
+    refresh_haptic();
+}
+
+/* 振动 of the 触控感知 card: the driver owns the values, the sheet only shows
+ * them (also after the effect / motor dialog changed one of them). */
+static void refresh_haptic(void)
+{
+    if (s_ctx.root == NULL) {
+        return;
+    }
+    pg_busy_set(true);
+    if (s_ctx.haptic_sw != NULL) {
+        pg_switch_set_on(s_ctx.haptic_sw, haptic_enabled());
+    }
+    if (s_ctx.haptic_intensity != NULL) {
+        ui_slider_set_value(s_ctx.haptic_intensity, (int32_t)haptic_intensity());
+    }
+    label_set_if_changed(s_ctx.haptic_effect, haptic_effect_name(haptic_effect_index()));
+    label_set_if_changed(s_ctx.haptic_motor, haptic_motor_name(haptic_motor()));
     pg_busy_set(false);
 }
 
@@ -593,9 +651,185 @@ static void build_screen(lv_obj_t *root)
     }
 }
 
-/* 触控感知: the amplifier mute (which also silences the touch clicks) and the
- * touch click volume. There is no separate touch sound switch any more: volume
- * 0 is silent. */
+/* ---------------- haptic dialogs (振动效果 / 振动电机) ---------------- */
+
+#define HAPTIC_ROW_HEIGHT 56
+
+typedef struct {
+    lv_obj_t *dlg;
+    lv_obj_t *list;
+    bool motor; /* which list is on screen: 振动电机 (true) or 振动效果 (false) */
+} haptic_dlg_t;
+
+static haptic_dlg_t s_hd;
+
+static void haptic_dlg_build(void);
+
+static void haptic_dlg_close(void)
+{
+    if (s_hd.dlg != NULL) {
+        lv_obj_delete(s_hd.dlg);
+    }
+    memset(&s_hd, 0, sizeof(s_hd));
+}
+
+static void haptic_dlg_close_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        haptic_dlg_close();
+    }
+}
+
+/* A choice of the list: select it, let the user feel it, move the highlight. */
+static void haptic_row_cb(lv_event_t *e)
+{
+    if (pg_busy() || lv_event_get_code(e) != LV_EVENT_CLICKED) {
+        return;
+    }
+    int index = (int)(intptr_t)lv_event_get_user_data(e);
+    if (s_hd.motor) {
+        haptic_set_motor(index == 0 ? HAPTIC_MOTOR_ECM : HAPTIC_MOTOR_LRA);
+    } else {
+        haptic_set_effect(index);
+    }
+    haptic_play();
+    refresh_haptic();
+    haptic_dlg_build();
+}
+
+/* One full width choice of the list; the current one uses the primary style. */
+static void haptic_row(lv_obj_t *parent, const char *name, bool active, int index)
+{
+    const ui_theme_t *th = ui_theme_get();
+    lv_obj_t *btn = lv_button_create(parent);
+    if (btn == NULL) {
+        return;
+    }
+    lv_obj_remove_style_all(btn);
+    lv_obj_add_style(btn, active ? &th->button : &th->button_secondary, 0);
+    lv_obj_add_style(btn, active ? &th->button_pressed : &th->button_secondary_pressed, LV_STATE_PRESSED);
+    lv_obj_set_size(btn, LV_PCT(100), HAPTIC_ROW_HEIGHT);
+    lv_obj_set_style_pad_hor(btn, 16, 0);
+    lv_obj_set_flex_flow(btn, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(btn, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollable(btn, false);
+    lv_obj_add_event_cb(btn, haptic_row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)index);
+    lv_obj_t *label = lv_label_create(btn);
+    if (label != NULL) {
+        lv_obj_set_style_text_font(label, th->font.body, 0);
+        lv_obj_set_style_text_color(label, active ? th->color.on_primary : th->color.text, 0);
+        lv_label_set_text(label, name);
+    }
+}
+
+static void haptic_dlg_build(void)
+{
+    if (s_hd.list == NULL) {
+        return;
+    }
+    lv_obj_clean(s_hd.list);
+    if (s_hd.motor) {
+        for (int i = HAPTIC_MOTOR_ECM; i <= HAPTIC_MOTOR_LRA; i++) {
+            haptic_row(s_hd.list, haptic_motor_name((haptic_motor_t)i), haptic_motor() == (haptic_motor_t)i, i);
+        }
+        return;
+    }
+    int current = haptic_effect_index();
+    for (int i = 0; i < haptic_effect_count(); i++) {
+        haptic_row(s_hd.list, haptic_effect_name(i), i == current, i);
+    }
+}
+
+static void haptic_dlg_open(bool motor)
+{
+    const ui_theme_t *th = ui_theme_get();
+    haptic_dlg_close();
+
+    lv_obj_t *dlg = lv_obj_create(lv_layer_top());
+    if (dlg == NULL) {
+        return;
+    }
+    lv_obj_remove_style_all(dlg);
+    lv_obj_set_size(dlg, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(dlg, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(dlg, LV_OPA_50, 0);
+    lv_obj_set_flex_flow(dlg, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(dlg, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(dlg, th->metrics.screen_pad, 0);
+    lv_obj_set_scrollable(dlg, false);
+
+    lv_obj_t *card = lv_obj_create(dlg);
+    if (card == NULL) {
+        lv_obj_delete(dlg);
+        return;
+    }
+    lv_obj_remove_style_all(card);
+    lv_obj_set_size(card, LV_PCT(96), LV_PCT(92));
+    lv_obj_set_style_bg_color(card, th->color.surface, 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, th->metrics.card_radius, 0);
+    lv_obj_set_style_pad_all(card, th->metrics.card_pad, 0);
+    lv_obj_set_style_pad_row(card, 8, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_scrollable(card, false);
+
+    lv_obj_t *title = lv_label_create(card);
+    if (title != NULL) {
+        lv_obj_set_style_text_color(title, th->color.text, 0);
+        lv_obj_set_style_text_font(title, th->font.title, 0);
+        lv_label_set_text(title, motor ? "振动电机" : "振动效果");
+    }
+    lv_obj_t *hint = lv_label_create(card);
+    if (hint != NULL) {
+        lv_obj_set_style_text_color(hint, th->color.text_muted, 0);
+        lv_obj_set_style_text_font(hint, th->font.small, 0);
+        lv_label_set_text(hint, motor ? "选择面板上的振动马达，点选即试振" : "点选即试振，可连续对比");
+    }
+
+    lv_obj_t *list = lv_obj_create(card);
+    if (list == NULL) {
+        lv_obj_delete(dlg);
+        return;
+    }
+    lv_obj_remove_style_all(list);
+    lv_obj_set_width(list, LV_PCT(100));
+    lv_obj_set_flex_grow(list, 1);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_row(list, 8, 0);
+    lv_obj_set_scrollable(list, true);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+
+    lv_obj_t *footer = pg_row(card);
+    if (footer != NULL) {
+        lv_obj_set_height(footer, 52);
+        pg_pill(footer, "关闭", false, haptic_dlg_close_cb, NULL);
+    }
+
+    s_hd.dlg = dlg;
+    s_hd.list = list;
+    s_hd.motor = motor;
+    haptic_dlg_build();
+}
+
+static void haptic_effect_row_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        haptic_dlg_open(false);
+    }
+}
+
+static void haptic_motor_row_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        haptic_dlg_open(true);
+    }
+}
+
+/* 触控感知: the amplifier mute (which also silences the touch clicks), the
+ * touch click volume and the DRV2605 vibration. There is no separate touch
+ * sound switch any more: volume 0 is silent. */
 static void build_touch(lv_obj_t *root)
 {
     pg_section(root, "触控感知", NULL);
@@ -608,6 +842,13 @@ static void build_touch(lv_obj_t *root)
     s_ctx.mute_sw = switch_row(card, "静音（关闭功放）", audio_manager_muted(), mute_switch_cb, NULL);
     s_ctx.touch_volume = ui_slider_create(card, NULL, "触控音量", 0, 100, (int32_t)touch_sound_volume(), "%",
                                           touch_volume_cb, NULL);
+    /* 振动: the DRV2605 of the main board. 振动效果 and 振动电机 open a list
+     * dialog and show the current choice on the right of the row. */
+    s_ctx.haptic_sw = switch_row(card, "振动", haptic_enabled(), haptic_switch_cb, NULL);
+    s_ctx.haptic_intensity = ui_slider_create(card, NULL, "振动强度", 0, 100, (int32_t)haptic_intensity(), "%",
+                                              haptic_intensity_cb, NULL);
+    s_ctx.haptic_effect = info_row_link(card, "振动效果", haptic_effect_row_cb);
+    s_ctx.haptic_motor = info_row_link(card, "振动电机", haptic_motor_row_cb);
 }
 
 /* 日志: 本地日志 writes the log to /sdcard/log, 串口日志 to the USB console.
@@ -944,3 +1185,4 @@ bool ui_settings_sheet_is_visible(void)
 {
     return s_ctx.visible;
 }
+

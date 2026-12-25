@@ -36,5 +36,6 @@ idf_component_register(
         audio_manager
         mp3_player
         touch_sound
+        haptic
         panel_log
 )

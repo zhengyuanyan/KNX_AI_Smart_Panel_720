@@ -1,0 +1,39 @@
+menu "Haptic: DRV2605 vibration driver"
+
+    config HAPTIC_DRV2605_I2C_ADDR
+        hex "DRV2605 7-bit I2C address"
+        default 0x5A
+        help
+            The DRV2605 sits on the codec control bus (see board_es8389):
+            SDA = GPIO19, SCL = GPIO18.
+
+    config HAPTIC_DRV2605_I2C_SPEED_KHZ
+        int "DRV2605 I2C clock (kHz)"
+        range 10 400
+        default 100
+
+    config HAPTIC_DRV2605_EN_GPIO
+        int "DRV2605 EN (enable) GPIO (-1 when the pin is tied to VDD)"
+        default 12
+
+    config HAPTIC_DRV2605_EN_LEVEL
+        int "DRV2605 EN level that enables the driver (0 = low, 1 = high)"
+        range 0 1
+        default 1
+
+    config HAPTIC_DRIVE_MAX
+        int "Drive register value (RATEDV / CLAMPV) at 100 % strength"
+        range 1 255
+        default 150
+        help
+            DRV2605 output voltage is about 21.59 mV per register step, so 150
+            is roughly 3.2 V - the motor supply of this panel is 3.3 V and
+            anything above would clip and heat the motor. The vibration
+            strength slider scales both RATEDV and CLAMPV from 0 to this value.
+
+    config HAPTIC_DEFAULT_INTENSITY
+        int "Default vibration strength (%)"
+        range 0 100
+        default 60
+
+endmenu

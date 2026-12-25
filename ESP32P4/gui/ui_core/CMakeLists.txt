@@ -5,7 +5,7 @@ idf_component_register(
         "ui_event.c"
         "lv_mem_psram.c"
     INCLUDE_DIRS "include"
-    REQUIRES lvgl board_fl7702ni resource_manager system_service esp_timer esp_driver_ppa nvs_flash heap touch_sound
+    REQUIRES lvgl board_fl7702ni resource_manager system_service esp_timer esp_driver_ppa nvs_flash heap touch_sound haptic
 )
 
 # lv_mem_psram.c implements the LVGL memory core (CONFIG_LV_USE_CUSTOM_MALLOC).
