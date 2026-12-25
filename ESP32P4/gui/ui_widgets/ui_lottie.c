@@ -38,13 +38,71 @@ static void render_frame(ui_lottie_t *lottie, float frame)
     lv_obj_invalidate(lottie->canvas);
 }
 
+/* True when an object drawn after `target` covers its whole area, e.g. the
+ * settings sheet or a modal dialog. Rendering behind it would only burn PSRAM
+ * bandwidth, which the DSI scanout needs (a starved DSI turns the panel blue). */
+static bool covered_by_later_sibling(const lv_area_t *area, lv_obj_t *from)
+{
+    lv_obj_t *parent = lv_obj_get_parent(from);
+    if (parent == NULL) {
+        return false;
+    }
+    uint32_t n = lv_obj_get_child_count(parent);
+    bool later = false;
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *sibling = lv_obj_get_child(parent, (int32_t)i);
+        if (sibling == from) {
+            later = true;
+            continue;
+        }
+        if (!later || sibling == NULL || !lv_obj_is_visible(sibling)) {
+            continue;
+        }
+        lv_area_t cover;
+        lv_obj_get_coords(sibling, &cover);
+        if (cover.x1 <= area->x1 && cover.y1 <= area->y1 && cover.x2 >= area->x2 && cover.y2 >= area->y2) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool canvas_covered(lv_obj_t *canvas)
+{
+    lv_area_t area;
+    lv_obj_get_coords(canvas, &area);
+    /* Modals (task list, network, keyboard, ...) live on the top layer. */
+    lv_obj_t *top = lv_layer_top();
+    if (top != NULL) {
+        uint32_t n = lv_obj_get_child_count(top);
+        for (uint32_t i = 0; i < n; i++) {
+            lv_obj_t *child = lv_obj_get_child(top, (int32_t)i);
+            if (child == NULL || !lv_obj_is_visible(child)) {
+                continue;
+            }
+            lv_area_t cover;
+            lv_obj_get_coords(child, &cover);
+            if (cover.x1 <= area.x1 && cover.y1 <= area.y1 && cover.x2 >= area.x2 &&
+                cover.y2 >= area.y2) {
+                return true;
+            }
+        }
+    }
+    for (lv_obj_t *o = canvas; o != NULL; o = lv_obj_get_parent(o)) {
+        if (covered_by_later_sibling(&area, o)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void lottie_timer_cb(lv_timer_t *timer)
 {
     ui_lottie_t *lottie = (ui_lottie_t *)lv_timer_get_user_data(timer);
     if (lottie == NULL || !lottie->playing || lottie->anim == NULL || lottie->total_frames <= 0.0f) {
         return;
     }
-    if (!lv_obj_is_visible(lottie->canvas)) {
+    if (!lv_obj_is_visible(lottie->canvas) || canvas_covered(lottie->canvas)) {
         return;
     }
     uint32_t period_ms = 1000U / (lottie->fps > 0 ? lottie->fps : 1);

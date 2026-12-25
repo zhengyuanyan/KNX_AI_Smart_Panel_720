@@ -39,14 +39,13 @@ static const char *TAG = "ui_core";
 #define UI_LVGL_TICK_MS     2
 /* 32 KB: the weather card's Lottie animations are parsed and rasterised by
  * ThorVG on this task, which needs far more stack than the LVGL widgets. The
- * stack lives in PSRAM, so the size costs nothing but address space. */
+ * stack lives in internal RAM: every LVGL call touches its stack, and a stack
+ * in PSRAM adds a constant stream of small PSRAM accesses on top of the DSI
+ * scanout, which then underruns and turns the panel blue. */
 #define UI_TASK_STACK_SIZE  32768
 #define UI_TASK_PRIORITY    5
 #define UI_TASK_CORE        1 /* keep rendering off core 0 (touch polling, system tasks) */
-/* The LVGL task stack lives in PSRAM: the internal RAM is needed for DMA
- * buffers, the KNX stack's peers and flash cache friendly allocations. The
- * task therefore must never touch the flash itself (see screen_timeout_save). */
-#define UI_TASK_STACK_CAPS  (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define UI_TASK_STACK_CAPS  (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 
 static board_fl7702ni_t s_board;
 static lv_display_t *s_display;

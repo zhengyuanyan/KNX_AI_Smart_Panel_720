@@ -93,6 +93,8 @@ static void apply_timezone(void)
              (int)(abs_min % 60), tz);
 }
 
+void ui_task_list_prewarm(void); /* gui/ui_pages/ui_task_list.h */
+
 void app_main(void)
 {
     esp_err_t err = nvs_flash_init();
@@ -154,6 +156,12 @@ void app_main(void)
     ESP_ERROR_CHECK(ui_nav_goto("home", NULL));
     ui_nav_set_knx_online(false);
     ui_nav_set_wifi(false);
+    /* Measure the stack sizes of the tasks while nothing else is going on: the
+     * heap lookup walks the whole heap, doing it once per second later adds a
+     * PSRAM burst that the display scanout cannot afford. */
+    ui_core_lock();
+    ui_task_list_prewarm();
+    ui_core_unlock();
 
     if (knx_ok) {
         err = knx_service_start();

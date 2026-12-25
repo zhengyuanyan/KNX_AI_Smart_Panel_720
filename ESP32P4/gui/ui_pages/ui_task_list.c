@@ -32,6 +32,7 @@
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_memory_utils.h"
 #include "lvgl.h"
 #include "ui_theme.h"
@@ -40,8 +41,13 @@
 
 #define TL_MAX_TASKS  40 /* tasks read per sample */
 #define TL_MAX_ROWS   48 /* rows the dialog can hold, exited tasks keep theirs */
+#define TL_MAX_STACK_CACHE 64 /* distinct task names whose stack size is cached */
 #define TL_ROW_HEIGHT 86
 #define TL_REFRESH_MS 1000
+/* uxTaskGetSystemState() walks every stack of the system to find its high water
+ * mark (~2 ms with the PSRAM stacks), so the one second refreshes share a
+ * sample: the PSRAM burst is what makes the DSI scanout glitch. */
+#define TL_SAMPLE_MS  3000
 
 typedef struct {
     char name[configMAX_TASK_NAME_LEN + 2];
@@ -94,6 +100,46 @@ static const char *state_text(eTaskState state)
     }
 }
 
+/* FreeRTOS allocates the stack as its own heap block (dynamic creation and
+ * xTaskCreateWithCaps alike), so the block size is the stack size. Looking that
+ * block up walks the whole TLSF block list of the heap (~100 us per task with
+ * LVGL's thousands of PSRAM allocations), and that PSRAM burst starves the DSI
+ * scanout, which turns the panel blue. The size per task name is measured once
+ * and cached. */
+typedef struct {
+    char name[configMAX_TASK_NAME_LEN + 2];
+    uint32_t stack;
+    bool in_psram;
+} tl_stack_cache_t;
+
+static tl_stack_cache_t *s_stack_cache; /* PSRAM */
+static int s_stack_cache_count;
+
+static void stack_size_lookup(const TaskStatus_t *st, uint32_t *stack, bool *in_psram)
+{
+    if (s_stack_cache == NULL) {
+        s_stack_cache = heap_caps_calloc(TL_MAX_STACK_CACHE, sizeof(tl_stack_cache_t),
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (s_stack_cache != NULL) {
+        for (int i = 0; i < s_stack_cache_count; i++) {
+            if (strcmp(s_stack_cache[i].name, st->pcTaskName) == 0) {
+                *stack = s_stack_cache[i].stack;
+                *in_psram = s_stack_cache[i].in_psram;
+                return;
+            }
+        }
+    }
+    *stack = (uint32_t)heap_caps_get_containing_block_size(st->pxStackBase);
+    *in_psram = esp_ptr_external_ram(st->pxStackBase);
+    if (s_stack_cache != NULL && s_stack_cache_count < TL_MAX_STACK_CACHE) {
+        tl_stack_cache_t *entry = &s_stack_cache[s_stack_cache_count++];
+        snprintf(entry->name, sizeof(entry->name), "%s", st->pcTaskName);
+        entry->stack = *stack;
+        entry->in_psram = *in_psram;
+    }
+}
+
 /* Reads all tasks of the system into s_rows and returns their number. */
 static int collect(void)
 {
@@ -121,14 +167,29 @@ static int collect(void)
         t->prio = (uint32_t)st->uxCurrentPriority;
         t->core = (int32_t)st->xCoreID;
         t->free_min = (uint32_t)st->usStackHighWaterMark;
-        t->in_psram = esp_ptr_external_ram(st->pxStackBase);
-        /* FreeRTOS allocates the stack as its own heap block (dynamic creation
-         * and xTaskCreateWithCaps alike), so the block size is the stack size. */
-        t->stack = (uint32_t)heap_caps_get_containing_block_size(st->pxStackBase);
+        stack_size_lookup(st, &t->stack, &t->in_psram);
         t->permille = (uint32_t)(((uint64_t)st->ulRunTimeCounter * 1000u) / (uint64_t)total);
         count++;
     }
     return count;
+}
+
+static int64_t s_sample_time;
+static int s_sample_count;
+static bool s_have_sample;
+
+/* Returns the sample, reading a new one only when it is stale (or when `force`
+ * asks for it, e.g. when the dialog opens). */
+static int sample(bool force)
+{
+    int64_t now = esp_timer_get_time();
+    if (!force && s_have_sample && (now - s_sample_time) < (int64_t)TL_SAMPLE_MS * 1000) {
+        return s_sample_count;
+    }
+    s_sample_count = collect();
+    s_sample_time = now;
+    s_have_sample = true;
+    return s_sample_count;
 }
 
 /* Biggest stacks first (those are the ones worth moving to PSRAM); tasks with
@@ -373,7 +434,7 @@ static void build_rows(void)
     if (s_ctx == NULL || s_ctx->list == NULL) {
         return;
     }
-    int count = collect();
+    int count = sample(false);
     sort_rows(count);
     lv_obj_clean(s_ctx->list);
     s_ctx->count = 0;
@@ -393,7 +454,7 @@ static void refresh(void)
     if (s_ctx == NULL) {
         return;
     }
-    int count = collect();
+    int count = sample(false);
     for (int i = 0; i < s_ctx->count; i++) {
         s_ctx->rows[i].seen = false;
     }
@@ -432,13 +493,18 @@ static void close_cb(lv_event_t *e)
 
 /* ---------------- public API ---------------- */
 
+void ui_task_list_prewarm(void)
+{
+    sample(true);
+}
+
 void ui_task_list_open(void)
 {
     const ui_theme_t *th = ui_theme_get();
     if (s_ctx != NULL) {
         return;
     }
-    if (collect() == 0) {
+    if (sample(true) == 0) {
         return; /* no PSRAM for the task table */
     }
     s_ctx = heap_caps_calloc(1, sizeof(tl_ctx_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -522,7 +588,7 @@ void ui_task_list_summary(char *buf, size_t len)
     if (buf == NULL || len == 0) {
         return;
     }
-    int count = collect();
+    int count = sample(false);
     uint32_t psram = 0;
     uint32_t internal = 0;
     for (int i = 0; i < count; i++) {

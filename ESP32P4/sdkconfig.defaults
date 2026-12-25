@@ -42,9 +42,12 @@ CONFIG_LV_IME_PINYIN_USE_K9_MODE=n
 CONFIG_LV_IME_PINYIN_CAND_TEXT_NUM=6
 CONFIG_LV_IME_PINYIN_USE_DEFAULT_DICT=n
 
-# MIPI DPI pixel clock: the DPI clock source is PLL_F240M, 60 MHz = 240/4 exactly
-# (78 Hz frame rate with the panel timing below; 50 MHz was rounded down to 48 MHz).
-CONFIG_BOARD_DPI_CLK_MHZ=60
+# MIPI DPI pixel clock: the DPI clock source is PLL_F240M, 40 MHz = 240/6 exactly
+# (52 Hz frame rate with the panel timing below). Do not go higher: at 60 MHz the
+# 24 bit pixel stream needs 1.44 Gbps of the 1.5 Gbps of the two 750 Mbps DSI lanes
+# (96 %) and the scanout has to pull 93 MB/s out of PSRAM, so the DSI runs dry on
+# full screen redraws and the panel flashes blue.
+CONFIG_BOARD_DPI_CLK_MHZ=40
 CONFIG_BOARD_LCD_PWR_GPIO=22
 CONFIG_BOARD_LCD_PWR_ON_LEVEL=0
 CONFIG_BOARD_LCD_RST_GPIO=47

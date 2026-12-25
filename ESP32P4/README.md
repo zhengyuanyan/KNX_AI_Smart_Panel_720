@@ -29,7 +29,7 @@
 
 | 模块 | 引脚 / 参数 |
 | :--- | :--- |
-| 屏 FL7702NI 720×720 MIPI-DSI | 电源 GPIO22（低有效）、复位 GPIO47、背光 PWM GPIO21（高有效，20 kHz）；DSI 750 Mbps/lane，DPI 60 MHz（240 MHz 时钟源 4 分频，正好 60 MHz，帧率 ≈ 78 Hz），LVGL 渲染 RGB565、PPA 硬件 180° 旋转写入 PSRAM 里的 RGB888 帧缓冲 |
+| 屏 FL7702NI 720×720 MIPI-DSI | 电源 GPIO22（低有效）、复位 GPIO47、背光 PWM GPIO21（高有效，20 kHz）；DSI 750 Mbps/lane，**DPI 40 MHz**（240 MHz 时钟源 6 分频，正好 40 MHz，帧率 ≈ 52 Hz），LVGL 渲染 RGB565、PPA 硬件 180° 旋转写入 PSRAM 里的 RGB888 帧缓冲。**时钟不能随便往上调**：60 MHz 时像素数据率 60 MHz × 24 bit = 1.44 Gbps，而 2 lane × 750 Mbps 只有 1.5 Gbps（占用 96%），且 DPI 从 PSRAM 取帧缓冲的速率也要 93 MB/s，一旦取数来不及（DSI FIFO underrun），IDF 驱动注释里写得很明白「the LCD display may already becomes blue」——屏会整屏发蓝闪一下，而帧缓冲内容始终是对的、`dbg` 采样也看不到异常。40 MHz 时链路占用 64%、取数 62 MB/s，「设置面板滑入 / 打开任务栈」这类全屏重绘不再闪蓝 |
 | 触摸 FT6336U | 软件 I2C：SDA GPIO35 / SCL GPIO36，400 kHz；INT GPIO26、RST GPIO23、地址 **0x48**（`CONFIG_BOARD_TOUCH_ADDR`）；轮询 6 ms |
 | W25Q128 字库盘（SPI2） | 16 MB SPI NOR（JEDEC 0xEF4018；兼容旧板 8 MB W25Q64），/CS GPIO7、DI GPIO8、CLK GPIO9、DO GPIO10、/WP GPIO11、/HOLD GPIO6，20 MHz，0x0B 快速读 |
 | KNX TPUart（NCN5120） | UART1 TX GPIO50 / RX GPIO51（19200 → 38400 8E1）；SAVE 输入 GPIO52（低有效）；编程按钮 GPIO49（低有效）；编程 LED 由界面自绘（`CONFIG_KNX_PROG_LED_GPIO=-1`） |
@@ -90,6 +90,7 @@
 * 首页第一行（`build_media_row()`）：左列 = 天气卡片 + 其下并排的首页环境项卡片（内部温度 / 内部湿度），右列 = 音乐播放卡片；两张环境卡片宽度之和等于天气卡片宽度，左列三张卡片的高度之和等于音乐卡片高度（`lv_obj_update_layout()` 后按音乐卡片高度调整天气卡片，天气卡片内容高度为下限），
   因为左列不能再高，天气卡片去掉了「比昨天高/低 x°」一行并压缩了内边距（`WC_GAP`/`WC_TILE_PAD` 8 px），去掉了「环境」小标题。
 * 首页天气卡片（`gui/ui_pages/ui_weather_card.c`，位于内部温度/内部湿度卡片之上）：
+  Lottie 动画在被设置面板/模态弹窗遮挡时暂停渲染（见 `ui_lottie.c` 的 `canvas_covered()`），露出后自动继续。
   * 左上定位图标 + ETS「地点经纬度设置」（`Latitude_longitude_setting_location`，默认 `Beijing, China`；
     文本不是中文时 `weather_service` 用 BigDataCloud 反向地理编码取中文地名，实测显示 `北京市西城区`），
     大号当前温度（`th->font.number`），一行说明（`今天天气阴`），
@@ -161,6 +162,9 @@
     行首带排列序号（1…N，栈大小相同时按任务名排序，保证顺序固定）；
     每行左侧任务名 + 明细 `栈 x KB PSRAM/内部 RAM · 已用 x KB · 峰值余量 x KB · 优先级 n · Core x`，
     右侧 `状态 CPU%`。行只在打开弹窗时创建一次，每秒刷新的刷新只重写变化的文本（文本不变就不动标签），
+    任务快照本身做了节流：`uxTaskGetSystemState()` 会为每个任务逐字节扫描栈来算水位（含 PSRAM 里的栈），
+    实测一次约 2 ms，所以最多 3 秒取一次样（打开弹窗时强制取一次），栈大小另按任务名缓存
+    （`heap_caps_get_containing_block_size()` 要走完整条 TLSF 块链，一秒 31 次也是 2~3 ms 的 PSRAM 突发）；
     **不重建行、不重新排序**：新出现的任务追加到末尾（序号接续），退出的任务保留原行并显示「已退出」，
     因此列表不会跳动、也不会因为整表重建而闪烁。
     数据来源：`uxTaskGetSystemState()`（`CONFIG_FREERTOS_USE_TRACE_FACILITY`）、
@@ -257,7 +261,7 @@
 
 | 任务 | 栈 | 说明 |
 | :--- | :--- | :--- |
-| `lvgl`（core 1，优先级 5） | 32 KB，**PSRAM** | `xTaskCreatePinnedToCoreWithCaps()`；失败回退内部 RAM。天气卡片的 Lottie 动画在 LVGL Locker 内由 ThorVG 解析 + 光栅化，需要比普通控件深得多的栈（12 KB 时加载动画会 `Stack protection fault`） |
+| `lvgl`（core 1，优先级 5） | 32 KB，**内部 RAM** | `xTaskCreatePinnedToCoreWithCaps()`；失败回退普通创建。天气卡片的 Lottie 动画在 LVGL Locker 内由 ThorVG 解析 + 光栅化，需要比普通控件深得多的栈（12 KB 时加载动画会 `Stack protection fault`）。**栈放在内部 RAM**：LVGL 每次函数调用、每个局部变量都碰栈，栈在 PSRAM 里等于给 DSI 取帧缓冲再叠一股持续的小数据流，屏会闪蓝（详见上面屏那一行） |
 | `knx_stack`（优先级 5） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`，自删用 `vTaskDeleteWithCaps()` |
 | `weather`（优先级 3） | 8 KB，**PSRAM** | `xTaskCreateWithCaps()`；HTTPS 请求与 JSON 解析，不占 UI 任务时间 |
 | `mp3_player`（优先级 4，低于 LVGL 任务） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`；SD 卡探测/挂载、命令队列（播放/暂停/上一首/下一首/跳转/重扫）、轮询 GMF 播放器状态 |
@@ -276,11 +280,17 @@
 `dma2d_default_isr` / `ppa_transaction_done_cb` / `shared_intr_isr`），原因是 IDF 的 PPA/DMA2D 驱动结构体用
 `MALLOC_CAP_DEFAULT` 分配，落在了 PSRAM（`ppa_priv.h` 的 `PPA_MEM_ALLOC_CAPS`），中断里读这些结构体时一旦
 撞上 flash cache 被关闭的窗口就会缺页；这两个 3 KB 的栈搬回内部 RAM 后连续 20+ 次开机不再复现。
-`touch_snd`、`panel_log`、`knx_stack`、`lvgl`、`weather`、`mp3_player` 这些 PSRAM 栈任务本身不做主 flash 操作，保持 PSRAM。
+`touch_snd`、`panel_log`、`knx_stack`、`weather`、`mp3_player` 这些 PSRAM 栈任务本身不做主 flash 操作，保持 PSRAM。
+`lvgl`（32 KB）已经搬回**内部 RAM**：它的栈每秒被访问成千上万次，放在 PSRAM 会持续占显示取数所需的带宽，屏会闪蓝（见第 2 节屏那一行）。
+
+**Lottie 动画在被遮挡时暂停**（`ui_lottie.c` 的 `canvas_covered()`）：动画画布被设置面板或
+`lv_layer_top()` 上的模态弹窗整块盖住时直接跳过渲染，露出后再继续。否则 12 fps 的 ThorVG 渲染 + 每帧
+`lv_obj_invalidate()` 会让 LVGL 连被遮住的弹窗区域一起重画，白烧 PSRAM 带宽（也会诱发上面说的屏闪蓝）。
 
 任务栈弹窗自己的数据都在 PSRAM：任务快照 `s_rows`/`TaskStatus` 数组，以及只在弹窗打开期间存在的界面上下文
 （`tl_ctx_t`，含 48 行的行表：任务名 + 明细/CPU 标签 + 是否仍在运行）；内部 RAM 里的常驻开销只剩
-FreeRTOS 统计字段（每个 TCB 约 12 B）和一个指针。实测开机内部 RAM 空闲 307 KB（上一版 308 KB）。
+FreeRTOS 统计字段（每个 TCB 约 12 B）、栈大小缓存（PSRAM）和一个指针。实测开机内部 RAM 空闲约 166 KB
+（把 LVGL 的 32 KB 栈搬回内部 RAM 之后；搬之前是 307 KB，但那版屏会闪蓝）。
 
 任务栈弹窗需要 FreeRTOS 的统计功能（`sdkconfig.defaults` 已打开）：
 `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS` + `CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64`（
@@ -331,7 +341,8 @@ PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆�
 渲染 120×120 的 ARGB8888 画布（ThorVG 直接画进 `lv_draw_buf`，再用 `lv_image_cache_drop()` +
 `lv_obj_invalidate()` 让 LVGL 重画该区域），对象不可见时跳过渲染，实测 120 帧/10 s（12 fps 准点）。
 
-其它相关调整：DPI 时钟 50 → 60 MHz（帧率 65 → 78 Hz，且不再被 HAL 修正为 48 MHz）；
+其它相关调整：DPI 时钟 50 → 60 MHz → **40 MHz**（帧率 65 → 78 → 52 Hz；60 MHz 把 DSI 链路顶到 96% 占用，
+设置面板/任务栈这类全屏重绘会偶发 DSI 取数不及、屏闪蓝，40 MHz 留足余量后实测不再闪，滑动手感没有明显差别）；
 `CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT` 保持 1（试过 2，无收益）；卡片阴影保持 12 px（去掉只多 ~15%）。
 `lv_mem_psram.c` 的符号在 `gui/ui_core/CMakeLists.txt` 里用
 `-Wl,--undefined=lv_mem_init` 锚定——LVGL 的静态库排在 ui_core 之前，否则该目标文件不会被链接进来。
