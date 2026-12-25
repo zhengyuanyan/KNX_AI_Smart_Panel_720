@@ -43,14 +43,17 @@ audio_output_t audio_manager_output(void);
 bool audio_manager_bt_available(void);
 const char *audio_manager_output_name(audio_output_t output);
 
-/* Volume 0..100 (local: codec volume, Bluetooth: software gain). */
+/* Volume 0..100 (local: codec volume, Bluetooth: software gain). Kept in NVS
+ * (panel/music_vol) and restored by audio_manager_init(), so the music card
+ * slider comes back at the level it was left at. */
 void audio_manager_set_volume(uint8_t percent);
 uint8_t audio_manager_volume(void);
 
 /* 静音 switch of the settings page: enables / disables the TC8002D amplifier
  * (SHUTDOWN pin) as a whole, independent of touch or playback activity. Kept in
  * NVS (panel/amp_mute). Playback keeps running while muted - only the local
- * speaker is silent. */
+ * speaker is silent. The NVS write is deferred to an internal RAM task, so this
+ * is safe to call from the LVGL task (whose stack lives in PSRAM). */
 void audio_manager_set_muted(bool muted);
 bool audio_manager_muted(void);
 

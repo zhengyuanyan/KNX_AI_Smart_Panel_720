@@ -14,10 +14,19 @@
 
 static const char *TAG = "audio_manager";
 
-/* 静音 switch: the amplifier enable, stored across reboots like the other
- * panel settings. */
-#define AM_NVS_NS    "panel"
-#define AM_NVS_MUTED "amp_mute"
+/* Stored panel settings: the 静音 switch (the amplifier enable) and the music
+ * volume, both kept across reboots like the other panel settings. */
+#define AM_NVS_NS     "panel"
+#define AM_NVS_MUTED  "amp_mute"
+#define AM_NVS_VOLUME "music_vol"
+/* Saving to flash disables the cache (PSRAM included), so the write runs in its
+ * own tiny internal RAM task: the LVGL task (whose stack is in PSRAM) calls
+ * audio_manager_set_muted() / audio_manager_set_volume() from the settings and
+ * music card callbacks and must not touch the flash itself. */
+#define AM_NVS_STACK  2560
+#define AM_NVS_PRIO   3
+#define AM_NOTIFY_SAVE BIT0
+#define AM_SAVE_DELAY_MS 400 /* coalesce a slider drag into one write */
 
 #define AM_BT_RATE         BT_AUDIO_STREAM_RATE /* the A2DP source runs at 44.1 kHz */
 #define AM_BT_RING_BYTES   (64 * 1024)          /* ~370 ms of 44.1 kHz stereo */
@@ -45,6 +54,7 @@ static uint8_t s_channels;
 static audio_output_t s_output = AUDIO_OUTPUT_LOCAL;
 static uint8_t s_volume = 70;
 static bool s_muted;
+static TaskHandle_t s_nvs_task; /* internal RAM stack */
 static StreamBufferHandle_t s_ring;
 static SemaphoreHandle_t s_lock;
 static volatile bool s_abort_write;
@@ -159,7 +169,7 @@ static int32_t bt_pcm_pull(uint8_t *buf, int32_t len)
 
 /* ---------------- public API ---------------- */
 
-static void load_muted(void)
+static void load_settings(void)
 {
     nvs_handle_t handle;
     if (nvs_open(AM_NVS_NS, NVS_READONLY, &handle) != ESP_OK) {
@@ -169,7 +179,36 @@ static void load_muted(void)
     if (nvs_get_u8(handle, AM_NVS_MUTED, &v) == ESP_OK) {
         s_muted = v != 0;
     }
+    if (nvs_get_u8(handle, AM_NVS_VOLUME, &v) == ESP_OK && v <= 100) {
+        s_volume = v;
+    }
     nvs_close(handle);
+}
+
+/* Persists both settings; runs in its own internal RAM task (see AM_NVS_STACK). */
+static void nvs_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        xTaskNotifyWait(0, AM_NOTIFY_SAVE, NULL, portMAX_DELAY);
+        vTaskDelay(pdMS_TO_TICKS(AM_SAVE_DELAY_MS));
+        xTaskNotifyWait(0, AM_NOTIFY_SAVE, NULL, 0); /* changes during the delay */
+        nvs_handle_t handle;
+        if (nvs_open(AM_NVS_NS, NVS_READWRITE, &handle) != ESP_OK) {
+            continue;
+        }
+        nvs_set_u8(handle, AM_NVS_MUTED, s_muted ? 1 : 0);
+        nvs_set_u8(handle, AM_NVS_VOLUME, s_volume);
+        nvs_commit(handle);
+        nvs_close(handle);
+    }
+}
+
+static void save_async(void)
+{
+    if (s_nvs_task != NULL) {
+        xTaskNotify(s_nvs_task, AM_NOTIFY_SAVE, eSetBits);
+    }
 }
 
 esp_err_t audio_manager_init(void)
@@ -189,9 +228,13 @@ esp_err_t audio_manager_init(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "local codec not available: %s", esp_err_to_name(err));
     }
+    load_settings();
     board_es8389_set_volume(s_volume);
-    load_muted();
     board_es8389_set_amp_enabled(!s_muted);
+    if (xTaskCreate(nvs_task, "audio_nvs", AM_NVS_STACK, NULL, AM_NVS_PRIO, &s_nvs_task) != pdPASS) {
+        s_nvs_task = NULL;
+        ESP_LOGW(TAG, "NVS task not created: the mute switch and volume will not persist");
+    }
     s_inited = true;
     ESP_LOGI(TAG, "ready: local %s, PSRAM buffers (convert 2 x %u KB, BT ring %u KB), volume %u%%, %s",
              err == ESP_OK ? "ES8389" : "unavailable", (unsigned)(AM_CONV_FRAMES * AM_CH_MAX * 2 / 1024),
@@ -207,12 +250,7 @@ void audio_manager_set_muted(bool muted)
     s_muted = muted;
     board_es8389_set_amp_enabled(!muted);
     ESP_LOGI(TAG, "静音 %s: TC8002D %s", muted ? "on" : "off", muted ? "disabled" : "enabled");
-    nvs_handle_t handle;
-    if (nvs_open(AM_NVS_NS, NVS_READWRITE, &handle) == ESP_OK) {
-        nvs_set_u8(handle, AM_NVS_MUTED, muted ? 1 : 0);
-        nvs_commit(handle);
-        nvs_close(handle);
-    }
+    save_async();
 }
 
 bool audio_manager_muted(void)
@@ -281,8 +319,12 @@ void audio_manager_set_volume(uint8_t percent)
     if (percent > 100) {
         percent = 100;
     }
+    if (s_volume == percent) {
+        return;
+    }
     s_volume = percent;
     board_es8389_set_volume(percent);
+    save_async();
 }
 
 uint8_t audio_manager_volume(void)

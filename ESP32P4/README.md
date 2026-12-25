@@ -56,7 +56,7 @@
 | `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放（SHUTDOWN 低 = 开）、MP3 音量与触控音量**各自独立**、功放使能开关 `board_es8389_set_amp_enabled()`（由设置里的「静音」控制，SHUTDOWN 不再随触摸/播放反复开关；不静音时 DAC 常驻 44.1 kHz 输出静音，功放输入始终是确定电平）、空闲/触控会话 `board_es8389_touch_open/write/close()`（codec 只在第一次使用时配置一次）。音量走**感知曲线** `board_es8389_volume_db()`：0 = 静音，1..100 = -30…0 dB（约 0.3 dB/步，`ES8389_VOLUME_RANGE_DB`），用 `esp_codec_dev_set_vol_curve()` 装进编解码器，蓝牙软件增益用同一条曲线的 `board_es8389_volume_gain()`。**SHUTDOWN 引脚在 `board_es8389_init()` 的最后才配置**：先把输出锁存写成「关断」电平再打开输出驱动，引脚不会出现低电平毛刺（低 = 开功放，复位默认就是低），避免开机时把编解码器上电瞬态放大成破音 |
 | `components/touch_sound` | 触控声音：播放 `/audio/touch_click.wav`（W25Q128 上，源文件 `resources/fs/audio/touch_click.wav`，44.1 kHz/16 bit/立体声 100 ms；缺失时回退 35 ms 合成音）；功放由设置里的「静音」开关统一控制（不再随触摸开关）；开关与音量存 NVS（`panel/touch_snd`、`panel/touch_vol`）。播放任务栈在 **PSRAM**，NVS 写入另起 2.5 KB 内部 RAM 小任务（写 flash 时 cache 关闭，PSRAM 栈不能碰） |
 | `components/sd_card` | SD 卡（**SDMMC slot 0、4 位**，按 IDF 官方 `sd_card` 示例：`SDMMC_HOST_DEFAULT()` + `SDMMC_SLOT_CONFIG_DEFAULT()` + `esp_vfs_fat_sdmmc_mount()`，UTF-8 文件名，挂载点 `/sdcard`）：上电/断电顺序（LDO_VO4 + GPIO46 MOSFET）、信号线拉低、CD 检测；容量与剩余空间用 `esp_vfs_fat_info()`；`sdmmc_host_init()` 是单例（协处理器可能已经建过控制器），卸载时只摘掉 slot 0（`sdmmc_host_deinit_slot(0)`），**不会 deinit 整个控制器**（那会把 slot 1 的 SDIO 链路一起拆掉）；挂载失败 15 s 重试、每次插入最多 3 次（`SD_CARD_MAX_ATTEMPTS`），之后卡槽保持断电直到拔插或点「文件夹」；**`sd_card_format()`** 用官方的 `esp_vfs_fat_sdcard_format()` 重建 FAT（FAT 坏到挂不上时走 `esp_vfs_fat_sdmmc_mount(format_if_mount_failed=true)` 官方路径），不再自己写分区表/FAT |
-| `components/audio_manager` | 输出路由（本机 ES8389 / 蓝牙 A2DP）：单声道↔立体声、重采样到 44.1 kHz（蓝牙）、PSRAM 64 KB 环形缓冲给 A2DP 数据回调、音量（本机 = 寄存器，蓝牙 = 软件增益） |
+| `components/audio_manager` | 输出路由（本机 ES8389 / 蓝牙 A2DP）：单声道↔立体声、重采样到 44.1 kHz（蓝牙）、PSRAM 64 KB 环形缓冲给 A2DP 数据回调、音量（本机 = 寄存器，蓝牙 = 软件增益；存 NVS `panel/music_vol`，重启后恢复）、「静音」功放使能（存 NVS `panel/amp_mute`）；两项的 NVS 写入都由内部 RAM 的 `audio_nvs` 任务做（400 ms 合并，滑块拖动只写一次）——界面回调跑在 PSRAM 栈的 LVGL 任务里，直接写 flash 会触发 `esp_task_stack_is_sane_cache_disabled()` 断言重启 |
 | `components/mp3_player` | SD 卡 MP3 播放（含 `CMD_FORMAT`：在播放任务里格式化卡后自动重新挂载并重扫）：扫描 `/sdcard/mp3` 与 `/sdcard`、ID3v2/ID3v1 标题与歌手、时长估算；**解码播放用官方 `espressif/esp_audio_simple_player`（ESP-GMF，ESP-ADF v3 的播放引擎）**：`file:///sdcard/...mp3` URI → 文件 IO → `aud_dec`（MP3）→ 重采样/声道转换到 44.1 kHz 立体声 16 bit → PCM 回调写 `audio_manager`；上一首/下一首/暂停/继续/跳转/音量，状态经 `UI_EVENT_MUSIC` 通知界面；任务与缓冲在 PSRAM |
 | `components/panel_log` | 日志输出：`esp_log_set_vprintf()` 钩子把每条日志按两个开关分流——**串口日志**（USB 串口，默认开，量产后可关）、**本地日志**（PSRAM 32 KB 环形缓冲 → `panel_log` 任务每 500 ms 追加写入 `/sdcard/log/panel_N.log`，无 `log` 目录时自动创建，单文件 1 MB 轮转，`panel_1..8.log` 循环复用，最多占 8 MB；无卡时不写、缓冲满了整行丢弃并在文件里记一条丢弃说明）；开关存 NVS `panel/log_sd`、`panel/log_uart` |
 | `components/font_storage` | W25Q128 上的 LittleFS 卷（原始 lfs API + `esp_flash`，卷容量按芯片实际容量（16 MB）建立；容量与旧卷不符时自动格式化并重新灌入字库），开机把内部 `/littlefs/fonts`（字库）和 `/littlefs/weather`（天气 Lottie 动画，`.json`）同步到 W25Q128（每个目录各自一份大小 + CRC32 清单），提供按需读字形、`font_storage_open()` 读动画 JSON 与 `font_storage_write_file()` |
@@ -79,7 +79,7 @@
 6. `knx_service_start()` 创建 `knx_stack` 任务（PSRAM 栈），并跑 `knx_selftest_task`（KNX / 设备模型自检）
 7. `wifi_hosted_init()` 只把协处理器 EN 拉低（断电）；`radio_restore_task` 2 s 后按 NVS 里保存的开关状态启动 Wi-Fi / 蓝牙
 8. `weather_service_start()` 起 `weather` 任务（PSRAM 栈）：等 Wi-Fi 连上 → SNTP 对时 → 请求 Open-Meteo（见第 6 节）
-9. `audio_manager_init()`（ES8389 + PSRAM 缓冲）→ `touch_sound_init()`（读 NVS 开关/音量，起 `touch_sound` 任务）
+9. `audio_manager_init()`（读 NVS 的静音 / 音乐音量 → ES8389 + PSRAM 缓冲，起内部 RAM 的 `audio_nvs` 任务）→ `touch_sound_init()`（读 NVS 开关/音量，起 `touch_sound` 任务）
    → `mp3_player_start()`（挂 SD 卡探测、起 `mp3_player` 任务，PSRAM 栈）
 10. 等首帧渲染后打开背光（80%），打印 `Phase 3 boot complete, fw=..., heap: internal ... / PSRAM ...`
 
@@ -115,7 +115,7 @@
   * 播放进度条（**无旋钮**：滑块 `LV_PART_KNOB` 尺寸 0 + 全透明，只剩 10 px 轨道与主色进度；
     值 = 秒，拖动松手 `mp3_player_seek()`），下面左右两端是已播/总时长 `m:ss`；
   * 一行三个按钮：上一首 / 圆形播放暂停（主色圆形 + 白三角，`LV_SYMBOL_PLAY/PAUSE`）/ 下一首；
-  * 音量一行：喇叭图标 + 音量滑块（0–100，带旋钮，`mp3_player_set_volume()`）——**音量走感知曲线**，不是线性幅度：`board_es8389_volume_db(percent)` 给出 `-30 dB … 0 dB`（`ES8389_VOLUME_RANGE_DB = 30`，约 0.3 dB/步，0 = 静音），
+  * 音量一行：喇叭图标 + 音量滑块（0–100，带旋钮，`mp3_player_set_volume()`；存 NVS `panel/music_vol`，重启后滑块和输出都回到上次的音量）——**音量走感知曲线**，不是线性幅度：`board_es8389_volume_db(percent)` 给出 `-30 dB … 0 dB`（`ES8389_VOLUME_RANGE_DB = 30`，约 0.3 dB/步，0 = 静音），
     由 `esp_codec_dev_set_vol_curve()` 装进编解码器（默认曲线是 `-50…0 dB`，滑块下半段几乎听不见），
     蓝牙 A2DP 的软件增益用同一个 `board_es8389_volume_gain(percent)`（`audio_manager.c` 的 `bt_pcm_pull()`），
     触控提示音的音量也走 `board_es8389_volume_db()`，三处手感一致；
@@ -141,7 +141,7 @@
   分「外观 / 屏幕 / 网络 / KNX / 系统信息」。
   * 外观：深色/浅色主题（默认深色，不写 NVS）；浅色主题背光按 55% 驱动。
   * 屏幕：亮度滑块（默认 80%）、屏幕开关、无触控熄屏时间（默认 60 s，最大 3600 s，存 NVS `panel/scr_off`）、
-    **静音（关闭功放）**开关（`audio_manager_set_muted()`，控制 TC8002D 的 SHUTDOWN 使能，存 NVS `panel/amp_mute`；打开后本机喇叭全部静音，播放照常继续）、**触控声音**开关 + **触控音量**滑块（默认开 / 60%，存 NVS `panel/touch_snd`、`panel/touch_vol`；
+    **静音（关闭功放）**开关（`audio_manager_set_muted()`，控制 TC8002D 的 SHUTDOWN 使能，存 NVS `panel/amp_mute`；打开后本机喇叭全部静音，播放照常继续；NVS 写入由内部 RAM 的 `audio_nvs` 任务异步做，界面任务（PSRAM 栈）里不会碰 flash）、**触控声音**开关 + **触控音量**滑块（默认开 / 60%，存 NVS `panel/touch_snd`、`panel/touch_vol`；
     每次触摸面板喇叭响一声，拖音量滑块时会试听当前音量）、**本地日志**开关（`panel_log_set_local()`，日志写到 SD 卡 `/sdcard/log`，
     默认关，存 NVS `panel/log_sd`）、**串口日志**开关（`panel_log_set_uart()`，USB 串口输出，默认开，量产后可关掉，
     存 NVS `panel/log_uart`）、接近感应开关（ETS 参数）。
@@ -259,6 +259,8 @@
 | `panel/scr_off` | 无触控熄屏时间（秒） |
 | `panel/touch_snd`、`touch_vol` | 触控声音开关（0/1）与触控音量（0–100） |
 | `panel/log_sd`、`log_uart` | 本地日志（写 SD 卡）与串口日志开关（0/1） |
+| `panel/amp_mute` | 「静音（关闭功放）」开关（0/1，1 = TC8002D SHUTDOWN 关断） |
+| `panel/music_vol` | 音乐音量（0–100，音乐卡片的音量滑块） |
 
 ## 7. 内存与任务
 
@@ -271,6 +273,7 @@
 | `mp3_player` 里的 GMF 管线任务（优先级 4） | 12 KB，**PSRAM** | `esp_audio_simple_player_new()` 创建（`task_stack_in_ext`）；跑 `io_file → aud_dec → aud_rate_cvt → aud_ch_cvt`，PCM 回调里写 `audio_manager`（I2S 阻塞写给出实时节拍） |
 | `touch_snd`（优先级 4） | 4 KB，**PSRAM** | `xTaskCreateWithCaps()`；播触控提示音（`board_es8389_touch_open/write`，DAC 会话保持打开，功放只跟设置里的「静音」开关走，不再按每次点击开关） |
 | `touch_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做触控声音开关/音量的 NVS 写入（内部 RAM 栈才能碰 flash） |
+| `audio_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做静音开关 / 音乐音量的 NVS 写入（同上；400 ms 防抖，滑块拖动只写一次） |
 | `panel_log`（优先级 2） | 6 KB，**PSRAM** | `xTaskCreateWithCaps()`；每 500 ms 把 PSRAM 环形缓冲里的日志追加写入 `/sdcard/log/panel_N.log`（写卡不关 flash cache，PSRAM 栈安全） |
 | `panel_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做本地/串口日志开关的 NVS 写入（写 flash 关 cache，PSRAM 栈不能碰） |
 | `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off` 的 NVS 写入（`xTaskNotifyGive` 唤醒） |
@@ -302,9 +305,10 @@ FreeRTOS 统计字段（每个 TCB 约 12 B）、栈大小缓存（PSRAM）和�
 `CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS`（`uxTaskGetSystemState()` 需要前两者，栈里有 `uxTaskNumber`）。
 
 **PSRAM 栈任务不能触发主 flash 访问**：NVS / 内部 littlefs 读写时 flash cache 被关闭，整片 PSRAM
-不可访问，IDF 会在 `spi_flash_disable_interrupts_caches_and_other_cpu()` 中断言失败 panic。
-所以 UI 与 KNX 任务里的主 flash 操作都交给内部 RAM 栈的小任务；外部 W25Q128 在 SPI2 上，
-`esp_flash_*` 只取总线锁、不关 cache，LVGL 直接读字形是安全的。
+不可访问，IDF 会在 `spi_flash_disable_interrupts_caches_and_other_cpu()` 中断言失败 panic
+（`esp_task_stack_is_sane_cache_disabled()`；设置里的「静音」开关曾经因此重启）。
+所以 UI 与 KNX 任务里的主 flash 操作都交给内部 RAM 栈的小任务（`ui_nvs`、`panel_nvs`、`touch_nvs`、`audio_nvs`）；
+外部 W25Q128 在 SPI2 上，`esp_flash_*` 只取总线锁、不关 cache，LVGL 直接读字形是安全的。
 
 实测（一次典型开机日志）：
 

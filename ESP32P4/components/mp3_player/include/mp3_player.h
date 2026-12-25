@@ -79,6 +79,8 @@ void mp3_player_eject(void);
 /* Directory the current playlist was scanned from ("/sdcard", "/sdcard/mp3" ...). */
 const char *mp3_player_current_dir(void);
 
+/* Volume lives in audio_manager (0..100, persisted in NVS), so the level set in
+ * the music card is restored after a reboot. */
 void mp3_player_set_volume(uint8_t percent);
 uint8_t mp3_player_volume(void);
 

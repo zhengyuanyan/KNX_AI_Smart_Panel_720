@@ -67,7 +67,6 @@ static volatile uint32_t s_position_ms;
 static volatile uint32_t s_duration_s;
 static volatile uint32_t s_seek_target_s;
 static volatile bool s_sd_ready;
-static uint8_t s_volume = 70;
 static char s_dir[128] = MP3_ROOT_DIR; /* folder the playlist was scanned from */
 static bool s_eject_blocked;           /* card ejected: wait for a re-insert */
 static volatile mp3_format_state_t s_format_state = MP3_FORMAT_IDLE;
@@ -1060,16 +1059,12 @@ void mp3_player_seek(uint32_t position_s)
 
 void mp3_player_set_volume(uint8_t percent)
 {
-    if (percent > 100) {
-        percent = 100;
-    }
-    s_volume = percent;
     audio_manager_set_volume(percent);
 }
 
 uint8_t mp3_player_volume(void)
 {
-    return s_volume;
+    return audio_manager_volume();
 }
 
 void mp3_player_get_track(mp3_track_info_t *out)
