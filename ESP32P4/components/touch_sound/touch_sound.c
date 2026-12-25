@@ -15,7 +15,6 @@
 static const char *TAG = "touch_sound";
 
 #define NVS_NS        "panel"
-#define NVS_KEY_ON    "touch_snd"
 #define NVS_KEY_VOL   "touch_vol"
 /* The click is played from a PSRAM stacked task (it never touches the flash);
  * the NVS write needs an internal RAM stack (the flash cache - and with it
@@ -44,7 +43,6 @@ typedef struct {
 
 static TaskHandle_t s_task;     /* sound task (PSRAM stack) */
 static TaskHandle_t s_nvs_task; /* NVS writer (internal RAM stack) */
-static volatile bool s_enabled = true;
 static volatile uint8_t s_volume = 60;
 static volatile TickType_t s_last_play;
 static bool s_inited;
@@ -287,7 +285,7 @@ static void sound_task(void *arg)
         uint32_t flags = 0;
         xTaskNotifyWait(0, NOTIFY_PLAY, &flags, portMAX_DELAY);
         if (flags & NOTIFY_PLAY) {
-            if (s_sample.pcm != NULL && s_enabled && s_volume > 0 &&
+            if (s_sample.pcm != NULL && s_volume > 0 &&
                 board_es8389_touch_open(s_sample.rate, s_volume) == ESP_OK) {
                 board_es8389_touch_write(s_sample.pcm, s_sample.bytes);
             }
@@ -306,7 +304,6 @@ static void nvs_task(void *arg)
         if (nvs_open(NVS_NS, NVS_READWRITE, &handle) != ESP_OK) {
             continue;
         }
-        nvs_set_u8(handle, NVS_KEY_ON, s_enabled ? 1 : 0);
         nvs_set_u8(handle, NVS_KEY_VOL, s_volume);
         nvs_commit(handle);
         nvs_close(handle);
@@ -319,11 +316,7 @@ static void load_settings(void)
     if (nvs_open(NVS_NS, NVS_READONLY, &handle) != ESP_OK) {
         return;
     }
-    uint8_t on = 0;
     uint8_t vol = 0;
-    if (nvs_get_u8(handle, NVS_KEY_ON, &on) == ESP_OK) {
-        s_enabled = on != 0;
-    }
     if (nvs_get_u8(handle, NVS_KEY_VOL, &vol) == ESP_OK && vol <= 100) {
         s_volume = vol;
     }
@@ -346,24 +339,23 @@ esp_err_t touch_sound_init(void)
     load_sample();
     if (xTaskCreateWithCaps(sound_task, "touch_snd", SOUND_STACK, NULL, TASK_PRIO, &s_task,
                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-        ESP_LOGE(TAG, "sound task creation failed: touch sound off");
+        ESP_LOGE(TAG, "sound task creation failed: touch sound unavailable");
         s_task = NULL;
-        s_enabled = false;
         return ESP_ERR_NO_MEM;
     }
     if (xTaskCreate(nvs_task, "touch_nvs", NVS_STACK, NULL, TASK_PRIO - 1, &s_nvs_task) != pdPASS) {
-        ESP_LOGW(TAG, "NVS task creation failed: the touch sound settings will not persist");
+        ESP_LOGW(TAG, "NVS task creation failed: the touch volume will not persist");
         s_nvs_task = NULL;
     }
     s_inited = true;
-    ESP_LOGI(TAG, "ready: %s, volume %u%% (sound task stack in PSRAM, TC8002D followed by the 静音 switch)",
-             s_enabled ? "on" : "off", (unsigned)s_volume);
+    ESP_LOGI(TAG, "ready: volume %u%% (sound task stack in PSRAM, TC8002D followed by the 静音 switch)",
+             (unsigned)s_volume);
     return ESP_OK;
 }
 
 void touch_sound_play(void)
 {
-    if (!s_inited || !s_enabled || s_volume == 0) {
+    if (!s_inited || s_volume == 0) {
         return;
     }
     TickType_t now = xTaskGetTickCount();
@@ -372,20 +364,6 @@ void touch_sound_play(void)
     }
     s_last_play = now;
     xTaskNotify(s_task, NOTIFY_PLAY, eSetBits);
-}
-
-void touch_sound_set_enabled(bool on)
-{
-    if (s_enabled == on) {
-        return;
-    }
-    s_enabled = on;
-    save_async();
-}
-
-bool touch_sound_enabled(void)
-{
-    return s_enabled;
 }
 
 void touch_sound_set_volume(uint8_t percent)

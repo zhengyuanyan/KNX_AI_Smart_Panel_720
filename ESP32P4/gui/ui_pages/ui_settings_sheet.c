@@ -52,7 +52,6 @@ typedef struct {
     lv_obj_t *theme_value;
     ui_slider_t *brightness;
     ui_slider_t *touch_volume;
-    lv_obj_t *touch_sound_sw;
     lv_obj_t *mute_sw;
     lv_obj_t *local_log_sw;
     lv_obj_t *uart_log_sw;
@@ -185,15 +184,6 @@ static void screen_timeout_cb(ui_slider_t *slider, int32_t value, void *user_dat
         value = 0;
     }
     ui_core_screen_timeout_set((uint16_t)value);
-}
-
-static void touch_sound_switch_cb(lv_event_t *e)
-{
-    if (pg_busy() || lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) {
-        return;
-    }
-    lv_obj_t *sw = lv_event_get_current_target(e);
-    touch_sound_set_enabled(lv_obj_has_state(sw, LV_STATE_CHECKED));
 }
 
 static void mute_switch_cb(lv_event_t *e)
@@ -386,9 +376,6 @@ static void refresh_system(void)
     if (s_ctx.screen_on_sw != NULL && dm_system_value(DM_SYS_SCREEN_ON, &v)) {
         pg_switch_set_on(s_ctx.screen_on_sw, v.v.boolean);
     }
-    if (s_ctx.touch_sound_sw != NULL) {
-        pg_switch_set_on(s_ctx.touch_sound_sw, touch_sound_enabled());
-    }
     if (s_ctx.mute_sw != NULL) {
         pg_switch_set_on(s_ctx.mute_sw, audio_manager_muted());
     }
@@ -578,18 +565,6 @@ static void build_screen(lv_obj_t *root)
     /* 屏幕未触控熄屏时间 (0 = 常亮), unit seconds. */
     ui_slider_create(card, NULL, "无触控熄屏", 0, SETTINGS_SCREEN_TIMEOUT_MAX, (int32_t)ui_core_screen_timeout(),
                      "s", screen_timeout_cb, NULL);
-    /* 静音: switches the TC8002D amplifier enable (SHUTDOWN pin) as a whole -
-     * the panel speaker is silent while it is on, touch sound included. */
-    s_ctx.mute_sw = switch_row(card, "静音（关闭功放）", audio_manager_muted(), mute_switch_cb, NULL);
-    /* 触控声音: a click from the panel speaker and its volume. */
-    s_ctx.touch_sound_sw =
-        switch_row(card, "触控声音", touch_sound_enabled(), touch_sound_switch_cb, NULL);
-    s_ctx.touch_volume = ui_slider_create(card, NULL, "触控音量", 0, 100, (int32_t)touch_sound_volume(), "%",
-                                          touch_volume_cb, NULL);
-    /* 日志: 本地日志 writes the log to /sdcard/log, 串口日志 to the USB console.
-     * Both can be switched off on a production unit. */
-    s_ctx.local_log_sw = switch_row(card, "本地日志", panel_log_local(), local_log_switch_cb, NULL);
-    s_ctx.uart_log_sw = switch_row(card, "串口日志", panel_log_uart(), uart_log_switch_cb, NULL);
     if (has_on) {
         const dm_system_field_t *f = dm_system_get_by_id(DM_SYS_SCREEN_ON);
         bool on = true;
@@ -616,6 +591,36 @@ static void build_screen(lv_obj_t *root)
         s_ctx.prox_sw = switch_row(card, "靠近感应", on, system_bool_cb,
                                    (void *)(uintptr_t)DM_SYS_PROXIMITY_ENABLE);
     }
+}
+
+/* 触控感知: the amplifier mute (which also silences the touch clicks) and the
+ * touch click volume. There is no separate touch sound switch any more: volume
+ * 0 is silent. */
+static void build_touch(lv_obj_t *root)
+{
+    pg_section(root, "触控感知", NULL);
+    lv_obj_t *card = pg_card(root);
+    if (card == NULL) {
+        return;
+    }
+    /* 静音: switches the TC8002D amplifier enable (SHUTDOWN pin) as a whole -
+     * the panel speaker is silent while it is on, touch sound included. */
+    s_ctx.mute_sw = switch_row(card, "静音（关闭功放）", audio_manager_muted(), mute_switch_cb, NULL);
+    s_ctx.touch_volume = ui_slider_create(card, NULL, "触控音量", 0, 100, (int32_t)touch_sound_volume(), "%",
+                                          touch_volume_cb, NULL);
+}
+
+/* 日志: 本地日志 writes the log to /sdcard/log, 串口日志 to the USB console.
+ * Both can be switched off on a production unit. */
+static void build_log(lv_obj_t *root)
+{
+    pg_section(root, "日志", NULL);
+    lv_obj_t *card = pg_card(root);
+    if (card == NULL) {
+        return;
+    }
+    s_ctx.local_log_sw = switch_row(card, "本地日志", panel_log_local(), local_log_switch_cb, NULL);
+    s_ctx.uart_log_sw = switch_row(card, "串口日志", panel_log_uart(), uart_log_switch_cb, NULL);
 }
 
 static void build_prog_row(lv_obj_t *card)
@@ -853,6 +858,8 @@ void ui_settings_sheet_attach(lv_obj_t *parent)
 
         build_appearance(content);
         build_screen(content);
+        build_touch(content);
+        build_log(content);
         ui_network_build(content);
         build_knx(content);
         build_system_info(content);
