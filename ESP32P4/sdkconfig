@@ -2225,8 +2225,7 @@ CONFIG_GDMA_OBJ_DRAM_SAFE=y
 #
 # 2D-DMA Configurations
 #
-# default:
-# CONFIG_DMA2D_OPERATION_FUNC_IN_IRAM is not set
+CONFIG_DMA2D_OPERATION_FUNC_IN_IRAM=y
 # default:
 # CONFIG_DMA2D_ISR_IRAM_SAFE is not set
 # end of 2D-DMA Configurations

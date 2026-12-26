@@ -37,6 +37,12 @@ CONFIG_FREERTOS_HZ=1000
 # CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP is off for the same kind of reason: it forces
 # the Wi-Fi TX buffers into static internal RAM (ESP_WIFI_STATIC_TX_BUFFER_NUM=16,
 # ~25 KB).
+# Putting the 2D-DMA operation functions into IRAM also switches the driver's own
+# allocations from MALLOC_CAP_DEFAULT to internal RAM (dma2d_priv.h), so the 2D-DMA
+# group/channels the completion ISR walks are never in PSRAM. The interrupt is still
+# allocated without ESP_INTR_FLAG_IRAM (that would be DMA2D_ISR_IRAM_SAFE, which would
+# let the ISR run while the flash cache is off and call into flash-resident PPA code).
+CONFIG_DMA2D_OPERATION_FUNC_IN_IRAM=y
 CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y
 # esp_timer only runs lvgl_tick_cb (an integer increment): measured 336 B of 3584 B.
 CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560

@@ -375,6 +375,17 @@
 符号化后的栈是 `ppa_transaction_done_cb → ppa_recycle_transaction → xQueueGenericSendFromISR`
 （`ppa_core.c:529/466`，取的是 PSRAM 里的 0x4818xxxx 地址），搬回内部 RAM 后 12 次开机 0 次 panic。）
 `touch_snd`、`panel_log`、`knx_stack`、`weather`、`mp3_player`、`ota` 这些 PSRAM 栈任务本身不做主 flash 操作，保持 PSRAM。
+
+**2D-DMA 驱动自己的结构体不要落在 PSRAM**（`sdkconfig` 里 `CONFIG_DMA2D_OPERATION_FUNC_IN_IRAM=y`）：
+`dma2d.c` 建 group / channel 用的是 `DMA2D_MEM_ALLOC_CAPS`，默认是 `MALLOC_CAP_DEFAULT`（`dma2d_priv.h:26`），
+所以 2D-DMA 的 group（panic 日志里 `_dma2d_default_rx_isr(group=0x48185e84)` 那个 0x4818xxxx 句柄）本来就在 PSRAM；
+打开 `CONFIG_DMA2D_OPERATION_FUNC_IN_IRAM` 之后该宏变成 `MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT`，
+完成中断（`_dma2d_default_rx_isr` → `ppa_transaction_done_cb`）遍历的 group / channels 全部落到内部 RAM，
+中断里只碰内部 RAM，代价是 IRAM 多约 1 KB、内部 RAM 多几百字节。
+**不要开 `CONFIG_DMA2D_ISR_IRAM_SAFE`**：它会额外给 2D-DMA 中断加 `ESP_INTR_FLAG_IRAM`，让中断在 flash cache 关闭
+（写 flash / 读 littlefs 等）期间照跑，而它调进去的 PPA 代码（`ppa_transaction_done_cb`、`ppa_recycle_transaction`
+里的队列 / 信号量）都在 flash 和 `MALLOC_CAP_DEFAULT` 里，IDF 的 PPA 驱动至今没有 IRAM-safe 选项——
+那正好是上面那串 panic 签名（`ppa_transaction_done_cb` / `xQueueSendFromISR`）的成因。
 `lvgl`（32 KB）的栈同样在 **PSRAM**：LVGL 的堆、draw buffer、任务栈全都在 PSRAM，内部 RAM 只留非 LVGL 的东西（屏闪蓝是靠 DPI 时钟 + 256 KB L2 cache 的余量解决的，不是靠搬栈）。
 
 **Lottie 动画在被遮挡时暂停**（`ui_lottie.c` 的 `canvas_covered()`）：动画画布被设置面板或
