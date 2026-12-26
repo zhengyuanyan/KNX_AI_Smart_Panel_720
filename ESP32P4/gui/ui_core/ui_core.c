@@ -706,7 +706,7 @@ esp_err_t ui_core_init(const board_fl7702ni_t *board)
             return ESP_ERR_NO_MEM;
         }
     }
-    if (xTaskCreate(nvs_save_task, "ui_nvs", 2560, NULL, 2, &s_nvs_task) != pdPASS) {
+    if (xTaskCreate(nvs_save_task, "ui_nvs", 2048, NULL, 2, &s_nvs_task) != pdPASS) {
         s_nvs_task = NULL;
         ESP_LOGW(TAG, "panel NVS task not created, screen timeout is not persisted");
     }

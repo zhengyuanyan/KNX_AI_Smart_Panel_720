@@ -174,10 +174,18 @@ static void nav_bar_cb(int index, void *user_data)
 static void root_build(void)
 {
     if (s_root != NULL) {
+        /* The status bar and the navigation bar own heap allocated structs (and
+         * the navigation bar its timers): release them before their root goes. */
+        if (s_status != NULL) {
+            ui_status_bar_destroy(s_status);
+            s_status = NULL;
+        }
+        if (s_navbar != NULL) {
+            ui_navigation_destroy(s_navbar);
+            s_navbar = NULL;
+        }
         lv_obj_delete(s_root);
         s_root = NULL;
-        s_status = NULL;
-        s_navbar = NULL;
         s_content = NULL;
     }
     const ui_theme_t *th = ui_theme_get();

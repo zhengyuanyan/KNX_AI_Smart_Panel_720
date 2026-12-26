@@ -21,7 +21,7 @@ static const char *TAG = "ui_theme";
  * the whole PSRAM - so the LVGL task itself must never touch NVS. */
 #define THEME_NVS_NS       "panel"
 #define THEME_NVS_KEY      "theme"
-#define THEME_NVS_STACK    2560 /* internal RAM */
+#define THEME_NVS_STACK    2048 /* internal RAM */
 
 static ui_theme_t s_theme;
 static bool s_initialized;

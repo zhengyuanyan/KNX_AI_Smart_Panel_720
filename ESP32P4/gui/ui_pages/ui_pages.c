@@ -202,7 +202,7 @@ esp_err_t ui_pages_init(void)
     ui_screensaver_init();
     if (!s_task_started) {
         s_task_started = true;
-        xTaskCreate(knx_link_task, "knx_link", 3072, NULL, 2, NULL);
+        xTaskCreate(knx_link_task, "knx_link", 2048, NULL, 2, NULL);
     }
     ESP_LOGI(TAG,
              "registered pages from %s: 首页, %u function page(s) (%u in the bottom bar, %u as "

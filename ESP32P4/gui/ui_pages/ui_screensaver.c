@@ -39,11 +39,11 @@ static const char *TAG = "ui_screensaver";
 #define SAVER_POLL_MS 200
 #define SAVER_NVS_NS "panel"
 #define SAVER_NVS_KEY "clk_thm"
-#define SAVER_NVS_STACK 2560
+#define SAVER_NVS_STACK 2048
 /* Below 2023-11-14 the RTC was never set (no SNTP yet): KNX time/date or --:--. */
 #define SAVER_TIME_VALID_SINCE 1700000000
 
-#define SAVER_TICK_POOL 128
+#define SAVER_TICK_POOL 80
 
 /* A hand of an analog dial is built from up to 4 parallel lines that rotate
  * together: shadow, body, highlight edge, red edge. Each part keeps its own
@@ -144,12 +144,12 @@ const char *ui_screensaver_clock_name(ui_saver_clock_t clock)
 {
     switch (clock) {
     case UI_SAVER_CLOCK_WHITE:
-        return "白色指针";
+        return "白色表盘";
     case UI_SAVER_CLOCK_DIGITAL:
         return "数字时钟";
     case UI_SAVER_CLOCK_DARK:
     default:
-        return "深色指针";
+        return "深色表盘";
     }
 }
 
@@ -300,9 +300,9 @@ static void hand_draw(saver_hand_t *hand, double deg)
     }
 }
 
-/* ---------------- 深色指针: CHRONO dial ----------------
+/* ---------------- 深色指针: LVGL dial ----------------
  * A flat black dial with 12 indices and thin minute ticks, the 12 / 3 / 6 / 9
- * numerals, the CHRONO / TIMEPIECE caption, and two sub-dial readouts (hours
+ * numerals, the LVGL / TIMEPIECE caption, and two sub-dial readouts (hours
  * on the left, minutes on the right) around the hands with the seconds below.
  * Built from plain LVGL objects - one disc for the face, two for the readouts,
  * one lv_line per tick, one lv_line per hand part and lv_label for the texts -
@@ -394,7 +394,7 @@ static void build_dark_dial(void)
     for (size_t i = 0; i < sizeof(k_num) / sizeof(k_num[0]); i++) {
         dark_label(k_num[i].text, &lv_font_montserrat_10, 0x555555, 0, k_num[i].dx, k_num[i].dy);
     }
-    dark_label("CHRONO", &lv_font_montserrat_12, 0xcccccc, 1, 0, -63);
+    dark_label("LVGL", &lv_font_montserrat_12, 0xcccccc, 1, 0, -63);
     dark_label("TIMEPIECE", &lv_font_montserrat_8, 0x3a3a3a, 1, 0, -47);
     dark_label("HRS", &lv_font_montserrat_10, 0x666666, 0, -DARK_SUBDIAL_DX, 57);
     dark_label("MIN", &lv_font_montserrat_10, 0x666666, 0, DARK_SUBDIAL_DX, 57);
@@ -490,7 +490,7 @@ static void build_white_dial(void)
     const ui_theme_t *th = ui_theme_get();
     const lv_coord_t cx = s_ui.w / 2;
     const lv_coord_t cy = s_ui.h / 2 + 40; /* room for the 上午/下午 pill above */
-    const lv_coord_t r = 205;
+    const lv_coord_t r = DARK_DIAL_SIZE / 2;
     s_ui.cx = cx;
     s_ui.cy = cy;
     s_ui.ampm_shown = -1;
@@ -886,4 +886,3 @@ bool ui_screensaver_active(void)
 {
     return s_ui.active;
 }
-

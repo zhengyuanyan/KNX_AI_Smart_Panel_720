@@ -20,7 +20,7 @@ static const char *TAG = "touch_sound";
  * the NVS write needs an internal RAM stack (the flash cache - and with it
  * PSRAM - is disabled while NVS writes), so it has its own tiny task. */
 #define SOUND_STACK   (4 * 1024) /* PSRAM */
-#define NVS_STACK     2560       /* internal RAM */
+#define NVS_STACK     2048       /* internal RAM */
 #define TASK_PRIO     4
 #define MIN_GAP_MS    80 /* ignore retriggers while a click is still sounding */
 

@@ -5,6 +5,7 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "device_model.h"
@@ -17,11 +18,14 @@ static const char *TAG = "device_model";
 
 #define DM_FIELD_MASK(t) (1u << (unsigned)(t))
 
-static dm_room_t s_rooms[DM_ROOM_MAX];
+/* The three tables are ~17 KB together, so they live in PSRAM (allocated once in
+ * device_model_init(), never freed) instead of internal SRAM. They are only
+ * touched from task context, never from an ISR. */
+static dm_room_t *s_rooms;
 static int s_room_count;
-static dm_device_t s_devices[DM_DEVICE_MAX];
+static dm_device_t *s_devices;
 static int s_device_count;
-static dm_field_t s_fields[DM_FIELD_MAX];
+static dm_field_t *s_fields;
 static int s_field_count;
 static SemaphoreHandle_t s_lock;
 static bool s_inited;
@@ -47,13 +51,13 @@ static uint32_t now_ms(void)
 
 static bool is_valid_device(uint8_t device_id)
 {
-    return device_id < DM_DEVICE_MAX && s_devices[device_id].id == device_id &&
+    return s_devices != NULL && device_id < DM_DEVICE_MAX && s_devices[device_id].id == device_id &&
            s_devices[device_id].room_id != 0xFF;
 }
 
 static bool is_valid_field(uint8_t field_id)
 {
-    return field_id < DM_FIELD_MAX && s_fields[field_id].type != DM_FIELD_COUNT;
+    return s_fields != NULL && field_id < DM_FIELD_MAX && s_fields[field_id].type != DM_FIELD_COUNT;
 }
 
 static int32_t value_to_int(const knx_value_t *v)
@@ -212,14 +216,18 @@ esp_err_t device_model_init(void)
     if (s_inited) {
         return ESP_OK;
     }
+    s_rooms = heap_caps_calloc(DM_ROOM_MAX, sizeof(*s_rooms), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_devices = heap_caps_calloc(DM_DEVICE_MAX, sizeof(*s_devices), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_fields = heap_caps_calloc(DM_FIELD_MAX, sizeof(*s_fields), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_rooms == NULL || s_devices == NULL || s_fields == NULL) {
+        ESP_LOGE(TAG, "no PSRAM for the device model tables");
+        return ESP_ERR_NO_MEM;
+    }
     s_lock = xSemaphoreCreateRecursiveMutex();
     if (s_lock == NULL) {
         return ESP_ERR_NO_MEM;
     }
     lock();
-    memset(s_rooms, 0, sizeof(s_rooms));
-    memset(s_devices, 0, sizeof(s_devices));
-    memset(s_fields, 0, sizeof(s_fields));
     memset(s_systems, 0, sizeof(s_systems));
     s_system_count = 0;
     for (int i = 0; i < DM_DEVICE_MAX; i++) {

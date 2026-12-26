@@ -55,6 +55,7 @@ typedef struct {
     ui_button_t *close_btn;
     lv_obj_t *theme_value;
     ui_slider_t *brightness;
+    ui_slider_t *screen_timeout;
     ui_slider_t *touch_volume;
     lv_obj_t *haptic_sw;
     ui_slider_t *haptic_intensity;
@@ -698,8 +699,8 @@ static void build_screen(lv_obj_t *root)
     s_ctx.brightness = ui_slider_create(card, NULL, "屏幕亮度", 1, 100, brightness, "%", brightness_cb,
                                         NULL);
     /* 屏幕未触控熄屏时间 (0 = 常亮), unit seconds. */
-    ui_slider_create(card, NULL, "无触控熄屏", 0, SETTINGS_SCREEN_TIMEOUT_MAX, (int32_t)ui_core_screen_timeout(),
-                     "s", screen_timeout_cb, NULL);
+    s_ctx.screen_timeout = ui_slider_create(card, NULL, "无触控熄屏", 0, SETTINGS_SCREEN_TIMEOUT_MAX,
+                                            (int32_t)ui_core_screen_timeout(), "s", screen_timeout_cb, NULL);
     /* 屏保: after the no-touch timeout above the panel shows the clock of the
      * 时钟主题 row instead of switching the screen off. */
     s_ctx.saver_sw = switch_row(card, "屏保", ui_core_saver(), saver_switch_cb, NULL);
@@ -915,7 +916,7 @@ static void haptic_motor_row_cb(lv_event_t *e)
 static lv_obj_t *s_clock_dlg;
 
 static const char *const k_clock_hint[UI_SAVER_CLOCK_COUNT] = {
-    "深色表盘 · 红色秒针",
+    "深色表盘 · 白色秒针",
     "白色表盘 · 数字刻度",
     "大号数字 · 中文日期",
 };
@@ -1398,6 +1399,18 @@ void ui_settings_sheet_detach(void)
     if (s_ctx.brightness != NULL) {
         ui_slider_destroy(s_ctx.brightness);
         s_ctx.brightness = NULL;
+    }
+    if (s_ctx.screen_timeout != NULL) {
+        ui_slider_destroy(s_ctx.screen_timeout);
+        s_ctx.screen_timeout = NULL;
+    }
+    if (s_ctx.touch_volume != NULL) {
+        ui_slider_destroy(s_ctx.touch_volume);
+        s_ctx.touch_volume = NULL;
+    }
+    if (s_ctx.haptic_intensity != NULL) {
+        ui_slider_destroy(s_ctx.haptic_intensity);
+        s_ctx.haptic_intensity = NULL;
     }
     if (s_ctx.theme_btn != NULL) {
         ui_button_destroy(s_ctx.theme_btn);

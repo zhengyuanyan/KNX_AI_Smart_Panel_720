@@ -56,8 +56,8 @@
 | `components/wifi_hosted` | 协处理器电源管理（EN 开漏输出，`cp_en_set()`）、Wi-Fi STA（扫描/连接/重连/凭据 NVS）、协处理器芯片与固件信息（`wifi_hosted_cp_info`）、SDIO 断链后的恢复（`link_recovery`） |
 | `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`）、PCM 源钩子（`bt_audio_set_pcm_source()`，音乐播放时由 audio_manager 供数据） |
 | `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放（SHUTDOWN 低 = 开）、MP3 音量与触控音量**各自独立**、功放使能开关 `board_es8389_set_amp_enabled()`（由设置里的「静音」控制，SHUTDOWN 不再随触摸/播放反复开关；不静音时 DAC 常驻 44.1 kHz 输出静音，功放输入始终是确定电平）、空闲/触控会话 `board_es8389_touch_open/write/close()`（codec 只在第一次使用时配置一次）。音量走**感知曲线** `board_es8389_volume_db()`：0 = 静音，1..100 = -30…0 dB（约 0.3 dB/步，`ES8389_VOLUME_RANGE_DB`），用 `esp_codec_dev_set_vol_curve()` 装进编解码器，蓝牙软件增益用同一条曲线的 `board_es8389_volume_gain()`。**SHUTDOWN 引脚在 `board_es8389_init()` 的最后才配置**：先把输出锁存写成「关断」电平再打开输出驱动，引脚不会出现低电平毛刺（低 = 开功放，复位默认就是低），避免开机时把编解码器上电瞬态放大成破音 |
-| `components/touch_sound` | 触控声音：播放 `/audio/touch_click.wav`（W25Q128 上，源文件 `resources/fs/audio/touch_click.wav`，44.1 kHz/16 bit/立体声 100 ms；缺失时回退 35 ms 合成音）；功放由设置里的「静音」开关统一控制（不再随触摸开关）；只有音量存 NVS（`panel/touch_vol`，0 = 不出声，没有独立的开关）。播放任务栈在 **PSRAM**，NVS 写入另起 2.5 KB 内部 RAM 小任务（写 flash 时 cache 关闭，PSRAM 栈不能碰） |
-| `components/haptic` | 振动反馈（DRV2605，`espp/drv2605` 组件）：`haptic_init()` 清 EN、把 0x5A 挂到编解码器的 I2C 总线并探测（STATUS 的 device id 3/7；没有芯片只打日志，面板照常运行）、起内部 RAM 的 `haptic_nvs` 任务；`haptic_play()` 用内部触发模式播放 WAVESEQ1 里的效果（先读 GO 位 0x0C，上一段还在播就跳过，不叠加）；`haptic_set_enabled()`（振动开关，关 = EN 拉低、驱动销毁）、`haptic_set_intensity()`（振动强度 0–100，立刻改 RATEDV/CLAMPV）、`haptic_set_motor()`（ECM/LRA，换马达会重建 `espp::Drv2605`，因为 espp 把马达类型和校准配置放在 protected）、`haptic_set_effect()`（16 个带中文名的 ROM 波形）。四项存 NVS（`panel/haptic_on`/`haptic_int`/`haptic_eff`/`haptic_motor`），写入由 `haptic_nvs` 任务做（400 ms 防抖）。面板每次按下的瞬间（`ui_core.c` 的 `lvgl_touch_read_cb()`）在触控提示音之后调用 `haptic_play()` |
+| `components/touch_sound` | 触控声音：播放 `/audio/touch_click.wav`（W25Q128 上，源文件 `resources/fs/audio/touch_click.wav`，44.1 kHz/16 bit/立体声 100 ms；缺失时回退 35 ms 合成音）；功放由设置里的「静音」开关统一控制（不再随触摸开关）；只有音量存 NVS（`panel/touch_vol`，0 = 不出声，没有独立的开关）。播放任务栈在 **PSRAM**，NVS 写入另起 2 KB 内部 RAM 小任务（写 flash 时 cache 关闭，PSRAM 栈不能碰） |
+| `components/haptic` | 振动反馈（DRV2605，`espp/drv2605` 组件）：`haptic_init()` 清 EN、把 0x5A 挂到编解码器的 I2C 总线并探测（STATUS 的 device id 3/7；没有芯片只打日志，面板照常运行）、起内部 RAM 的 2 KB `haptic_nvs` 任务；`haptic_play()` 用内部触发模式播放 WAVESEQ1 里的效果（先读 GO 位 0x0C，上一段还在播就跳过，不叠加）；`haptic_set_enabled()`（振动开关，关 = EN 拉低、驱动销毁）、`haptic_set_intensity()`（振动强度 0–100，立刻改 RATEDV/CLAMPV）、`haptic_set_motor()`（ECM/LRA，换马达会重建 `espp::Drv2605`，因为 espp 把马达类型和校准配置放在 protected）、`haptic_set_effect()`（16 个带中文名的 ROM 波形）。四项存 NVS（`panel/haptic_on`/`haptic_int`/`haptic_eff`/`haptic_motor`），写入由 `haptic_nvs` 任务做（400 ms 防抖）。面板每次按下的瞬间（`ui_core.c` 的 `lvgl_touch_read_cb()`）在触控提示音之后调用 `haptic_play()` |
 | `components/sd_card` | SD 卡（**SDMMC slot 0、4 位**，按 IDF 官方 `sd_card` 示例：`SDMMC_HOST_DEFAULT()` + `SDMMC_SLOT_CONFIG_DEFAULT()` + `esp_vfs_fat_sdmmc_mount()`，UTF-8 文件名，挂载点 `/sdcard`）：上电/断电顺序（LDO_VO4 + GPIO46 MOSFET）、信号线拉低、CD 检测；容量与剩余空间用 `esp_vfs_fat_info()`；`sdmmc_host_init()` 是单例（协处理器可能已经建过控制器），卸载时只摘掉 slot 0（`sdmmc_host_deinit_slot(0)`），**不会 deinit 整个控制器**（那会把 slot 1 的 SDIO 链路一起拆掉）；挂载失败 15 s 重试、每次插入最多 3 次（`SD_CARD_MAX_ATTEMPTS`），之后卡槽保持断电直到拔插或点「文件夹」；**`sd_card_format()`** 用官方的 `esp_vfs_fat_sdcard_format()` 重建 FAT（FAT 坏到挂不上时走 `esp_vfs_fat_sdmmc_mount(format_if_mount_failed=true)` 官方路径），不再自己写分区表/FAT |
 | `components/audio_manager` | 输出路由（本机 ES8389 / 蓝牙 A2DP）：单声道↔立体声、重采样到 44.1 kHz（蓝牙）、PSRAM 64 KB 环形缓冲给 A2DP 数据回调、音量（本机 = 寄存器，蓝牙 = 软件增益；存 NVS `panel/music_vol`，重启后恢复）、「静音」功放使能（存 NVS `panel/amp_mute`）；两项的 NVS 写入都由内部 RAM 的 `audio_nvs` 任务做（400 ms 合并，滑块拖动只写一次）——界面回调跑在 PSRAM 栈的 LVGL 任务里，直接写 flash 会触发 `esp_task_stack_is_sane_cache_disabled()` 断言重启 |
 | `components/mp3_player` | SD 卡 MP3 播放（含 `CMD_FORMAT`：在播放任务里格式化卡后自动重新挂载并重扫）：扫描 `/sdcard/mp3` 与 `/sdcard`、ID3v2/ID3v1 标题与歌手、时长估算；**解码播放用官方 `espressif/esp_audio_simple_player`（ESP-GMF，ESP-ADF v3 的播放引擎）**：`file:///sdcard/...mp3` URI → 文件 IO → `aud_dec`（MP3）→ 重采样/声道转换到 44.1 kHz 立体声 16 bit → PCM 回调写 `audio_manager`；上一首/下一首/暂停/继续/跳转/音量，状态经 `UI_EVENT_MUSIC` 通知界面；任务与缓冲在 PSRAM |
@@ -85,7 +85,7 @@
 7. `wifi_hosted_init()` 只把协处理器 EN 拉低（断电）；`radio_restore_task` 2 s 后按 NVS 里保存的开关状态启动 Wi-Fi / 蓝牙
 8. `weather_service_start()` 起 `weather` 任务（PSRAM 栈）：等 Wi-Fi 连上 → SNTP 对时 → 请求 Open-Meteo（见第 6 节）
 9. `audio_manager_init()`（读 NVS 的静音 / 音乐音量 → ES8389 + PSRAM 缓冲，起内部 RAM 的 `audio_nvs` 任务）→ `touch_sound_init()`（读 NVS 开关/音量，起 `touch_sound` 任务）
-   → `haptic_init()`（读 NVS 的振动开关/强度/效果/电机，把 DRV2605 挂到编解码器的 I2C 总线并配置，起内部 RAM 的 `haptic_nvs` 任务）
+   → `haptic_init()`（读 NVS 的振动开关/强度/效果/电机，把 DRV2605 挂到编解码器的 I2C 总线并配置，起内部 RAM 的 2 KB `haptic_nvs` 任务）
    → `mp3_player_start()`（挂 SD 卡探测、起 `mp3_player` 任务，PSRAM 栈）
 10. 等首帧渲染后打开背光（80%）→ `ota_service_confirm_boot()`（确认 A/B 升级后的新镜像，普通启动是空操作，见第 12 节），
     打印 `Phase 3 boot complete, fw=..., heap: internal ... / PSRAM ...`
@@ -352,19 +352,19 @@
 | `mp3_player`（优先级 4，低于 LVGL 任务） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`；SD 卡探测/挂载、命令队列（播放/暂停/上一首/下一首/跳转/重扫）、轮询 GMF 播放器状态 |
 | `mp3_player` 里的 GMF 管线任务（优先级 4） | 12 KB，**PSRAM** | `esp_audio_simple_player_new()` 创建（`task_stack_in_ext`）；跑 `io_file → aud_dec → aud_rate_cvt → aud_ch_cvt`，PCM 回调里写 `audio_manager`（I2S 阻塞写给出实时节拍） |
 | `touch_snd`（优先级 4） | 4 KB，**PSRAM** | `xTaskCreateWithCaps()`；播触控提示音（`board_es8389_touch_open/write`，DAC 会话保持打开，功放只跟设置里的「静音」开关走，不再按每次点击开关） |
-| `touch_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做触控音量的 NVS 写入（内部 RAM 栈才能碰 flash） |
-| `audio_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做静音开关 / 音乐音量的 NVS 写入（同上；400 ms 防抖，滑块拖动只写一次） |
-| `haptic_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做振动开关 / 强度 / 效果 / 电机的 NVS 写入（同上；400 ms 防抖，拖滑块只写一次）。振动本身不占任务：`haptic_play()` 只是在 LVGL 任务里发一次 I2C（先读 GO 位，再写 GO = 1） |
+| `touch_nvs`（优先级 3） | 2 KB，内部 RAM | 只做触控音量的 NVS 写入（内部 RAM 栈才能碰 flash） |
+| `audio_nvs`（优先级 3） | 2 KB，内部 RAM | 只做静音开关 / 音乐音量的 NVS 写入（同上；400 ms 防抖，滑块拖动只写一次） |
+| `haptic_nvs`（优先级 3） | 2 KB，内部 RAM | 只做振动开关 / 强度 / 效果 / 电机的 NVS 写入（同上；400 ms 防抖，拖滑块只写一次）。振动本身不占任务：`haptic_play()` 只是在 LVGL 任务里发一次 I2C（先读 GO 位，再写 GO = 1） |
 | `panel_log`（优先级 2） | 6 KB，**PSRAM** | `xTaskCreateWithCaps()`；每 500 ms 把 PSRAM 环形缓冲里的日志追加写入 `/sdcard/log/panel_N.log`（写卡不关 flash cache，PSRAM 栈安全） |
-| `panel_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做本地/串口日志开关的 NVS 写入（写 flash 关 cache，PSRAM 栈不能碰） |
-| `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off`（无触控熄屏时间）、`panel/scr_on`（亮屏/灭屏）与 `panel/scr_sv`（屏保开关）的 NVS 写入（`xTaskNotifyGive` 唤醒） |
-| `saver_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做屏保时钟主题 `panel/clk_thm` 的 NVS 写入（`ui_screensaver_clock_set()` 跑在 LVGL 任务里，PSRAM 栈不能碰 flash） |
-| `theme_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做「界面主题」的 NVS 写入（`ui_theme_set_mode()` 跑在 LVGL 任务里，PSRAM 栈不能碰 flash） |
+| `panel_nvs`（优先级 2） | 2 KB，内部 RAM | 只做本地/串口日志开关的 NVS 写入（写 flash 关 cache，PSRAM 栈不能碰） |
+| `ui_nvs` | 2 KB，内部 RAM | 代理 `panel/scr_off`（无触控熄屏时间）、`panel/scr_on`（亮屏/灭屏）与 `panel/scr_sv`（屏保开关）的 NVS 写入（`xTaskNotifyGive` 唤醒） |
+| `saver_nvs`（优先级 2） | 2 KB，内部 RAM | 只做屏保时钟主题 `panel/clk_thm` 的 NVS 写入（`ui_screensaver_clock_set()` 跑在 LVGL 任务里，PSRAM 栈不能碰 flash） |
+| `theme_nvs`（优先级 2） | 2 KB，内部 RAM | 只做「界面主题」的 NVS 写入（`ui_theme_set_mode()` 跑在 LVGL 任务里，PSRAM 栈不能碰 flash） |
 | `knx_flash` | 4 KB，内部 RAM | 代理 `/littlefs/knx_eeprom.bin` 读写，4 KB 内部缓冲分块拷贝 |
 | `ota`（优先级 4） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`，固件升级的读文件 / 写协处理器线程（见第 12 节）；退出用 `vTaskDeleteWithCaps()` |
 | `ota_flash`（优先级 4） | 4 KB，内部 RAM | 只在升级面板镜像时临时创建，代理 `esp_ota_begin/write/end/set_boot_partition`（写 flash 关 cache，PSRAM 栈不能碰），4 KB 内部读缓冲 |
 | `wifi_scan`（优先级 4） | 4 KB，**PSRAM** | `xTaskCreateWithCaps()`；`wifi_hosted_wifi_scan()` 扫描 AP，只做无线操作、不碰主 flash |
-| `net_job` / `radio_restore` / `link_recovery` / `knx_link` / `touch_poll` / `knx_selftest` | 内部 RAM | Wi-Fi / 蓝牙开关动作、开机恢复、UI↔KNX 状态桥、触摸轮询、KNX 自检（`knx_selftest` 读 KNX 存储、`link_recovery` 会重写协处理器 NVS，都必须用内部 RAM 栈） |
+| `net_job` / `radio_restore` / `link_recovery` / `knx_link` / `touch_poll` / `knx_selftest` | 内部 RAM | Wi-Fi / 蓝牙开关动作、开机恢复、UI↔KNX 状态桥、触摸轮询、KNX 自检（`knx_selftest` 读 KNX 存储、`link_recovery` 会重写协处理器 NVS，都必须用内部 RAM 栈）；`knx_link` 和 `touch_poll` 的栈是 2 KB（实测峰值只用 0.8 KB / 0.4 KB） |
 
 **开机阶段的任务栈不要搬 PSRAM**：实测把 `touch_poll`（3 KB）和 `knx_link`（3 KB）的栈放到 PSRAM 后，
 约 20% 的开机会在**首次 PPA 刷屏**时 panic（`Guru Meditation … Load access fault`，栈回溯落在
@@ -402,8 +402,12 @@ FreeRTOS 统计字段（每个 TCB 约 12 B）、栈大小缓存（PSRAM）和�
 
 | 时刻 | 内部 RAM 空闲 | PSRAM 空闲 |
 | :--- | ---: | ---: |
-| `heap: internal ...`（启动末尾，`Phase 3 boot complete` 之后） | 232 KB（最大连续块 192 KB）；L2 cache 128 KB 时是 ≈ 300 KB | 30.54 MB |
-| `heap after radios`（Wi-Fi + Bluedroid 起来后） | 127–153 KB（最大连续块 88–113 KB）；128 KB 时是 ≈ 195–240 KB | 30.47 MB |
+| `heap: internal ...`（启动末尾，`Phase 3 boot complete` 之后） | 262 KB（最大连续块 220 KB）；L2 cache 128 KB 时是 ≈ 300 KB | 30.50 MB |
+| `heap after radios`（Wi-Fi + Bluedroid 起来后） | 190–200 KB（最大连续块 116–129 KB）；128 KB cache 时是 ≈ 195–240 KB | 30.42 MB |
+
+（省内部 RAM 的几处配置见下面的「内部 RAM 优化」：`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096`、
+`CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST`、设备模型表放 PSRAM、NVS 小任务 2 KB。相比优化前，开机内部 RAM 空闲
+232 KB → 262 KB，Wi-Fi/蓝牙起来后 151 KB → 197 KB。）
 
 （加入 ES8389 + 蓝牙 A2DP PCM 缓冲 + MP3 解码器后，内部 RAM 比上一版少约 10 KB：
 MP3 解码器实例在内部 RAM，其余音频缓冲（转换、环形、PCM、曲目表）都在 PSRAM。）
@@ -415,7 +419,46 @@ TLS 会话还会临时占用约 50 KB 内部 RAM，请求结束即释放。）
 PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆（控件/样式/绘制层，`lv_mem_psram.c`）、
 提示音 64 KB、两个任务栈 20 KB、字形位图缓存。LVGL 的内存走自定义分配器（PSRAM），
 内部 RAM 只留 DMA 用的小块；LVGL 的堆、两块 48 行 draw buffer（各 69 KB）和 32 KB 任务栈都在 PSRAM。
-普通 `malloc` 仍受 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384` 影响小于 16 KB 的落在内部 RAM。
+普通 `malloc` 受 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096` 影响：只有小于 4 KB 的才落在内部 RAM。
+
+### 内部 RAM 优化（`sdkconfig.defaults` + 代码）
+
+内部 RAM（768 KB）先不够用的是任务栈和驱动缓冲，PSRAM 还有 30 MB 空闲，所以能搬的都搬：
+
+| 优化 | 省出 | 说明 |
+| :--- | ---: | :--- |
+| `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 16384 → 4096 | ≈ 20 KB（开机） | 4–16 KB 的普通 `malloc` / `calloc`（lwIP、Bluedroid、esp-hosted 的缓冲）改从 PSRAM 分配；DMA 缓冲都走 `heap_caps_*(MALLOC_CAP_DMA)`，不受影响 |
+| `CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y` | ≈ 10–20 KB（蓝牙起来后） | Bluedroid 的缓冲优先从 PSRAM 分配，内部 RAM 不够时自动回退 |
+| 设备模型表放 PSRAM（`device_model.c`） | 17 KB | `s_rooms` / `s_devices` / `s_fields`（16 + 48 + 160 项）从 `.bss` 改成 `device_model_init()` 里一次性 `heap_caps_calloc(MALLOC_CAP_SPIRAM)` 的指针，只在任务上下文访问，不进 ISR；表是静态容量，不随使用增长（无泄漏） |
+| NVS 代理小任务 2.5 KB → 2 KB（`ui_nvs` / `saver_nvs` / `theme_nvs` / `panel_nvs` / `touch_nvs` / `audio_nvs` / `haptic_nvs`） | 3.5 KB | 实测峰值只用 0.35 KB，2 KB 留 4 倍余量 |
+| `knx_link` / `touch_poll` 3 KB → 2 KB | 2 KB | 峰值 0.8 KB / 0.4 KB；栈仍在内部 RAM（见上文 PPA 中断的坑） |
+| `CONFIG_ESP_TIMER_TASK_STACK_SIZE` 3584 → 2560 | 1 KB | esp_timer 只跑 `lvgl_tick_cb`（一个整数自增），实测只用 336 B |
+| 屏保刻度点池 `SAVER_TICK_POOL` 128 → 80 | 0.75 KB | 深色表盘 60 根 + 白色表盘 72 根，128 是浪费 |
+
+没动的（受硬件/LVGL 限制）：`swdraw`（LVGL 软件绘制线程）32 KB 内部栈 —— ThorVG 打开时 LVGL 编译期要求
+`CONFIG_LV_DRAW_THREAD_STACK_SIZE >= 32768`（`lv_conf_internal.h` 的 `#error`）；Bluedroid / esp-hosted 自己的
+任务栈（`BTU_TASK` `BTC_TASK` `hciT` `eh_rpc_*` `sdio_*`，共约 40 KB）由组件创建，没有 Kconfig 可调。
+`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` 故意没开：它会把 Wi-Fi TX 缓冲强制改成静态内部 RAM 版本
+（`ESP_WIFI_STATIC_TX_BUFFER_NUM=16`，约 25 KB 内部 RAM），反而更费内部 RAM。
+
+### 内存泄漏检查（`ui_settings_sheet` / `ui_dialog` / `ui_popup` / `ui_nav`）
+
+这些控件的 C 结构体是 `calloc` 出来的（几十字节，落在内部 RAM），LVGL 对象本身在 PSRAM 堆，所以
+「删了 LVGL 对象但没 `free` 结构体」这类泄漏不会在 LVGL 堆上看出来。实测（每次 `ui_nav_goto("home")`
+重建首页，内部 RAM 空闲掉 168 B）定位到三处，已修：
+
+* `ui_settings_sheet_detach()` 只销毁了亮度滑块和两个按钮，**「无触控熄屏」「触控音量」「振动强度」三个
+  `ui_slider_t` 从没被销毁**（每次 `attach`/`detach` 漏 3 × 56 B = 168 B）——现在四个滑块都存进 `s_ctx`
+  并在 `detach` 里 `ui_slider_destroy()`；
+* `ui_dialog_create()` 的两个 `ui_button_t`、`ui_popup_create()` 的一个 `ui_button_t` 只跟着父对象被 LVGL 删掉，
+  结构体没 `free`（每个弹窗 56 × 2 / 56 B）——现在保存在结构体里，`ui_dialog_destroy()` / `ui_popup_destroy()`
+  先 `ui_button_destroy()` 再删遮罩；
+* `ui_nav.c` 的 `root_build()`（切主题重建根对象）直接 `lv_obj_delete(s_root)`，状态栏和底部导航栏的
+  `ui_status_bar_t` / `ui_navigation_t` 结构体没释放——现在先 `ui_status_bar_destroy()` / `ui_navigation_destroy()`。
+
+回归方法：在任意内部 RAM 任务里循环 `ui_core_lock(); ui_nav_goto("home", NULL); ui_core_unlock();`
+并比较 `heap_caps_get_free_size(MALLOC_CAP_INTERNAL)`，现在每轮 ±16 B（分配器碎片噪声），不再单调下降。
+屏保（`saver_show()` / `saver_hide()` 各 40 轮）与弹窗（dialog / popup 各 40 轮）实测都是 0 字节。
 
 ### 渲染性能（滚动流畅度）
 

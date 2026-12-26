@@ -22,7 +22,7 @@ static const char *TAG = "haptic";
 #define NVS_KEY_INT    "haptic_int"
 #define NVS_KEY_EFF    "haptic_eff"
 #define NVS_KEY_MOTOR  "haptic_motor"
-#define NVS_STACK      2560 /* internal RAM */
+#define NVS_STACK      2048 /* internal RAM */
 #define SAVE_DELAY_MS  400
 #define NOTIFY_SAVE    0x01
 #define I2C_TIMEOUT_MS 100

@@ -23,7 +23,7 @@ static const char *TAG = "audio_manager";
  * own tiny internal RAM task: the LVGL task (whose stack is in PSRAM) calls
  * audio_manager_set_muted() / audio_manager_set_volume() from the settings and
  * music card callbacks and must not touch the flash itself. */
-#define AM_NVS_STACK  2560
+#define AM_NVS_STACK  2048
 #define AM_NVS_PRIO   3
 #define AM_NOTIFY_SAVE BIT0
 #define AM_SAVE_DELAY_MS 400 /* coalesce a slider drag into one write */

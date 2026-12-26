@@ -26,6 +26,17 @@ CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_FREERTOS_HZ=1000
 
+
+# Internal SRAM is what runs out first (768 KB total, most of it spent on task stacks
+# and driver buffers); PSRAM has 32 MB. Let the C library put everything above 4 KB
+# into PSRAM and let Bluedroid allocate from PSRAM first (the Wi-Fi/lwIP
+# option CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP is deliberately off: it forces the
+# Wi-Fi TX buffers to static internal RAM ones).
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y
+# esp_timer only runs lvgl_tick_cb (an integer increment): measured 336 B of 3584 B.
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560
+
 # USB1 (GPIO24/25) is connected to the ESP32-P4 USB Serial/JTAG controller,
 # used for both flashing and serial log output.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y

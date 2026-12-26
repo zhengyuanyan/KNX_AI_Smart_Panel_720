@@ -26,7 +26,7 @@ static const char *TAG = "panel_log";
 #define MAX_FILE_SIZE (1024 * 1024)   /* rotate after 1 MB */
 #define MAX_FILES     8               /* panel_1.log .. panel_8.log, reused */
 #define WRITER_STACK  (6 * 1024)      /* PSRAM */
-#define NVS_STACK     2560            /* internal RAM */
+#define NVS_STACK     2048            /* internal RAM */
 #define WRITER_PRIO   2
 #define FLUSH_MS      500
 #define WRITE_PER_RUN 4096            /* bytes handed to the card per cycle */

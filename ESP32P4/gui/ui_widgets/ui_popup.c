@@ -9,6 +9,7 @@ struct ui_popup {
     lv_obj_t *card;
     lv_obj_t *title;
     lv_obj_t *message;
+    ui_button_t *ok_btn; /* destroyed with the popup, its struct is heap allocated */
     lv_timer_t *timer;
 };
 
@@ -90,7 +91,7 @@ ui_popup_t *ui_popup_create(const char *title, const char *message)
         lv_label_set_long_mode(popup->message, LV_LABEL_LONG_MODE_WRAP);
         lv_label_set_text(popup->message, message != NULL ? message : "");
     }
-    ui_button_create(popup->card, NULL, "确定", UI_BUTTON_STYLE_PRIMARY, popup_button_cb, popup);
+    popup->ok_btn = ui_button_create(popup->card, NULL, "确定", UI_BUTTON_STYLE_PRIMARY, popup_button_cb, popup);
     return popup;
 }
 
@@ -141,8 +142,13 @@ void ui_popup_destroy(ui_popup_t *popup)
         lv_timer_delete(popup->timer);
         popup->timer = NULL;
     }
+    if (popup->ok_btn != NULL) {
+        ui_button_destroy(popup->ok_btn);
+        popup->ok_btn = NULL;
+    }
     if (popup->backdrop != NULL) {
         lv_obj_delete(popup->backdrop);
+        popup->backdrop = NULL;
     }
     free(popup);
 }

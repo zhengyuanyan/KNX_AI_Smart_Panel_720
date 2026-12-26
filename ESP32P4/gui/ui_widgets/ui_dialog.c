@@ -9,6 +9,8 @@ struct ui_dialog {
     lv_obj_t *card;
     lv_obj_t *title;
     lv_obj_t *message;
+    ui_button_t *cancel_btn;  /* destroyed with the dialog, their structs are heap allocated */
+    ui_button_t *confirm_btn;
     ui_dialog_cb_t cb;
     void *user_data;
 };
@@ -117,10 +119,10 @@ ui_dialog_t *ui_dialog_create(const char *title, const char *message,
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_scrollable(row, false);
 
-    ui_button_create(row, NULL, cancel_text != NULL ? cancel_text : "取消", UI_BUTTON_STYLE_SECONDARY,
-                     dialog_cancel_cb, dialog);
-    ui_button_create(row, NULL, confirm_text != NULL ? confirm_text : "确定", UI_BUTTON_STYLE_PRIMARY,
-                     dialog_confirm_cb, dialog);
+    dialog->cancel_btn = ui_button_create(row, NULL, cancel_text != NULL ? cancel_text : "取消",
+                                          UI_BUTTON_STYLE_SECONDARY, dialog_cancel_cb, dialog);
+    dialog->confirm_btn = ui_button_create(row, NULL, confirm_text != NULL ? confirm_text : "确定",
+                                           UI_BUTTON_STYLE_PRIMARY, dialog_confirm_cb, dialog);
     return dialog;
 }
 
@@ -134,8 +136,17 @@ void ui_dialog_destroy(ui_dialog_t *dialog)
     if (dialog == NULL) {
         return;
     }
+    if (dialog->cancel_btn != NULL) {
+        ui_button_destroy(dialog->cancel_btn);
+        dialog->cancel_btn = NULL;
+    }
+    if (dialog->confirm_btn != NULL) {
+        ui_button_destroy(dialog->confirm_btn);
+        dialog->confirm_btn = NULL;
+    }
     if (dialog->backdrop != NULL) {
         lv_obj_delete(dialog->backdrop);
+        dialog->backdrop = NULL;
     }
     free(dialog);
 }

@@ -352,7 +352,7 @@ esp_err_t board_touch_init(void)
     touch_set_state(s_last_x, s_last_y, false, 0);
     s_available = true;
 
-    BaseType_t ok = xTaskCreate(touch_poll_task, "touch_poll", 3072, NULL, 5, NULL);
+    BaseType_t ok = xTaskCreate(touch_poll_task, "touch_poll", 2048, NULL, 5, NULL);
     if (ok != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
