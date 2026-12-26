@@ -148,7 +148,11 @@
   * 外观：深色/浅色主题（默认深色，存 NVS `panel/theme`，重启后保持上次的选择；开机在
     `ui_theme_init()` 里先读出来再套配色，界面从第一帧就是上次的主题）；浅色主题背光按 55% 驱动。
   * 屏幕：亮度滑块（默认 80%）、无触控熄屏时间（默认 60 s，最大 3600 s，存 NVS `panel/scr_off`）、
-    屏幕开关、整机屏锁开关、接近感应开关（后三项是 ETS 参数）。
+    **亮屏/灭屏**开关（KNX 对象 `Screen_on_off`）、整机屏锁开关、接近感应开关（后三项是 ETS 参数）。
+    **亮屏**=一直亮着、不看无触控熄屏时间（熄灭中的屏幕会立刻点亮），**灭屏**=交给无触控熄屏时间管
+    （超时后熄灭，触摸再点亮）；写这个对象走 `dm_system_write()`，`ui_pages.c` 的 `system_event_handler()`
+    收到 `UI_EVENT_SYSTEM_VALUE` 后调 `ui_core_screen_always_on_set()`，开关本身不做别的事，所以 ETS 总线
+    写 1/0 和面板上的开关效果一样；开机时该对象还没有值，默认按灭屏（时间到就熄屏）。
   * 触控感知（独立卡片 `build_touch()`）：**静音（关闭功放）**开关（`audio_manager_set_muted()`，控制 TC8002D 的
     SHUTDOWN 使能，存 NVS `panel/amp_mute`；打开后本机喇叭全部静音，播放照常继续；NVS 写入由内部 RAM 的
     `audio_nvs` 任务异步做，界面任务（PSRAM 栈）里不会碰 flash）+ **触控音量**滑块（默认 60%，存 NVS

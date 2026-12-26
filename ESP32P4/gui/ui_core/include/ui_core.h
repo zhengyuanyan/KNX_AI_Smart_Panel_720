@@ -34,6 +34,12 @@ void ui_core_backlight_refresh(void);
 void ui_core_screen_timeout_set(uint16_t seconds);
 uint16_t ui_core_screen_timeout(void);
 
+/* 亮屏/灭屏 (KNX object Screen_on_off): when set, the screen is kept on and the
+ * no-touch timeout above is ignored (and a blanked screen wakes up); when
+ * cleared the timeout applies again. */
+void ui_core_screen_always_on_set(bool on);
+bool ui_core_screen_always_on(void);
+
 /* True when the stack of the LVGL task lives in PSRAM (see ui_core_init()). */
 bool ui_core_lvgl_stack_in_psram(void);
 

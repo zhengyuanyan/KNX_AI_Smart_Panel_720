@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "lvgl.h"
 #include "ui_nav.h"
+#include "ui_core.h"
 #include "ui_navigation.h"
 #include "ui_event.h"
 #include "device_model.h"
@@ -85,9 +86,15 @@ static void update_clock(void)
 static void system_event_handler(const ui_event_t *evt, void *user_data)
 {
     (void)user_data;
-    if (evt != NULL && evt->type == UI_EVENT_SYSTEM_VALUE &&
-        (evt->id == DM_SYS_TIME || evt->id == DM_SYS_DATE)) {
+    if (evt == NULL || evt->type != UI_EVENT_SYSTEM_VALUE) {
+        return;
+    }
+    if (evt->id == DM_SYS_TIME || evt->id == DM_SYS_DATE) {
         update_clock();
+    } else if (evt->id == DM_SYS_SCREEN_ON) {
+        /* 亮屏/灭屏: 亮屏 keeps the panel lit, 灭屏 hands it back to the
+         * no-touch timeout (ui_core's screen_idle_cb). */
+        ui_core_screen_always_on_set(evt->value != 0);
     }
 }
 
@@ -184,6 +191,13 @@ esp_err_t ui_pages_init(void)
 
     ui_event_subscribe(UI_EVENT_SYSTEM_VALUE, system_event_handler, NULL);
     update_clock();
+    /* The KNX object 亮屏/灭屏 has no value until ETS or the settings switch
+     * writes it: default is 灭屏 (the no-touch timeout applies). */
+    knx_value_t screen_on;
+    memset(&screen_on, 0, sizeof(screen_on));
+    if (dm_system_value(DM_SYS_SCREEN_ON, &screen_on)) {
+        ui_core_screen_always_on_set(screen_on.v.boolean);
+    }
     if (!s_task_started) {
         s_task_started = true;
         xTaskCreate(knx_link_task, "knx_link", 3072, NULL, 2, NULL);

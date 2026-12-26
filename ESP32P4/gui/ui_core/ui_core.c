@@ -218,6 +218,7 @@ static void lvgl_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 static uint8_t s_backlight_percent = 80;
 static uint16_t s_screen_timeout_s = SCREEN_TIMEOUT_DEFAULT_S;
 static bool s_screen_asleep;
+static bool s_screen_always_on; /* 亮屏: the no-touch timeout is ignored */
 static bool s_timeout_dirty;
 static uint8_t s_timeout_dirty_polls;
 static lv_timer_t *s_idle_timer;
@@ -314,6 +315,21 @@ uint16_t ui_core_screen_timeout(void)
     return s_screen_timeout_s;
 }
 
+void ui_core_screen_always_on_set(bool on)
+{
+    s_screen_always_on = on;
+    if (on && s_screen_asleep) {
+        s_screen_asleep = false;
+        backlight_apply();
+    }
+    ESP_LOGI(TAG, "screen mode: %s", on ? "亮屏 (no-touch timeout ignored)" : "灭屏 (no-touch timeout applies)");
+}
+
+bool ui_core_screen_always_on(void)
+{
+    return s_screen_always_on;
+}
+
 bool ui_core_lvgl_stack_in_psram(void)
 {
     return s_lvgl_stack_in_psram;
@@ -336,17 +352,28 @@ static void screen_idle_cb(lv_timer_t *timer)
     if (disp == NULL) {
         return;
     }
+    if (s_screen_always_on) {
+        /* 亮屏: the panel stays lit whatever the no-touch timeout says. */
+        if (s_screen_asleep) {
+            s_screen_asleep = false;
+            backlight_apply();
+            ESP_LOGI(TAG, "screen on (亮屏)");
+        }
+        return;
+    }
     uint32_t inactive = lv_display_get_inactive_time(disp);
     if (s_screen_asleep) {
         if (inactive < (uint32_t)SCREEN_IDLE_POLL_MS * 2U) {
             s_screen_asleep = false;
             backlight_apply();
+            ESP_LOGI(TAG, "screen on (touch)");
         }
         return;
     }
     if (s_screen_timeout_s > 0 && inactive >= (uint32_t)s_screen_timeout_s * 1000U) {
         s_screen_asleep = true;
         board_fl7702ni_backlight_set(0);
+        ESP_LOGI(TAG, "screen off: %u s without touch", (unsigned)s_screen_timeout_s);
     }
 }
 

@@ -664,7 +664,9 @@ static void build_screen(lv_obj_t *root)
                      "s", screen_timeout_cb, NULL);
     if (has_on) {
         const dm_system_field_t *f = dm_system_get_by_id(DM_SYS_SCREEN_ON);
-        bool on = true;
+        /* No value from the bus / ETS yet: show what the panel is doing
+         * (灭屏, i.e. the no-touch timeout is in charge). */
+        bool on = ui_core_screen_always_on();
         if (dm_system_value(DM_SYS_SCREEN_ON, &v)) {
             on = v.v.boolean;
         }
