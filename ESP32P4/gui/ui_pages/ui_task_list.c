@@ -43,9 +43,11 @@
 #include "ui_pages_common.h"
 #include "ui_task_list.h"
 
-#define TL_MAX_TASKS  40 /* tasks read per sample */
-#define TL_MAX_ROWS   48 /* rows per group the dialog can hold, exited tasks keep theirs */
-#define TL_MAX_STACK_CACHE 64 /* distinct task names whose stack size is cached */
+static const char *TAG = "ui_task_list";
+
+#define TL_MAX_TASKS  72 /* tasks read per sample */
+#define TL_MAX_ROWS   72 /* rows per group the dialog can hold, exited tasks keep theirs */
+#define TL_MAX_STACK_CACHE 96 /* distinct task names whose stack size is cached */
 #define TL_GROUPS     2  /* 0 = tasks whose stack is in internal RAM, 1 = in PSRAM */
 #define TL_ROW_HEIGHT 86
 #define TL_REFRESH_MS 1000
@@ -96,6 +98,9 @@ static int group_of(const tl_task_t *t)
 static tl_ctx_t *s_ctx; /* PSRAM: only alive while the dialog is open */
 static tl_task_t *s_rows; /* PSRAM */
 static TaskStatus_t *s_status; /* PSRAM */
+/* Tasks that exist according to the last sample; bigger than the collected
+ * count only when the system outgrew TL_MAX_TASKS. */
+static int s_task_total;
 
 static const char *state_text(eTaskState state)
 {
@@ -167,8 +172,18 @@ static int collect(void)
     if (s_status == NULL || s_rows == NULL) {
         return 0;
     }
+    UBaseType_t existing = uxTaskGetNumberOfTasks();
     configRUN_TIME_COUNTER_TYPE total = 0;
     UBaseType_t n = uxTaskGetSystemState(s_status, TL_MAX_TASKS, &total);
+    s_task_total = (int)existing;
+    if (existing > n && n >= TL_MAX_TASKS) {
+        static bool s_warned;
+        if (!s_warned) {
+            s_warned = true;
+            ESP_LOGW(TAG, "only %u of %u tasks fit into the task list (raise TL_MAX_TASKS)",
+                     (unsigned)n, (unsigned)existing);
+        }
+    }
     if (total == 0) {
         total = 1;
     }
@@ -295,6 +310,17 @@ static void label_set_if_changed(lv_obj_t *label, const char *text)
     lv_label_set_text(label, text);
 }
 
+/* "37 个任务", or "72 / 80 个任务（列表已满）" when the system outgrew
+ * TL_MAX_TASKS: then the list is cut off instead of silently dropping tasks. */
+static void task_count_text(int count, char *buf, size_t len)
+{
+    if (s_task_total > count) {
+        snprintf(buf, len, "%d/%.*d 个任务（列表已满）", count, 3, s_task_total);
+    } else {
+        snprintf(buf, len, "%d 个任务", count);
+    }
+}
+
 static void summary_update(int count)
 {
     uint32_t psram = 0;
@@ -306,13 +332,21 @@ static void summary_update(int count)
             internal += s_rows[i].stack;
         }
     }
-    char buf[128];
-    snprintf(buf, sizeof(buf),
-             "%d 个任务 · 栈合计 %u KB（PSRAM %u / 内部 %u KB）· 内部 RAM 剩余 %u KB",
-             count, (unsigned)((psram + internal) / 1024), (unsigned)(psram / 1024),
+    char buf[160];
+    char head[56];
+    task_count_text(count, head, sizeof(head));
+    snprintf(buf, sizeof(buf), "%.40s · 栈合计 %u KB（PSRAM %u / 内部 %u KB）· 内部 RAM 剩余 %u KB", head,
+             (unsigned)((psram + internal) / 1024), (unsigned)(psram / 1024),
              (unsigned)(internal / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024));
     label_set_if_changed(s_ctx->summary, buf);
+}
+
+/* ESP-GMF names its worker thread "TSK_<handle>" (esp_gmf_task.c), which says
+ * nothing on screen; the raw name stays the key of the row. */
+static const char *display_name(const char *name)
+{
+    return (name != NULL && strncmp(name, "TSK_0x", 6) == 0) ? "GMF 音频管线" : name;
 }
 
 /* Appends one row at the end of the list of `group`; the row position is also
@@ -368,7 +402,7 @@ static bool add_row(int group, const tl_task_t *t)
         if (name != NULL) {
             lv_obj_set_style_text_color(name, th->color.text, 0);
             lv_obj_set_style_text_font(name, th->font.body, 0);
-            lv_label_set_text(name, t->name);
+            lv_label_set_text(name, display_name(t->name));
         }
         lv_obj_t *detail = lv_label_create(col);
         if (detail != NULL) {
@@ -676,5 +710,7 @@ void ui_task_list_summary(char *buf, size_t len)
             internal += s_rows[i].stack;
         }
     }
-    snprintf(buf, len, "%d 个任务 · 内部 %u KB · 点此查看 ›", count, (unsigned)(internal / 1024));
+    char head[56];
+    task_count_text(count, head, sizeof(head));
+    snprintf(buf, len, "%.40s · 内部 %u KB · 点此查看 ›", head, (unsigned)(internal / 1024));
 }
