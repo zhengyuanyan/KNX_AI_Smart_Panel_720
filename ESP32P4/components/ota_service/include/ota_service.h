@@ -19,9 +19,10 @@
  *                         reboots, the panel reboots as well to bring the link
  *                         up cleanly.
  *
- * The flash is written from a worker task with an internal RAM stack and an
- * internal RAM buffer: the UI task runs from a PSRAM stack, and a flash write
- * disables the cache (PSRAM included).
+ * The worker task runs from a PSRAM stack (like the LVGL / KNX tasks): it only
+ * reads the SD card and streams over SDIO. The panel image is handed to a
+ * small internal-RAM helper task for the esp_ota_*() calls, because writing the
+ * internal flash disables the cache and with it the whole PSRAM.
  */
 #pragma once
 

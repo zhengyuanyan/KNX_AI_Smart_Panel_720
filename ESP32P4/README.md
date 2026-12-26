@@ -545,9 +545,15 @@ I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB fre
 `merged-binary.bin`**（后者带 bootloader + 分区表，是串口烧写用的）。协处理器升级前必须先让协处理器
 上电（开 Wi-Fi 或蓝牙），否则 `esp_hosted_cp_ota_begin()` 会失败并提示「协处理器无响应」。
 
-`ota` 任务用内部 RAM 栈和内部 RAM 读缓冲（`esp_ota_write()` 期间 cache 关闭，PSRAM 不可用）；写 flash
-期间 PPA 取不到 PSRAM，正在进行的刷新会丢，所以 `ota_task` 起来后先等 `OTA_UI_SETTLE_MS`（300 ms）
-让进度弹窗画完再开始擦写，`ui_ota.c` 的 `build()` 每次换页也会整层 `lv_obj_invalidate()` 重画。
+任务放在 PSRAM（和 `lvgl` / `knx_stack` 一样，省内部 RAM）：`xTaskCreateWithCaps` 建的 `ota` 任务只读
+SD 卡、走 SDIO 发协处理器分片，全程不碰内部 flash，所以栈和协处理器路径的读缓冲（`eh_rpc_blob_take()`
+会拷一份）都在 PSRAM。**只有面板镜像的写 flash 走一个内部 RAM 的小任务 `ota_flash`（4 KB 栈 + 4 KB 内部
+RAM 读缓冲）**：`esp_ota_begin/write/end/set_boot_partition` 会关 flash cache，这时整片 PSRAM 都不可访问，
+PSRAM 栈的任务调用它必触发 `esp_task_stack_is_sane_cache_disabled()` 断言，而且要写给 flash 驱动的指针
+本身也得在内部 RAM。两个任务退出时都会打栈水位（实测 `ota` 用 ~1.2 KB、`ota_flash` 用 ~1.6 KB）。
+
+写 flash 期间 PPA 取不到 PSRAM，正在进行的刷新会丢，所以 `ota_task` 起来后先等 `OTA_UI_SETTLE_MS`
+（300 ms）让进度弹窗画完再开始擦写，`ui_ota.c` 的 `build()` 每次换页也会整层 `lv_obj_invalidate()` 重画。
 
 设置面板「系统信息」里新增「启动分区」一行，显示当前运行的槽（`ota_0` / `ota_1`，后面标
 「A/B 双系统」）。

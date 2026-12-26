@@ -4,6 +4,8 @@
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -18,9 +20,14 @@
 
 static const char *TAG = "ota_service";
 
-#define OTA_TASK_STACK   8192 /* internal RAM: the flash is written here */
+#define OTA_TASK_STACK   8192 /* PSRAM: file I/O and the SDIO link only */
 #define OTA_TASK_PRIO    4
-#define OTA_READ_CHUNK   4096 /* internal RAM read buffer */
+/* The panel image is written by a helper task with an internal RAM stack: the
+ * esp_ota_*() calls disable the flash cache, and PSRAM (this task's stack) is
+ * not accessible while they run. Its buffer is internal RAM for the same
+ * reason: esp_ota_write() hands the pointer straight to the flash driver. */
+#define OTA_FLASH_STACK  4096
+#define OTA_READ_CHUNK   4096
 #define OTA_REBOOT_MS    1500 /* pause after DONE so the UI can show 100 % */
 #define OTA_UI_SETTLE_MS 300  /* see the comment in ota_task() */
 
@@ -154,30 +161,140 @@ esp_err_t ota_service_check_file(ota_target_t target, const char *path, char *ve
     return ESP_OK;
 }
 
+/* ---------------- flash helper (internal RAM) ---------------- */
+
+/* esp_ota_begin/write/end/set_boot_partition run from a task whose stack is in
+ * internal RAM, requested synchronously by the PSRAM OTA task. */
+
+typedef enum {
+    OTA_FLASH_NONE = 0,
+    OTA_FLASH_BEGIN,
+    OTA_FLASH_WRITE,
+    OTA_FLASH_END,
+    OTA_FLASH_ABORT,
+    OTA_FLASH_SET_BOOT,
+} ota_flash_op_t;
+
+typedef struct {
+    ota_flash_op_t op;
+    size_t size;         /* BEGIN: image size, WRITE: byte count */
+    const uint8_t *data; /* WRITE */
+    esp_err_t result;
+} ota_flash_job_t;
+
+static TaskHandle_t s_flash_task;
+static SemaphoreHandle_t s_flash_done;
+static ota_flash_job_t s_flash_job;
+static const esp_partition_t *s_flash_part;
+static esp_ota_handle_t s_flash_handle;
+
+static void ota_flash_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        ota_flash_op_t op = s_flash_job.op;
+        if (op == OTA_FLASH_NONE) {
+            xSemaphoreGive(s_flash_done); /* answers ota_flash_stop() */
+            break;
+        }
+        esp_err_t err = ESP_OK;
+        switch (op) {
+        case OTA_FLASH_BEGIN:
+            s_flash_part = esp_ota_get_next_update_partition(NULL);
+            if (s_flash_part == NULL) {
+                err = ESP_ERR_NOT_FOUND;
+                break;
+            }
+            ESP_LOGI(TAG, "panel update: %.1f KB -> %s (0x%x)", (double)s_flash_job.size / 1024.0,
+                     s_flash_part->label, (unsigned)s_flash_part->address);
+            err = esp_ota_begin(s_flash_part, s_flash_job.size, &s_flash_handle);
+            break;
+        case OTA_FLASH_WRITE:
+            err = esp_ota_write(s_flash_handle, s_flash_job.data, s_flash_job.size);
+            break;
+        case OTA_FLASH_END:
+            err = esp_ota_end(s_flash_handle);
+            break;
+        case OTA_FLASH_ABORT:
+            esp_ota_abort(s_flash_handle);
+            break;
+        case OTA_FLASH_SET_BOOT:
+            err = esp_ota_set_boot_partition(s_flash_part);
+            if (err == ESP_OK) {
+                ESP_LOGI(TAG, "panel update written to %s, boot partition set", s_flash_part->label);
+            }
+            break;
+        default:
+            break;
+        }
+        s_flash_job.result = err;
+        xSemaphoreGive(s_flash_done);
+    }
+    ESP_LOGI(TAG, "flash task done, %u B of its stack left", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    vTaskDelete(NULL);
+}
+
+static esp_err_t ota_flash_start(void)
+{
+    if (s_flash_done == NULL) {
+        s_flash_done = xSemaphoreCreateBinary();
+        if (s_flash_done == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    if (s_flash_task == NULL &&
+        xTaskCreate(ota_flash_task, "ota_flash", OTA_FLASH_STACK, NULL, OTA_TASK_PRIO, &s_flash_task) != pdPASS) {
+        s_flash_task = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+static void ota_flash_stop(void)
+{
+    if (s_flash_task != NULL) {
+        s_flash_job.op = OTA_FLASH_NONE;
+        xTaskNotifyGive(s_flash_task);
+        xSemaphoreTake(s_flash_done, portMAX_DELAY); /* wait until it left the job loop */
+        s_flash_task = NULL;
+    }
+}
+
+static esp_err_t ota_flash_call(ota_flash_op_t op, size_t size, const uint8_t *data)
+{
+    s_flash_job.op = op;
+    s_flash_job.size = size;
+    s_flash_job.data = data;
+    s_flash_job.result = ESP_OK;
+    xTaskNotifyGive(s_flash_task);
+    xSemaphoreTake(s_flash_done, portMAX_DELAY);
+    return s_flash_job.result;
+}
+
 /* ---------------- the upgrade itself ---------------- */
 
 static esp_err_t ota_flash_p4(FILE *f, long size)
 {
-    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
-    if (part == NULL) {
-        set_failed("没有可写的 OTA 分区");
-        return ESP_FAIL;
+    esp_err_t err = ota_flash_start();
+    if (err != ESP_OK) {
+        set_failed("无法创建写 flash 的任务");
+        return err;
     }
-    ESP_LOGI(TAG, "P4 update: %.1f KB -> %s (0x%x)", (double)size / 1024.0, part->label, (unsigned)part->address);
 
-    esp_ota_handle_t handle = 0;
-    esp_err_t err = esp_ota_begin(part, (size_t)size, &handle);
+    err = ota_flash_call(OTA_FLASH_BEGIN, (size_t)size, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_ota_begin: %s", esp_err_to_name(err));
-        set_failed("无法开始写入 OTA 分区");
-        return err;
+        set_failed(err == ESP_ERR_NOT_FOUND ? "没有可写的 OTA 分区" : "无法开始写入 OTA 分区");
+        goto out;
     }
 
     uint8_t *buf = heap_caps_malloc(OTA_READ_CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (buf == NULL) {
-        esp_ota_abort(handle);
+        ota_flash_call(OTA_FLASH_ABORT, 0, NULL);
         set_failed("内存不足");
-        return ESP_ERR_NO_MEM;
+        err = ESP_ERR_NO_MEM;
+        goto out;
     }
 
     long written = 0;
@@ -186,7 +303,7 @@ static esp_err_t ota_flash_p4(FILE *f, long size)
         if (n == 0) {
             break;
         }
-        err = esp_ota_write(handle, buf, n);
+        err = ota_flash_call(OTA_FLASH_WRITE, n, buf);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "esp_ota_write: %s", esp_err_to_name(err));
             break;
@@ -196,31 +313,35 @@ static esp_err_t ota_flash_p4(FILE *f, long size)
     }
     heap_caps_free(buf);
     if (err != ESP_OK || written != size) {
-        esp_ota_abort(handle);
+        ota_flash_call(OTA_FLASH_ABORT, 0, NULL);
         set_failed("写入 OTA 分区失败");
-        return ESP_FAIL;
+        err = ESP_FAIL;
+        goto out;
     }
 
-    err = esp_ota_end(handle);
+    err = ota_flash_call(OTA_FLASH_END, 0, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_ota_end: %s", esp_err_to_name(err));
         set_failed("固件校验失败");
-        return err;
+        goto out;
     }
-    err = esp_ota_set_boot_partition(part);
+    err = ota_flash_call(OTA_FLASH_SET_BOOT, 0, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_ota_set_boot_partition: %s", esp_err_to_name(err));
         set_failed("无法设置启动分区");
-        return err;
     }
-    ESP_LOGI(TAG, "P4 update written to %s, boot partition set", part->label);
-    return ESP_OK;
+
+out:
+    ota_flash_stop();
+    return err;
 }
 
 static esp_err_t ota_flash_pico(FILE *f, long size)
 {
     /* The CP OTA RPC carries the image in chunks; the limit is the smallest
-     * hosted transport (SDIO) minus the RPC envelope. */
+     * hosted transport (SDIO) minus the RPC envelope. The chunks are copied by
+     * esp_hosted_cp_ota_write(), so the buffer can live in PSRAM (nothing here
+     * touches the internal flash). */
     size_t chunk = EH_HOST_CP_OTA_CHUNK_MAX;
     if (chunk > OTA_READ_CHUNK) {
         chunk = OTA_READ_CHUNK;
@@ -234,7 +355,10 @@ static esp_err_t ota_flash_pico(FILE *f, long size)
         return err;
     }
 
-    uint8_t *buf = heap_caps_malloc(chunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint8_t *buf = heap_caps_malloc(chunk, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buf == NULL) {
+        buf = heap_caps_malloc(chunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
     if (buf == NULL) {
         set_failed("内存不足");
         return ESP_ERR_NO_MEM;
@@ -292,7 +416,7 @@ static void ota_task(void *arg)
     if (f == NULL) {
         set_failed("无法打开固件文件");
         free(job);
-        vTaskDelete(NULL);
+        vTaskDeleteWithCaps(NULL);
         return;
     }
     fseek(f, 0, SEEK_END);
@@ -302,7 +426,7 @@ static void ota_task(void *arg)
         fclose(f);
         set_failed("固件文件是空的");
         free(job);
-        vTaskDelete(NULL);
+        vTaskDeleteWithCaps(NULL);
         return;
     }
 
@@ -315,12 +439,14 @@ static void ota_task(void *arg)
         s_busy = false;
         set_message(job->target == OTA_TARGET_PICO ? "协处理器升级完成，正在重启…" : "升级完成，正在重启…");
         ESP_LOGI(TAG, "OTA done (%s), restarting", job->target == OTA_TARGET_PICO ? "PICO" : "P4");
+        ESP_LOGI(TAG, "ota task %u B of its stack left", (unsigned)uxTaskGetStackHighWaterMark(NULL));
         free(job);
         vTaskDelay(pdMS_TO_TICKS(OTA_REBOOT_MS));
         esp_restart();
     }
+    ESP_LOGI(TAG, "ota task done, %u B of its stack left", (unsigned)uxTaskGetStackHighWaterMark(NULL));
     free(job);
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 
 esp_err_t ota_service_start(ota_target_t target, const char *path)
@@ -344,8 +470,12 @@ esp_err_t ota_service_start(ota_target_t target, const char *path)
     s_busy = true;
     set_message("准备升级…");
 
-    /* Internal RAM stack: esp_ota_write() disables the flash cache (PSRAM too). */
-    if (xTaskCreate(ota_task, "ota", OTA_TASK_STACK, job, OTA_TASK_PRIO, NULL) != pdPASS) {
+    /* PSRAM stack: the worker only reads the SD card (panel image) or streams
+     * over SDIO (co-processor image), neither of which disables the flash
+     * cache. Anything that has to touch the internal flash is done by the
+     * internal RAM helper task of ota_flash_p4(). */
+    if (xTaskCreateWithCaps(ota_task, "ota", OTA_TASK_STACK, job, OTA_TASK_PRIO, NULL,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         free(job);
         set_failed("无法创建升级任务");
         return ESP_ERR_NO_MEM;
