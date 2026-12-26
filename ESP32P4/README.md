@@ -402,12 +402,13 @@ FreeRTOS 统计字段（每个 TCB 约 12 B）、栈大小缓存（PSRAM）和�
 
 | 时刻 | 内部 RAM 空闲 | PSRAM 空闲 |
 | :--- | ---: | ---: |
-| `heap: internal ...`（启动末尾，`Phase 3 boot complete` 之后） | 262 KB（最大连续块 220 KB）；L2 cache 128 KB 时是 ≈ 300 KB | 30.50 MB |
-| `heap after radios`（Wi-Fi + Bluedroid 起来后） | 190–200 KB（最大连续块 116–129 KB）；128 KB cache 时是 ≈ 195–240 KB | 30.42 MB |
+| `heap: internal ...`（启动末尾，`Phase 3 boot complete` 之后） | 230 KB（最大连续块 188 KB）；L2 cache 128 KB 时是 ≈ 300 KB | 30.53 MB |
+| `heap after radios`（Wi-Fi + Bluedroid 起来后） | 130–163 KB（最大连续块 118–120 KB）；128 KB cache 时是 ≈ 195–240 KB | 30.46 MB |
 
-（省内部 RAM 的几处配置见下面的「内部 RAM 优化」：`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096`、
-`CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST`、设备模型表放 PSRAM、NVS 小任务 2 KB。相比优化前，开机内部 RAM 空闲
-232 KB → 262 KB，Wi-Fi/蓝牙起来后 151 KB → 197 KB。）
+（省内部 RAM 的几处配置见下面的「内部 RAM 优化」：设备模型表放 PSRAM、BT 缓冲优先 PSRAM、NVS 小任务 2 KB。
+优化前开机内部 RAM 空闲 225 KB、Wi-Fi/蓝牙起来后 127–153 KB，现在 230 KB / 130–163 KB——大头那两个
+（`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 降到 4 KB、`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP`）因为会把
+PPA/2D-DMA 的结构体顶进 PSRAM 引起刷屏 panic，见下面「试过但回退的」。）
 
 （加入 ES8389 + 蓝牙 A2DP PCM 缓冲 + MP3 解码器后，内部 RAM 比上一版少约 10 KB：
 MP3 解码器实例在内部 RAM，其余音频缓冲（转换、环形、PCM、曲目表）都在 PSRAM。）
@@ -427,7 +428,6 @@ PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆�
 
 | 优化 | 省出 | 说明 |
 | :--- | ---: | :--- |
-| `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 16384 → 4096 | ≈ 20 KB（开机） | 4–16 KB 的普通 `malloc` / `calloc`（lwIP、Bluedroid、esp-hosted 的缓冲）改从 PSRAM 分配；DMA 缓冲都走 `heap_caps_*(MALLOC_CAP_DMA)`，不受影响 |
 | `CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y` | ≈ 10–20 KB（蓝牙起来后） | Bluedroid 的缓冲优先从 PSRAM 分配，内部 RAM 不够时自动回退 |
 | 设备模型表放 PSRAM（`device_model.c`） | 17 KB | `s_rooms` / `s_devices` / `s_fields`（16 + 48 + 160 项）从 `.bss` 改成 `device_model_init()` 里一次性 `heap_caps_calloc(MALLOC_CAP_SPIRAM)` 的指针，只在任务上下文访问，不进 ISR；表是静态容量，不随使用增长（无泄漏） |
 | NVS 代理小任务 2.5 KB → 2 KB（`ui_nvs` / `saver_nvs` / `theme_nvs` / `panel_nvs` / `touch_nvs` / `audio_nvs` / `haptic_nvs`） | 3.5 KB | 实测峰值只用 0.35 KB，2 KB 留 4 倍余量 |
@@ -438,8 +438,24 @@ PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆�
 没动的（受硬件/LVGL 限制）：`swdraw`（LVGL 软件绘制线程）32 KB 内部栈 —— ThorVG 打开时 LVGL 编译期要求
 `CONFIG_LV_DRAW_THREAD_STACK_SIZE >= 32768`（`lv_conf_internal.h` 的 `#error`）；Bluedroid / esp-hosted 自己的
 任务栈（`BTU_TASK` `BTC_TASK` `hciT` `eh_rpc_*` `sdio_*`，共约 40 KB）由组件创建，没有 Kconfig 可调。
-`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` 故意没开：它会把 Wi-Fi TX 缓冲强制改成静态内部 RAM 版本
-（`ESP_WIFI_STATIC_TX_BUFFER_NUM=16`，约 25 KB 内部 RAM），反而更费内部 RAM。
+
+**试过但回退的**：`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 16384 → 4096（能再省约 20 KB 开机内部 RAM），
+试了一版后**面板在 PPA 刷屏时 panic**：
+
+```
+Guru Meditation Error: Core 0 panic'ed (Load access fault)
+MEPC : ppa_transaction_done_cb (ppa_core.c:529)   RA : _dma2d_default_rx_isr (dma2d.c:366)
+Core1 Saved PC: wait_for_flushing (lv_refr.c:1500)
+```
+
+这正是本节开头记过的那个坑的同类：PPA / 2D-DMA 驱动自己的结构体是 `MALLOC_CAP_DEFAULT` 分配的
+（`ppa_priv.h` 的 `PPA_MEM_ALLOC_CAPS`、`dma2d_priv.h` 的 `DMA2D_MEM_ALLOC_CAPS`），门槛降到 4 KB 后
+它们（或其它 `MALLOC_CAP_DEFAULT` 的驱动对象）落进了 PSRAM，而 2D-DMA 完成中断
+（`ppa_transaction_done_cb` 里读 `trans_elm->trans_desc->user_config`、`engine_base`、`client`）会在
+flash cache 被关闭的窗口里跑，一读 PSRAM 就挂。所以 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` **保持 16384**
+（小于 16 KB 的 `MALLOC_CAP_DEFAULT` 分配一律落内部 RAM）。`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` 同样**
+故意不开**：它会把 Wi-Fi TX 缓冲强制改成静态内部 RAM 版本（`ESP_WIFI_STATIC_TX_BUFFER_NUM=16`，约 25 KB），
+反而更费内部 RAM。
 
 ### 内存泄漏检查（`ui_settings_sheet` / `ui_dialog` / `ui_popup` / `ui_nav`）
 

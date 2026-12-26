@@ -28,11 +28,15 @@ CONFIG_FREERTOS_HZ=1000
 
 
 # Internal SRAM is what runs out first (768 KB total, most of it spent on task stacks
-# and driver buffers); PSRAM has 32 MB. Let the C library put everything above 4 KB
-# into PSRAM and let Bluedroid allocate from PSRAM first (the Wi-Fi/lwIP
-# option CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP is deliberately off: it forces the
-# Wi-Fi TX buffers to static internal RAM ones).
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+# and driver buffers); PSRAM has 32 MB, so Bluedroid allocates from PSRAM first.
+# CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL stays at 16 KB on purpose: the PPA / 2D-DMA
+# driver allocates its own structs with MALLOC_CAP_DEFAULT and the 2D-DMA completion
+# ISR (ppa_transaction_done_cb) dereferences them. With a 4 KB threshold those (and
+# other MALLOC_CAP_DEFAULT driver objects) landed in PSRAM and the panel panicked with
+# "Load access fault" in ppa_transaction_done_cb / _dma2d_default_rx_isr.
+# CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP is off for the same kind of reason: it forces
+# the Wi-Fi TX buffers into static internal RAM (ESP_WIFI_STATIC_TX_BUFFER_NUM=16,
+# ~25 KB).
 CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y
 # esp_timer only runs lvgl_tick_cb (an integer increment): measured 336 B of 3584 B.
 CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560
