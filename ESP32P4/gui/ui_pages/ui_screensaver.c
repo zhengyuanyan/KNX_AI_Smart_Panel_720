@@ -43,19 +43,23 @@ static const char *TAG = "ui_screensaver";
 /* Below 2023-11-14 the RTC was never set (no SNTP yet): KNX time/date or --:--. */
 #define SAVER_TIME_VALID_SINCE 1700000000
 
-#define SAVER_TICK_POOL 80
+#define SAVER_TICK_POOL 128
 
-/* One hand of an analog dial: a main line plus an optional accent line running
- * parallel to it (the red edge of the hands of the dark dial). The accent is
- * offset to the clockwise side of the hand by `accent_ofs` pixels. */
+/* A hand of an analog dial is built from up to 4 parallel lines that rotate
+ * together: shadow, body, highlight edge, red edge. Each part keeps its own
+ * length and sideways offset (positive = towards the lower side of the screen,
+ * where the red rim light of the dark dial sits). */
+#define SAVER_HAND_PARTS 4
+
 typedef struct {
     lv_obj_t *line;
-    lv_obj_t *accent;
     lv_point_precise_t pts[2];
-    lv_point_precise_t accent_pts[2];
     lv_coord_t len;
-    double line_ofs;
-    double accent_ofs;
+    double ofs;
+} saver_hand_part_t;
+
+typedef struct {
+    saver_hand_part_t part[SAVER_HAND_PARTS];
 } saver_hand_t;
 
 typedef struct {
@@ -197,23 +201,31 @@ static lv_obj_t *segment(lv_obj_t *parent, lv_point_precise_t *pts, bool rounded
     return line;
 }
 
-/* A fixed tick mark of the dial. */
-static void tick(lv_obj_t *parent, int deg, lv_coord_t r_in, lv_coord_t r_out, lv_coord_t width, uint32_t color)
+/* A fixed mark of the dial: from `r_in` to `r_out` at `deg` (0 = 12 o'clock,
+ * clockwise), shifted sideways by `ofs` pixels (positive = clockwise) and drawn
+ * with `opa`. */
+static void mark(lv_obj_t *parent, double deg, lv_coord_t r_in, lv_coord_t r_out, lv_coord_t width,
+                 uint32_t color, double ofs, lv_opa_t opa)
 {
     if (s_tick_used >= SAVER_TICK_POOL) {
         return;
     }
     lv_point_precise_t *pts = s_tick_pts[s_tick_used];
+    double rad = deg * 3.14159265358979 / 180.0;
+    double ux = sin(rad);
+    double uy = -cos(rad);
+    double px = -uy; /* clockwise perpendicular */
+    double py = ux;
     lv_coord_t x1 = 0;
     lv_coord_t y1 = 0;
     lv_coord_t x2 = 0;
     lv_coord_t y2 = 0;
     polar(s_ui.cx, s_ui.cy, deg, r_in, &x1, &y1);
     polar(s_ui.cx, s_ui.cy, deg, r_out, &x2, &y2);
-    pts[0].x = x1;
-    pts[0].y = y1;
-    pts[1].x = x2;
-    pts[1].y = y2;
+    pts[0].x = x1 + px * ofs;
+    pts[0].y = y1 + py * ofs;
+    pts[1].x = x2 + px * ofs;
+    pts[1].y = y2 + py * ofs;
     lv_obj_t *line = segment(parent, pts, false);
     if (line == NULL) {
         return;
@@ -221,40 +233,33 @@ static void tick(lv_obj_t *parent, int deg, lv_coord_t r_in, lv_coord_t r_out, l
     s_tick_used++;
     lv_obj_set_style_line_width(line, width, 0);
     lv_obj_set_style_line_color(line, lv_color_hex(color), 0);
+    lv_obj_set_style_line_opa(line, opa, 0);
 }
 
-/* Creates a hand (main line + optional accent line); hand_draw() points it. */
-static void hand_build(lv_obj_t *parent, saver_hand_t *hand, lv_coord_t len, bool rounded, lv_coord_t line_w,
-                       uint32_t line_color, double line_ofs, lv_coord_t accent_w, uint32_t accent_color,
-                       double accent_ofs)
+/* Adds one part (parallel line) to a hand; hand_draw() points the whole hand. */
+static void hand_part(lv_obj_t *parent, saver_hand_t *hand, int idx, lv_coord_t len, bool rounded,
+                      lv_coord_t width, uint32_t color, lv_opa_t opa, double ofs)
 {
-    hand->len = len;
-    hand->line_ofs = line_ofs;
-    hand->accent_ofs = accent_ofs;
-    hand->pts[0].x = s_ui.cx;
-    hand->pts[0].y = s_ui.cy;
-    hand->pts[1].x = s_ui.cx;
-    hand->pts[1].y = s_ui.cy - len;
-    hand->line = segment(parent, hand->pts, rounded);
-    if (hand->line != NULL) {
-        lv_obj_set_style_line_width(hand->line, line_w, 0);
-        lv_obj_set_style_line_color(hand->line, lv_color_hex(line_color), 0);
-    }
-    if (accent_w <= 0) {
-        hand->accent = NULL;
+    saver_hand_part_t *part = &hand->part[idx];
+    part->len = len;
+    part->ofs = ofs;
+    part->pts[0].x = s_ui.cx;
+    part->pts[0].y = s_ui.cy;
+    part->pts[1].x = s_ui.cx;
+    part->pts[1].y = s_ui.cy - len;
+    part->line = segment(parent, part->pts, rounded);
+    if (part->line == NULL) {
         return;
     }
-    hand->accent_pts[0] = hand->pts[0];
-    hand->accent_pts[1] = hand->pts[1];
-    hand->accent = segment(parent, hand->accent_pts, rounded);
-    if (hand->accent != NULL) {
-        lv_obj_set_style_line_width(hand->accent, accent_w, 0);
-        lv_obj_set_style_line_color(hand->accent, lv_color_hex(accent_color), 0);
-    }
+    lv_obj_set_style_line_width(part->line, width, 0);
+    lv_obj_set_style_line_color(part->line, lv_color_hex(color), 0);
+    lv_obj_set_style_line_opa(part->line, opa, 0);
 }
 
-/* Points one hand at `deg` (0 = 12 o'clock, clockwise); the accent line keeps
- * its offset towards the clockwise side. */
+/* Points one hand at `deg`. The sideways offsets always go towards the lower
+ * half of the screen (side = +1 for the clockwise side when it points down,
+ * flipped otherwise), which is how the rim light of the dark dial lights the
+ * hands in the mockup whatever the time is. */
 static void hand_draw(saver_hand_t *hand, double deg)
 {
     double rad = deg * 3.14159265358979 / 180.0;
@@ -262,25 +267,27 @@ static void hand_draw(saver_hand_t *hand, double deg)
     double uy = -cos(rad);
     double px = -uy; /* clockwise perpendicular */
     double py = ux;
-    if (hand->line != NULL) {
-        hand->pts[0].x = s_ui.cx + px * hand->line_ofs;
-        hand->pts[0].y = s_ui.cy + py * hand->line_ofs;
-        hand->pts[1].x = s_ui.cx + ux * hand->len + px * hand->line_ofs;
-        hand->pts[1].y = s_ui.cy + uy * hand->len + py * hand->line_ofs;
-        lv_line_set_points(hand->line, hand->pts, 2);
+    if (py < 0) {
+        px = -px;
+        py = -py;
     }
-    if (hand->accent != NULL) {
-        hand->accent_pts[0].x = s_ui.cx + px * hand->accent_ofs;
-        hand->accent_pts[0].y = s_ui.cy + py * hand->accent_ofs;
-        hand->accent_pts[1].x = s_ui.cx + ux * hand->len + px * hand->accent_ofs;
-        hand->accent_pts[1].y = s_ui.cy + uy * hand->len + py * hand->accent_ofs;
-        lv_line_set_points(hand->accent, hand->accent_pts, 2);
+    for (int i = 0; i < SAVER_HAND_PARTS; i++) {
+        saver_hand_part_t *part = &hand->part[i];
+        if (part->line == NULL) {
+            continue;
+        }
+        double ox = px * part->ofs;
+        double oy = py * part->ofs;
+        part->pts[0].x = s_ui.cx + ox;
+        part->pts[0].y = s_ui.cy + oy;
+        part->pts[1].x = s_ui.cx + ux * part->len + ox;
+        part->pts[1].y = s_ui.cy + uy * part->len + oy;
+        lv_line_set_points(part->line, part->pts, 2);
     }
 }
 
-/* Glow segment along the rim of the dark dial: stacked arcs of the same radius
- * and growing width, the widest one the faintest, so the rim looks lit from
- * inside. `from`/`to` are LVGL arc angles (0 = 3 o'clock, clockwise). */
+/* Glow segment along the rim of the dark dial. `from`/`to` are clock angles
+ * (0 = 12 o'clock, clockwise); LVGL arc angles are 0 = 3 o'clock. */
 static void glow_arc(lv_obj_t *parent, lv_coord_t radius, int from, int to, lv_coord_t width, uint32_t color,
                      lv_opa_t opa, bool rounded)
 {
@@ -297,15 +304,18 @@ static void glow_arc(lv_obj_t *parent, lv_coord_t radius, int from, int to, lv_c
     lv_obj_set_style_arc_color(arc, lv_color_hex(color), LV_PART_INDICATOR);
     lv_obj_set_style_arc_opa(arc, opa, LV_PART_INDICATOR);
     lv_obj_set_style_arc_rounded(arc, rounded, LV_PART_INDICATOR);
-    lv_arc_set_angles(arc, from, to);
+    lv_arc_set_angles(arc, (from - 90 + 360) % 360, (to - 90 + 360) % 360);
 }
 
 /* ---------------- analog dials ---------------- */
 
-/* 深色指针: the "Red Watch" dial - a nearly black face lit from above, thin grey
- * batons, and a red neon arc along the bottom rim (from about 2:30 clockwise to
- * 7:20) whose light bleeds a little into the face and tints the minute ticks
- * inside it. The hour / minute hands are grey blades with a red edge. */
+/* The face gradient descriptor has to outlive the style that points at it. */
+static lv_grad_dsc_t s_face_grad;
+
+/* 深色指针: the "Red Watch" dial. A nearly black face lit from the top left, 12
+ * grey batons with a highlight and a shadow edge, 36 thin ticks, and a red
+ * neon arc along the rim (clock angle ~78..222 degrees, hot in the middle and
+ * fading at both ends) whose light bleeds into the face and tints the ticks. */
 static void build_dark_dial(void)
 {
     const lv_coord_t cx = s_ui.w / 2;
@@ -314,51 +324,101 @@ static void build_dark_dial(void)
     s_ui.cx = cx;
     s_ui.cy = cy;
 
-    lv_obj_t *bezel = disc(s_ui.root, 2 * r + 26, 0x1d1e20, 0, 0);
-    if (bezel != NULL) {
-        lv_obj_center(bezel);
+    lv_obj_t *edge = disc(s_ui.root, 2 * r + 34, 0x111213, 0, 0);
+    if (edge != NULL) {
+        lv_obj_center(edge);
     }
-    lv_obj_t *groove = disc(s_ui.root, 2 * r + 16, 0x1d1e20, 0x3b3c3f, 2);
+    lv_obj_t *bevel = disc(s_ui.root, 2 * r + 26, 0x2b2c2f, 0x353639, 2);
+    if (bevel != NULL) {
+        lv_obj_center(bevel);
+    }
+    lv_obj_t *groove = disc(s_ui.root, 2 * r + 8, 0x17181a, 0, 0);
     if (groove != NULL) {
         lv_obj_center(groove);
     }
-    /* flat face with a slightly darker rim (LVGL's basic gradient renders in two
-     * hard bands here, so the depth is done with a border ring instead) */
-    lv_obj_t *face = disc(s_ui.root, 2 * r, 0x292929, 0x202021, 10);
+    lv_obj_t *face = disc(s_ui.root, 2 * r, 0x2b2b2b, 0, 0);
     if (face != NULL) {
         lv_obj_center(face);
+        s_face_grad.dir = LV_GRAD_DIR_LINEAR;
+        s_face_grad.stops_count = 2;
+        s_face_grad.stops[0].color = lv_color_hex(0x2f2f2f);
+        s_face_grad.stops[0].opa = LV_OPA_COVER;
+        s_face_grad.stops[0].frac = 0;
+        s_face_grad.stops[1].color = lv_color_hex(0x242527);
+        s_face_grad.stops[1].opa = LV_OPA_COVER;
+        s_face_grad.stops[1].frac = 255;
+        s_face_grad.extend = LV_GRAD_EXTEND_PAD;
+        s_face_grad.params.linear.start.x = 0;
+        s_face_grad.params.linear.start.y = 0;
+        s_face_grad.params.linear.end.x = 2 * r;
+        s_face_grad.params.linear.end.y = 2 * r;
+        lv_obj_set_style_bg_grad(face, &s_face_grad, 0);
     }
-    /* neon arc at the rim: a thin bright line with a bloom that fades both ways */
-    const int arc_from = 345; /* 75 degrees clockwise from 12 o'clock */
-    const int arc_to = 130;   /* 220 degrees */
-    glow_arc(s_ui.root, r + 2, arc_from, arc_to, 46, 0xff2a2a, LV_OPA_10, true);
-    glow_arc(s_ui.root, r + 2, arc_from, arc_to, 34, 0xff2a2a, LV_OPA_20, true);
-    glow_arc(s_ui.root, r + 2, arc_from, arc_to, 24, 0xff2a2a, LV_OPA_20, true);
-    glow_arc(s_ui.root, r + 2, arc_from, arc_to, 16, 0xff2c2c, LV_OPA_40, true);
-    glow_arc(s_ui.root, r + 2, arc_from, arc_to, 10, 0xff3030, LV_OPA_40, true);
-    glow_arc(s_ui.root, r + 2, arc_from, arc_to, 6, 0xff3a3a, LV_OPA_50, true);
-    glow_arc(s_ui.root, r + 2, arc_from, arc_to, 3, 0xff5a52, LV_OPA_COVER, false);
 
-    /* 12 batons, all the same length; 3 thin ticks between each pair */
+    /* neon arc: the red line with its tight bloom, plus a white-hot core in the
+     * middle; three segments per layer fade the two ends out */
+    static const struct {
+        lv_coord_t width;
+        uint32_t color;
+        lv_opa_t opa;
+        bool rounded;
+    } k_neon[] = {
+        {18, 0xff2a2a, LV_OPA_10, true},
+        {12, 0xff2a2a, LV_OPA_20, true},
+        {8, 0xff2c2c, LV_OPA_20, true},
+        {5, 0xff3028, LV_OPA_40, true},
+        {3, 0xff382f, LV_OPA_COVER, false},
+    };
+    static const struct {
+        int from;
+        int to;
+        int scale; /* percent of the layer opacity */
+    } k_neon_seg[] = {
+        {74, 86, 15}, {86, 96, 50}, {96, 204, 100}, {204, 214, 50}, {214, 226, 15},
+    };
+    for (size_t s = 0; s < sizeof(k_neon_seg) / sizeof(k_neon_seg[0]); s++) {
+        for (size_t i = 0; i < sizeof(k_neon) / sizeof(k_neon[0]); i++) {
+            lv_opa_t opa = (lv_opa_t)((k_neon[i].opa * k_neon_seg[s].scale) / 100);
+            glow_arc(s_ui.root, r + 2, k_neon_seg[s].from, k_neon_seg[s].to, k_neon[i].width,
+                     k_neon[i].color, opa, k_neon[i].rounded);
+        }
+    }
+    glow_arc(s_ui.root, r + 2, 97, 203, 2, 0xffd8d2, LV_OPA_COVER, false);
+
+    /* 12 batons (highlight on the upper edge, shadow on the lower one), with 3
+     * thin ticks between each pair */
     for (int i = 0; i < 12; i++) {
-        tick(s_ui.root, i * 30, r * 70 / 100, r * 96 / 100, 6, 0x6e6e6e);
+        double deg = i * 30;
+        mark(s_ui.root, deg, r * 70 / 100, r * 97 / 100, 5, 0x08090a, 3.5, LV_OPA_40);
+        mark(s_ui.root, deg, r * 70 / 100, r * 96 / 100, 7, 0x6a6a6a, 0, LV_OPA_COVER);
+        mark(s_ui.root, deg, r * 70 / 100, r * 96 / 100, 2, 0x8a8a8c, -2.0, LV_OPA_COVER);
+        mark(s_ui.root, deg, r * 85 / 100, r * 96 / 100, 7, 0x2a2a2a, 0, LV_OPA_40);
     }
     for (int i = 0; i < 12; i++) {
         for (int j = 1; j <= 3; j++) {
-            int deg = i * 30 + j * 7 + j; /* 7.5, 15, 22.5 degrees */
-            bool lit = deg >= 72 && deg <= 222;
-            tick(s_ui.root, deg, r * 89 / 100, r * 96 / 100, 2, lit ? 0x8d3b39 : 0x565656);
+            double deg = i * 30 + j * 7.5;
+            bool lit = deg >= 78 && deg <= 222;
+            mark(s_ui.root, deg, r * 87 / 100, r * 96 / 100, 2, lit ? 0x9a3a37 : 0x4e4e4e, 0, LV_OPA_COVER);
         }
     }
 
-    hand_build(s_ui.root, &s_ui.hour_hand, 103, false, 6, 0xa2a2a2, -2.0, 2, 0xe52222, 1.5);
-    hand_build(s_ui.root, &s_ui.minute_hand, 163, false, 6, 0xa2a2a2, -2.0, 2, 0xe52222, 1.5);
-    hand_build(s_ui.root, &s_ui.second_hand, 202, false, 3, 0xe52222, 0.0, 1, 0xffd9d9, 0.0);
-    lv_obj_t *hub = disc(s_ui.root, 34, 0x242424, 0x434346, 2);
+    /* hands: soft shadow + grey body + light edge above + red edge below */
+    hand_part(s_ui.root, &s_ui.hour_hand, 0, 103, false, 9, 0x050607, LV_OPA_50, 4.5);
+    hand_part(s_ui.root, &s_ui.hour_hand, 1, 103, false, 7, 0x66676a, LV_OPA_COVER, 0.0);
+    hand_part(s_ui.root, &s_ui.hour_hand, 2, 103, false, 2, 0x96969a, LV_OPA_COVER, -2.5);
+    hand_part(s_ui.root, &s_ui.hour_hand, 3, 103, false, 2, 0xe52222, LV_OPA_COVER, 2.5);
+    hand_part(s_ui.root, &s_ui.minute_hand, 0, 163, false, 8, 0x050607, LV_OPA_50, 4.0);
+    hand_part(s_ui.root, &s_ui.minute_hand, 1, 163, false, 6, 0x66676a, LV_OPA_COVER, 0.0);
+    hand_part(s_ui.root, &s_ui.minute_hand, 2, 163, false, 2, 0x96969a, LV_OPA_COVER, -2.0);
+    hand_part(s_ui.root, &s_ui.minute_hand, 3, 163, false, 2, 0xe52222, LV_OPA_COVER, 2.0);
+    hand_part(s_ui.root, &s_ui.second_hand, 0, 202, false, 4, 0x050607, LV_OPA_50, 2.5);
+    hand_part(s_ui.root, &s_ui.second_hand, 1, 202, false, 3, 0xe52222, LV_OPA_COVER, 0.0);
+    hand_part(s_ui.root, &s_ui.second_hand, 2, 202, false, 1, 0xffd9d9, LV_OPA_COVER, 0.0);
+    lv_obj_t *hub = disc(s_ui.root, 36, 0x232323, 0x3f4043, 2);
     if (hub != NULL) {
         lv_obj_center(hub);
     }
-    lv_obj_t *pin = disc(s_ui.root, 21, 0x181818, 0, 0);
+    lv_obj_t *pin = disc(s_ui.root, 22, 0x171717, 0x3a3b3e, 1);
     if (pin != NULL) {
         lv_obj_center(pin);
     }
@@ -400,10 +460,10 @@ static void build_white_dial(void)
         if (i % 5 == 0) {
             continue;
         }
-        tick(s_ui.root, i * 6, r - 19, r - 2, 2, 0x101114);
+        mark(s_ui.root, i * 6, r - 19, r - 2, 2, 0x101114, 0, LV_OPA_COVER);
     }
     for (int i = 0; i < 12; i++) {
-        tick(s_ui.root, i * 30, r - 30, r - 2, 7, 0x101114);
+        mark(s_ui.root, i * 30, r - 30, r - 2, 7, 0x101114, 0, LV_OPA_COVER);
     }
     /* numerals 1..12 */
     for (int h = 1; h <= 12; h++) {
@@ -421,9 +481,9 @@ static void build_white_dial(void)
         lv_obj_align(label, LV_ALIGN_CENTER, x - s_ui.w / 2, y - s_ui.h / 2);
     }
 
-    hand_build(s_ui.root, &s_ui.hour_hand, 102, true, 14, 0x101114, 0.0, 0, 0, 0.0);
-    hand_build(s_ui.root, &s_ui.minute_hand, 146, true, 10, 0x101114, 0.0, 0, 0, 0.0);
-    hand_build(s_ui.root, &s_ui.second_hand, 162, true, 3, 0xe0231b, 0.0, 0, 0, 0.0);
+    hand_part(s_ui.root, &s_ui.hour_hand, 0, 102, true, 14, 0x101114, LV_OPA_COVER, 0.0);
+    hand_part(s_ui.root, &s_ui.minute_hand, 0, 146, true, 10, 0x101114, LV_OPA_COVER, 0.0);
+    hand_part(s_ui.root, &s_ui.second_hand, 0, 162, true, 3, 0xe0231b, LV_OPA_COVER, 0.0);
     lv_obj_t *hub = disc(s_ui.root, 20, 0xe0231b, 0, 0);
     if (hub != NULL) {
         lv_obj_align(hub, LV_ALIGN_CENTER, cx - s_ui.w / 2, cy - s_ui.h / 2);

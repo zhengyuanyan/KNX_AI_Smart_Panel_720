@@ -40,6 +40,8 @@ CONFIG_LV_USE_CLIB_SPRINTF=y
 CONFIG_LV_USE_FONT_COMPRESSED=y
 CONFIG_LV_USE_FONT_PLACEHOLDER=y
 CONFIG_LV_DEF_REFR_PERIOD=8
+# Smooth gradients (the screensaver dial face is a diagonal linear one).
+CONFIG_LV_USE_DRAW_SW_COMPLEX_GRADIENTS=y
 CONFIG_LV_DPI_DEF=260
 
 # Lottie animations of the home weather card (lv_lottie + the ThorVG vector
