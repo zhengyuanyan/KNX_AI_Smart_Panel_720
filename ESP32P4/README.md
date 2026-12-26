@@ -71,7 +71,7 @@
 | `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
 | `resources/` | `fs/`（字库 + 提示音 + `weather/*.json` 天气动画，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
 | `tools/` | `build_littlefs.py`（资源镜像）、`gen_device_model.py`（XML → 设备模型）、`make_knxprod.py`（.h → knxprod.h）、`gen_fonts.ps1`（从 Noto Sans SC 生成 LVGL 字库） |
-| `gui/ui_pages/ui_clock_font.c` | 屏保数字时钟的 240 px 数字字体（只含 0–9 与冒号，压缩 4 bpp，编进固件而不是放 W25Q128；用 `lv_font_conv` 从 Noto Sans SC 生成，命令写在文件头注释里） |
+| `gui/ui_pages/ui_clock_font.c` | 屏保数字时钟的 160 px 数字字体（只含 0–9 与冒号，压缩 4 bpp，编进固件而不是放 W25Q128；用 `lv_font_conv` 从 Noto Sans SC 生成，命令写在文件头注释里） |
 | `partitions.csv` | nvs 0x9000/24K、phy_init 0xf000/4K、otadata 0x10000/8K、ota_0 0x20000/4M、ota_1 0x420000/4M、littlefs 0x820000/8M（A/B 双系统，见第 12 节） |
 
 ## 3. 启动流程（`app_main`）
@@ -167,9 +167,17 @@
     - **屏保状态下触碰屏幕 → 关闭时钟、收起设置面板、返回首页**（`ui_nav_goto("home")`），日志
       `screensaver touched -> home`。
     - 三个时钟（`build_dark_dial()` / `build_white_dial()` / `build_digital()`，全部画在 `lv_layer_top()` 的整屏
-      对象上，固定深色配色，不随界面主题变）：两个指针盘用 `lv_line` 画刻度与指针（时/分/秒，红色秒针；
-      白色盘带 1–12 数字与 上午/下午 胶囊），数字时钟用编进固件的 240 px 数字字体（`ui_clock_font.c`，
-      只有 0–9 和冒号）+ 秒 + 中文日期（`星期六, 2026年12月26日`）。
+      对象上，固定深色配色，不随界面主题变），都只占屏幕中间约 2/3（深色盘直径 480、白色盘 410、数字时钟约
+      370 px 宽），四周留白：
+      * **深色指针**（按 Figma「Red Watch」做）：近黑表盘 + 略微压暗的表盘边框、同心表圈；12 根等长的灰色
+        刻度条（表半径 70%–96%、宽 6 px）+ 每两个刻度之间 3 根细分刻度（36 根，半径 89%–96% 宽 2 px，
+        落在红弧范围内的是暗红色）；表圈底部一圈红色霓虹弧（时钟角约 75°–220°，7 层同半径不同宽度/透明度的
+        `lv_arc` 叠出光晕，最细一层是不带圆头的亮线）；指针是 `lv_line` 画的两条平行线（灰体 + 顺时针侧的红边，
+        方形端头），秒针是红细线 + 1 px 浅色芯；轴心是深色圆盘套一圈细亮环。
+      * **白色指针**：白色表盘、1–12 数字（`th->font.number`）、60 根刻度、圆头黑色时/分针 + 红色秒针，表盘上方
+        一个「上午 / 下午」胶囊（当前半天高亮）。
+      * **数字时钟**：编进固件的 160 px 数字字体（`ui_clock_font.c`，只有 0–9 和冒号）+ 秒 + 中文日期
+        （`星期六, 2026年12月26日`）。
     - 时间源与状态栏一致：SNTP 系统时间有效（≥ 2023-11-14）时用系统时间（有秒、有完整日期和星期），
       否则退回 KNX 的日期/时间对象（星期用 Sakamoto 公式从年月日算）。
   * 触控感知（独立卡片 `build_touch()`）：**静音（关闭功放）**开关（`audio_manager_set_muted()`，控制 TC8002D 的
