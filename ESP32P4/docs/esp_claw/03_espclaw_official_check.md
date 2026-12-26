@@ -109,7 +109,7 @@ CONFIG_PARTITION_TABLE_OFFSET=0x9000
 | 前置条件 | 本机状态 |
 |---|---|
 | ESP-IDF v6.1.1 | ✅ |
-| `zstd` | ❌ 未安装（B2，用户确认由用户侧安装） |
+| `zstd` | ✅ 已装 **v1.6.0**（`C:\Users\65444\.local\bin\zstd.exe`，在用户 PATH 里，IDF 环境下 `Get-Command zstd` 能解析；实测解压官方 `prebuilt/esp32p4/libclaw_cabi.a.zst` → 2.64 MB `libclaw_cabi.a` 成功） |
 | `cargo`/`rustc` | ❌ 未安装（不影响预编译库路线；仅当需要从源码构建 Rust 时才要） |
 | `espressif/esp-sr` | ❌ 未安装（Phase 4 前置，B4） |
 | 32 MB flash | ✅ |
@@ -122,6 +122,6 @@ CONFIG_PARTITION_TABLE_OFFSET=0x9000
 | ESP-Claw 锁定版本 | **`master @ 1402b2f`**（2026-12-26，`git -C esp-claw rev-parse HEAD` = `1402b2f8a754453e467dc8fa37ae2b5822856bb0`） |
 | B1 libc | 执行：`picolibc` → **Newlib**（`CONFIG_LIBC_NEWLIB=y`，已改 `sdkconfig` + `sdkconfig.defaults`） |
 | B3 分区 | 执行：`partitions.csv` 改为 ota_0 8 MB + littlefs 8 MB（原位不动）+ ota_1 8 MB（移到 littlefs 之后）；需整片烧一次（含分区表 + `ota_data_initial.bin`），之后 A/B OTA 按新表工作 |
-| B2 zstd | 由用户安装 `zstd` CLI；Phase 1 构建前用 `zstd --version` 复核 |
+| B2 zstd | 已装：**zstd v1.6.0**（`C:\Users\65444\.local\bin\zstd.exe`，PATH 已生效，IDF 环境可见）。CMake 的 `find_program(zstd)` 能找到；实测解压官方 P4 预编译包正常 |
 | ABI guard | 不修改、不绕开 `claw_rs_idf_compat.c`；切 Newlib 后的 `_Static_assert` 由编译器逐条验证 |
 
