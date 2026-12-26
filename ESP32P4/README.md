@@ -72,7 +72,7 @@
 | `resources/` | `fs/`（字库 + 提示音 + `weather/*.json` 天气动画，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
 | `tools/` | `build_littlefs.py`（资源镜像）、`gen_device_model.py`（XML → 设备模型）、`make_knxprod.py`（.h → knxprod.h）、`gen_fonts.ps1`（从 Noto Sans SC 生成 LVGL 字库） |
 | `gui/ui_pages/ui_clock_font.c` | 屏保数字时钟的 160 px 数字字体（只含 0–9 与冒号，压缩 4 bpp，编进固件而不是放 W25Q128；用 `lv_font_conv` 从 Noto Sans SC 生成，命令写在文件头注释里） |
-| `partitions.csv` | nvs 0x9000/24K、phy_init 0xf000/4K、otadata 0x10000/8K、ota_0 0x20000/4M、ota_1 0x420000/4M、littlefs 0x820000/8M（A/B 双系统，见第 12 节） |
+| `partitions.csv` | nvs 0x9000/24K、phy_init 0xf000/4K、otadata 0x10000/8K、ota_0 0x20000/**8M**、littlefs 0x820000/8M、ota_1 **0x1020000/8M**（A/B 双系统，见第 12 节）。ota_1 放在 littlefs 之后是为了把 OTA 槽扩到 8 MB（ESP-Claw 集成要，见 `docs/esp_claw/`）同时让 littlefs（KNX EEPROM）保持原偏移不动；旧 4 MB 布局的设备要整片烧一次（含分区表和 `ota_data_initial.bin`） |
 
 ## 3. 启动流程（`app_main`）
 

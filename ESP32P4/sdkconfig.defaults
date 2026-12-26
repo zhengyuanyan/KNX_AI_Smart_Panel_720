@@ -26,6 +26,13 @@ CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_FREERTOS_HZ=1000
 
+# Newlib, not Picolibc: the ESP-Claw prebuilt Rust archives link against the
+# Newlib ABI and agent-framework/crates/claw-sys/csrc/claw_rs_idf_compat.c has a
+# compile-time #error when CONFIG_LIBC_NEWLIB is off (that guard must not be
+# disabled, see docs/esp_claw/03_espclaw_official_check.md). The official
+# application/edge_agent/sdkconfig.defaults sets the same.
+CONFIG_LIBC_NEWLIB=y
+
 
 # Internal SRAM is what runs out first (768 KB total, most of it spent on task stacks
 # and driver buffers); PSRAM has 32 MB, so Bluedroid allocates from PSRAM first.
