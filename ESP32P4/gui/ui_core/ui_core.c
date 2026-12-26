@@ -213,6 +213,7 @@ static void lvgl_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 #define SCREEN_NVS_NS "panel"
 #define SCREEN_TIMEOUT_NVS_KEY "scr_off" /* u16: no-touch timeout, seconds */
 #define SCREEN_MODE_NVS_KEY "scr_on"     /* u8: 1 = 亮屏 (always on), 0 = 灭屏 */
+#define SCREEN_SAVER_NVS_KEY "scr_sv"    /* u8: 1 = 屏保 (idle shows the clock) */
 #define SCREEN_IDLE_POLL_MS 250
 #define SCREEN_SAVE_POLLS 8 /* ~2 s after the last value change */
 
@@ -220,10 +221,13 @@ static uint8_t s_backlight_percent = 80;
 static uint16_t s_screen_timeout_s = SCREEN_TIMEOUT_DEFAULT_S;
 static bool s_screen_asleep;
 static bool s_screen_always_on; /* 亮屏: the no-touch timeout is ignored */
+static bool s_saver_on;         /* 屏保: idle shows the clock instead of blanking */
 static bool s_timeout_dirty;
 static uint8_t s_timeout_dirty_polls;
 static bool s_mode_dirty;
 static uint8_t s_mode_dirty_polls;
+static bool s_saver_dirty;
+static uint8_t s_saver_dirty_polls;
 static lv_timer_t *s_idle_timer;
 static TaskHandle_t s_nvs_task;
 static volatile bool s_lvgl_stack_in_psram;
@@ -278,6 +282,7 @@ static void nvs_save_task(void *arg)
         }
         nvs_set_u16(handle, SCREEN_TIMEOUT_NVS_KEY, s_screen_timeout_s);
         nvs_set_u8(handle, SCREEN_MODE_NVS_KEY, s_screen_always_on ? 1 : 0);
+        nvs_set_u8(handle, SCREEN_SAVER_NVS_KEY, s_saver_on ? 1 : 0);
         nvs_commit(handle);
         nvs_close(handle);
     }
@@ -320,6 +325,27 @@ static void screen_mode_load(void)
     nvs_close(handle);
 }
 
+/* 屏保: restored like the mode above. It needs the panel to stay lit, so 亮屏 is
+ * forced when the stored mode disagrees (e.g. after the 灭屏/亮屏 object was
+ * written from the bus while the panel was off). */
+static void screen_saver_load(void)
+{
+    nvs_handle_t handle;
+    if (nvs_open(SCREEN_NVS_NS, NVS_READONLY, &handle) != ESP_OK) {
+        return;
+    }
+    uint8_t value = 0;
+    if (nvs_get_u8(handle, SCREEN_SAVER_NVS_KEY, &value) == ESP_OK) {
+        s_saver_on = value != 0;
+        ESP_LOGI(TAG, "screensaver from NVS: %s", s_saver_on ? "on (idle shows the clock)" : "off");
+    }
+    nvs_close(handle);
+    if (s_saver_on && !s_screen_always_on) {
+        s_screen_always_on = true;
+        ESP_LOGI(TAG, "screen mode forced to 亮屏 by the screensaver");
+    }
+}
+
 void ui_core_screen_timeout_set(uint16_t seconds)
 {
     if (seconds > SCREEN_TIMEOUT_MAX_S) {
@@ -341,6 +367,13 @@ void ui_core_screen_always_on_set(bool on)
         return;
     }
     s_screen_always_on = on;
+    if (!on && s_saver_on) {
+        /* 灭屏 and 屏保 contradict each other: the clock needs a lit screen. */
+        s_saver_on = false;
+        s_saver_dirty = true;
+        s_saver_dirty_polls = 0;
+        ESP_LOGI(TAG, "screensaver off (灭屏)");
+    }
     if (on && s_screen_asleep) {
         s_screen_asleep = false;
         backlight_apply();
@@ -353,6 +386,27 @@ void ui_core_screen_always_on_set(bool on)
 bool ui_core_screen_always_on(void)
 {
     return s_screen_always_on;
+}
+
+void ui_core_saver_set(bool on)
+{
+    if (s_saver_on == on) {
+        return;
+    }
+    s_saver_on = on;
+    s_saver_dirty = true;
+    s_saver_dirty_polls = 0;
+    if (on) {
+        /* 屏保打开 -> 灭屏/亮屏 opens to 亮屏: the idle screen stays lit and
+         * shows the clock instead of going dark. */
+        ui_core_screen_always_on_set(true);
+    }
+    ESP_LOGI(TAG, "screensaver: %s", on ? "on (idle shows the clock)" : "off");
+}
+
+bool ui_core_saver(void)
+{
+    return s_saver_on;
 }
 
 bool ui_core_lvgl_stack_in_psram(void)
@@ -378,6 +432,13 @@ static void screen_idle_cb(lv_timer_t *timer)
             screen_settings_save();
             s_mode_dirty = false;
             s_mode_dirty_polls = 0;
+        }
+    }
+    if (s_saver_dirty) {
+        if (++s_saver_dirty_polls >= SCREEN_SAVE_POLLS) {
+            screen_settings_save();
+            s_saver_dirty = false;
+            s_saver_dirty_polls = 0;
         }
     }
     lv_display_t *disp = lv_display_get_default();
@@ -652,6 +713,7 @@ esp_err_t ui_core_init(const board_fl7702ni_t *board)
 
     screen_timeout_load();
     screen_mode_load();
+    screen_saver_load();
     s_initialized = true;
     ESP_LOGI(TAG, "UI core initialized: %dx%d render=%s flush=%s, draw buffer %u lines, rotation=%d, theme=%s, touch=%s",
              UI_HOR_RES, UI_VER_RES, (s_draw_cf == LV_COLOR_FORMAT_RGB565) ? "RGB565" : "RGB888",

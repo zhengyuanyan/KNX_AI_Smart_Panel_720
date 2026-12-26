@@ -40,6 +40,14 @@ uint16_t ui_core_screen_timeout(void);
 void ui_core_screen_always_on_set(bool on);
 bool ui_core_screen_always_on(void);
 
+/* 屏保 (settings sheet -> 屏幕): while on, the panel never blanks; after the
+ * no-touch timeout above the screensaver clock is shown instead (ui_screensaver).
+ * Turning it on also turns 亮屏 on (`灭屏/亮屏` follows, see
+ * ui_core_screen_always_on_set()), turning 灭屏 on turns the screensaver off.
+ * Stored in NVS, so the panel comes back with the last choice. */
+void ui_core_saver_set(bool on);
+bool ui_core_saver(void);
+
 /* True when the stack of the LVGL task lives in PSRAM (see ui_core_init()). */
 bool ui_core_lvgl_stack_in_psram(void);
 

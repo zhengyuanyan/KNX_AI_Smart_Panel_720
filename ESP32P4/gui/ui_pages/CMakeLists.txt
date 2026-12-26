@@ -15,6 +15,8 @@ idf_component_register(
         "ui_ime_keyboard.c"
         "ui_ime_pinyin_dict.c"
         "ui_ota.c"
+        "ui_screensaver.c"
+        "ui_clock_font.c"
     INCLUDE_DIRS "include"
     REQUIRES
         lvgl

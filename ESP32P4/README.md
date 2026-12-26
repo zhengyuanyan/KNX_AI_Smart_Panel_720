@@ -71,6 +71,7 @@
 | `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
 | `resources/` | `fs/`（字库 + 提示音 + `weather/*.json` 天气动画，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
 | `tools/` | `build_littlefs.py`（资源镜像）、`gen_device_model.py`（XML → 设备模型）、`make_knxprod.py`（.h → knxprod.h）、`gen_fonts.ps1`（从 Noto Sans SC 生成 LVGL 字库） |
+| `gui/ui_pages/ui_clock_font.c` | 屏保数字时钟的 240 px 数字字体（只含 0–9 与冒号，压缩 4 bpp，编进固件而不是放 W25Q128；用 `lv_font_conv` 从 Noto Sans SC 生成，命令写在文件头注释里） |
 | `partitions.csv` | nvs 0x9000/24K、phy_init 0xf000/4K、otadata 0x10000/8K、ota_0 0x20000/4M、ota_1 0x420000/4M、littlefs 0x820000/8M（A/B 双系统，见第 12 节） |
 
 ## 3. 启动流程（`app_main`）
@@ -156,6 +157,21 @@
     写 1/0 和面板上的开关效果一样。开机的顺序：`ui_core_init()` 先从 NVS 恢复上次的模式（`screen_mode_load()`，
     日志 `screen mode from NVS: 亮屏/灭屏`），`ui_pages_init()` 再套用 KNX 对象的值（总线在开机时给过值就以总线为准）；
     两个值都通过内部 RAM 的 `ui_nvs` 任务写 NVS（界面回调跑在 PSRAM 栈上，不能直接写 flash，改动后防抖约 2 s 再落盘）。
+  * 屏保（同一张「屏幕」卡片，`ui_screensaver.c`）：**屏保**开关（存 NVS `panel/scr_sv`，重启后保持）+ **时钟主题**
+    （点开列表弹窗三选一，存 NVS `panel/clk_thm`：深色指针 / 白色指针 / 数字时钟）。语义：
+    - **屏保打开 → 灭屏/亮屏 自动变成亮屏**（并写一次 KNX 对象 `Screen_on_off` = 1，ETS 与面板一致），
+      屏幕不再被无触控熄屏关掉；反过来把「灭屏/亮屏」切到灭屏（含总线写 0）会把屏保一起关掉（时钟需要亮屏）。
+    - **进入屏保的时间就是「无触控熄屏」的时间**（`ui_core_screen_timeout()`；设 0 = 常亮时永不进屏保）。
+      计时用 `lv_display_get_inactive_time()`，每 200 ms 查一次；有弹窗（升级、Wi-Fi、任务列表、键盘…）盖在
+      `lv_layer_top()` 上时不进屏保，避免时钟压住正在用的对话框。
+    - **屏保状态下触碰屏幕 → 关闭时钟、收起设置面板、返回首页**（`ui_nav_goto("home")`），日志
+      `screensaver touched -> home`。
+    - 三个时钟（`build_dark_dial()` / `build_white_dial()` / `build_digital()`，全部画在 `lv_layer_top()` 的整屏
+      对象上，固定深色配色，不随界面主题变）：两个指针盘用 `lv_line` 画刻度与指针（时/分/秒，红色秒针；
+      白色盘带 1–12 数字与 上午/下午 胶囊），数字时钟用编进固件的 240 px 数字字体（`ui_clock_font.c`，
+      只有 0–9 和冒号）+ 秒 + 中文日期（`星期六, 2026年12月26日`）。
+    - 时间源与状态栏一致：SNTP 系统时间有效（≥ 2023-11-14）时用系统时间（有秒、有完整日期和星期），
+      否则退回 KNX 的日期/时间对象（星期用 Sakamoto 公式从年月日算）。
   * 触控感知（独立卡片 `build_touch()`）：**静音（关闭功放）**开关（`audio_manager_set_muted()`，控制 TC8002D 的
     SHUTDOWN 使能，存 NVS `panel/amp_mute`；打开后本机喇叭全部静音，播放照常继续；NVS 写入由内部 RAM 的
     `audio_nvs` 任务异步做，界面任务（PSRAM 栈）里不会碰 flash）+ **触控音量**滑块（默认 60%，存 NVS
@@ -299,6 +315,8 @@
 | `cp_info/chip`、`hosted`、`chip_id` | 协处理器芯片与 ESP-Hosted 固件版本（断电时仍可显示） |
 | `panel/scr_off` | 无触控熄屏时间（秒） |
 | `panel/scr_on` | 亮屏/灭屏：1 = 亮屏（忽略无触控熄屏时间），0 = 灭屏 |
+| `panel/scr_sv` | 屏保开关（1 = 开：无触控熄屏时间到了显示时钟而不是熄屏） |
+| `panel/clk_thm` | 屏保时钟主题（0 = 深色指针，1 = 白色指针，2 = 数字时钟） |
 | `panel/theme` | 界面主题（0 = 深色，1 = 浅色，设置面板 → 外观） |
 | `panel/touch_vol` | 触控音量（0–100，0 = 不出声） |
 | `panel/log_sd`、`log_uart` | 本地日志（写 SD 卡）与串口日志开关（0/1） |
@@ -324,7 +342,8 @@
 | `haptic_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做振动开关 / 强度 / 效果 / 电机的 NVS 写入（同上；400 ms 防抖，拖滑块只写一次）。振动本身不占任务：`haptic_play()` 只是在 LVGL 任务里发一次 I2C（先读 GO 位，再写 GO = 1） |
 | `panel_log`（优先级 2） | 6 KB，**PSRAM** | `xTaskCreateWithCaps()`；每 500 ms 把 PSRAM 环形缓冲里的日志追加写入 `/sdcard/log/panel_N.log`（写卡不关 flash cache，PSRAM 栈安全） |
 | `panel_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做本地/串口日志开关的 NVS 写入（写 flash 关 cache，PSRAM 栈不能碰） |
-| `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off`（无触控熄屏时间）与 `panel/scr_on`（亮屏/灭屏）的 NVS 写入（`xTaskNotifyGive` 唤醒） |
+| `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off`（无触控熄屏时间）、`panel/scr_on`（亮屏/灭屏）与 `panel/scr_sv`（屏保开关）的 NVS 写入（`xTaskNotifyGive` 唤醒） |
+| `saver_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做屏保时钟主题 `panel/clk_thm` 的 NVS 写入（`ui_screensaver_clock_set()` 跑在 LVGL 任务里，PSRAM 栈不能碰 flash） |
 | `theme_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做「界面主题」的 NVS 写入（`ui_theme_set_mode()` 跑在 LVGL 任务里，PSRAM 栈不能碰 flash） |
 | `knx_flash` | 4 KB，内部 RAM | 代理 `/littlefs/knx_eeprom.bin` 读写，4 KB 内部缓冲分块拷贝 |
 | `ota`（优先级 4） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`，固件升级的读文件 / 写协处理器线程（见第 12 节）；退出用 `vTaskDeleteWithCaps()` |

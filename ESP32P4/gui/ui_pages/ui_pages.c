@@ -19,6 +19,7 @@
 #include "knx_service.h"
 #include "ui_pages.h"
 #include "ui_page_function.h"
+#include "ui_screensaver.h"
 
 static const char *TAG = "ui_pages";
 
@@ -198,6 +199,7 @@ esp_err_t ui_pages_init(void)
     if (dm_system_value(DM_SYS_SCREEN_ON, &screen_on)) {
         ui_core_screen_always_on_set(screen_on.v.boolean);
     }
+    ui_screensaver_init();
     if (!s_task_started) {
         s_task_started = true;
         xTaskCreate(knx_link_task, "knx_link", 3072, NULL, 2, NULL);

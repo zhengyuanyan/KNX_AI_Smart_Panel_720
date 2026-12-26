@@ -35,6 +35,7 @@
 #include "ui_task_list.h"
 #include "ui_ota.h"
 #include "ota_service.h"
+#include "ui_screensaver.h"
 #include "ui_settings_sheet.h"
 
 #define SETTINGS_BRIGHTNESS_DEFAULT 80
@@ -62,6 +63,8 @@ typedef struct {
     lv_obj_t *mute_sw;
     lv_obj_t *local_log_sw;
     lv_obj_t *uart_log_sw;
+    lv_obj_t *saver_sw;
+    lv_obj_t *clock_theme;
     lv_obj_t *screen_on_sw;
     lv_obj_t *lock_sw;
     lv_obj_t *prox_sw;
@@ -94,6 +97,8 @@ static void refresh_knx(void);
 static void refresh_system_info(void);
 static void refresh_all(void);
 static void label_set_if_changed(lv_obj_t *label, const char *text);
+static void clock_dlg_open(void);
+static void clock_theme_row_cb(lv_event_t *e);
 
 /* ---------------- animation ---------------- */
 
@@ -196,6 +201,24 @@ static void screen_timeout_cb(ui_slider_t *slider, int32_t value, void *user_dat
         value = 0;
     }
     ui_core_screen_timeout_set((uint16_t)value);
+}
+
+/* 屏保: idle time from the 无触控熄屏 slider, clock theme from 时钟主题 below.
+ * Turning it on also opens 灭屏/亮屏 to 亮屏: the clock needs a lit screen, so the
+ * KNX object is written too (as if the switch of this card was tapped). */
+static void saver_switch_cb(lv_event_t *e)
+{
+    if (pg_busy() || lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) {
+        return;
+    }
+    lv_obj_t *sw = lv_event_get_current_target(e);
+    bool on = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    ui_core_saver_set(on);
+    if (on && dm_system_get_by_id(DM_SYS_SCREEN_ON) != NULL) {
+        knx_value_t v = knx_value_bool(true);
+        dm_system_write(DM_SYS_SCREEN_ON, &v);
+    }
+    refresh_system();
 }
 
 static void mute_switch_cb(lv_event_t *e)
@@ -416,6 +439,11 @@ static void refresh_theme(void)
     }
 }
 
+static void refresh_clock_theme(void)
+{
+    label_set_if_changed(s_ctx.clock_theme, ui_screensaver_clock_name(ui_screensaver_clock()));
+}
+
 static void refresh_system(void)
 {
     if (s_ctx.root == NULL) {
@@ -431,9 +459,19 @@ static void refresh_system(void)
             ui_slider_set_value(s_ctx.brightness, value);
         }
     }
-    if (s_ctx.screen_on_sw != NULL && dm_system_value(DM_SYS_SCREEN_ON, &v)) {
-        pg_switch_set_on(s_ctx.screen_on_sw, v.v.boolean);
+    if (s_ctx.saver_sw != NULL) {
+        pg_switch_set_on(s_ctx.saver_sw, ui_core_saver());
     }
+    if (s_ctx.screen_on_sw != NULL) {
+        /* 亮屏 is forced while the screensaver is on; the object follows it, so
+         * the switch shows what the panel is doing even before ETS writes it. */
+        bool on = ui_core_screen_always_on();
+        if (dm_system_value(DM_SYS_SCREEN_ON, &v)) {
+            on = v.v.boolean || ui_core_saver();
+        }
+        pg_switch_set_on(s_ctx.screen_on_sw, on);
+    }
+    refresh_clock_theme();
     if (s_ctx.mute_sw != NULL) {
         pg_switch_set_on(s_ctx.mute_sw, audio_manager_muted());
     }
@@ -662,13 +700,17 @@ static void build_screen(lv_obj_t *root)
     /* 屏幕未触控熄屏时间 (0 = 常亮), unit seconds. */
     ui_slider_create(card, NULL, "无触控熄屏", 0, SETTINGS_SCREEN_TIMEOUT_MAX, (int32_t)ui_core_screen_timeout(),
                      "s", screen_timeout_cb, NULL);
+    /* 屏保: after the no-touch timeout above the panel shows the clock of the
+     * 时钟主题 row instead of switching the screen off. */
+    s_ctx.saver_sw = switch_row(card, "屏保", ui_core_saver(), saver_switch_cb, NULL);
+    s_ctx.clock_theme = info_row_link(card, "时钟主题", clock_theme_row_cb);
     if (has_on) {
         const dm_system_field_t *f = dm_system_get_by_id(DM_SYS_SCREEN_ON);
         /* No value from the bus / ETS yet: show what the panel is doing
          * (灭屏, i.e. the no-touch timeout is in charge). */
         bool on = ui_core_screen_always_on();
         if (dm_system_value(DM_SYS_SCREEN_ON, &v)) {
-            on = v.v.boolean;
+            on = v.v.boolean || ui_core_saver();
         }
         s_ctx.screen_on_sw =
             switch_row(card, f != NULL ? f->name : "灭屏/亮屏", on, system_bool_cb, (void *)(uintptr_t)DM_SYS_SCREEN_ON);
@@ -865,6 +907,158 @@ static void haptic_motor_row_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
         haptic_dlg_open(true);
+    }
+}
+
+/* ---------------- 时钟主题 dialog (screensaver clock) ---------------- */
+
+static lv_obj_t *s_clock_dlg;
+
+static const char *const k_clock_hint[UI_SAVER_CLOCK_COUNT] = {
+    "深色表盘 · 红色秒针",
+    "白色表盘 · 数字刻度",
+    "大号数字 · 中文日期",
+};
+
+static void clock_dlg_close(void)
+{
+    if (s_clock_dlg != NULL) {
+        lv_obj_delete(s_clock_dlg);
+        s_clock_dlg = NULL;
+    }
+}
+
+static void clock_dlg_close_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        clock_dlg_close();
+    }
+}
+
+static void clock_dlg_row_cb(lv_event_t *e)
+{
+    if (pg_busy() || lv_event_get_code(e) != LV_EVENT_CLICKED) {
+        return;
+    }
+    int index = (int)(intptr_t)lv_event_get_user_data(e);
+    ui_screensaver_clock_set((ui_saver_clock_t)index);
+    refresh_clock_theme();
+    clock_dlg_open(); /* rebuild the list so the highlight follows */
+}
+
+/* One choice of the list: theme name, hint under it; the current one is
+ * highlighted with the primary style. */
+static void clock_dlg_row(lv_obj_t *parent, int index, bool active)
+{
+    const ui_theme_t *th = ui_theme_get();
+    lv_obj_t *btn = lv_button_create(parent);
+    if (btn == NULL) {
+        return;
+    }
+    lv_obj_remove_style_all(btn);
+    lv_obj_add_style(btn, active ? &th->button : &th->button_secondary, 0);
+    lv_obj_add_style(btn, active ? &th->button_pressed : &th->button_secondary_pressed, LV_STATE_PRESSED);
+    lv_obj_set_size(btn, LV_PCT(100), HAPTIC_ROW_HEIGHT + 12);
+    lv_obj_set_style_pad_hor(btn, 16, 0);
+    lv_obj_set_flex_flow(btn, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollable(btn, false);
+    lv_obj_add_event_cb(btn, clock_dlg_row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)index);
+    lv_obj_t *name = lv_label_create(btn);
+    if (name != NULL) {
+        lv_obj_set_style_text_font(name, th->font.body, 0);
+        lv_obj_set_style_text_color(name, active ? th->color.on_primary : th->color.text, 0);
+        lv_obj_set_width(name, LV_PCT(100));
+        lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_LEFT, 0);
+        lv_label_set_text(name, ui_screensaver_clock_name((ui_saver_clock_t)index));
+    }
+    lv_obj_t *hint = lv_label_create(btn);
+    if (hint != NULL) {
+        lv_obj_set_style_text_font(hint, th->font.small, 0);
+        lv_obj_set_style_text_color(hint, active ? th->color.on_primary : th->color.text_muted, 0);
+        lv_obj_set_width(hint, LV_PCT(100));
+        lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_LEFT, 0);
+        lv_label_set_text(hint, k_clock_hint[index]);
+    }
+}
+
+static void clock_dlg_open(void)
+{
+    const ui_theme_t *th = ui_theme_get();
+    clock_dlg_close();
+
+    lv_obj_t *dlg = lv_obj_create(lv_layer_top());
+    if (dlg == NULL) {
+        return;
+    }
+    lv_obj_remove_style_all(dlg);
+    lv_obj_set_size(dlg, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(dlg, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(dlg, LV_OPA_50, 0);
+    lv_obj_set_flex_flow(dlg, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(dlg, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(dlg, th->metrics.screen_pad, 0);
+    lv_obj_set_scrollable(dlg, false);
+
+    lv_obj_t *card = lv_obj_create(dlg);
+    if (card == NULL) {
+        lv_obj_delete(dlg);
+        return;
+    }
+    lv_obj_remove_style_all(card);
+    lv_obj_set_size(card, LV_PCT(92), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(card, th->color.surface, 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, th->metrics.card_radius, 0);
+    lv_obj_set_style_pad_all(card, th->metrics.card_pad, 0);
+    lv_obj_set_style_pad_row(card, 8, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_scrollable(card, false);
+
+    lv_obj_t *title = lv_label_create(card);
+    if (title != NULL) {
+        lv_obj_set_style_text_color(title, th->color.text, 0);
+        lv_obj_set_style_text_font(title, th->font.title, 0);
+        lv_label_set_text(title, "时钟主题");
+    }
+    lv_obj_t *sub = lv_label_create(card);
+    if (sub != NULL) {
+        lv_obj_set_style_text_color(sub, th->color.text_muted, 0);
+        lv_obj_set_style_text_font(sub, th->font.small, 0);
+        lv_label_set_text(sub, "屏保显示的时钟");
+    }
+
+    lv_obj_t *list = lv_obj_create(card);
+    if (list == NULL) {
+        lv_obj_delete(dlg);
+        return;
+    }
+    lv_obj_remove_style_all(list);
+    lv_obj_set_size(list, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_row(list, 8, 0);
+    lv_obj_set_scrollable(list, false);
+
+    ui_saver_clock_t current = ui_screensaver_clock();
+    for (int i = 0; i < UI_SAVER_CLOCK_COUNT; i++) {
+        clock_dlg_row(list, i, current == (ui_saver_clock_t)i);
+    }
+
+    lv_obj_t *footer = pg_row(card);
+    if (footer != NULL) {
+        lv_obj_set_height(footer, 52);
+        pg_pill(footer, "关闭", false, clock_dlg_close_cb, NULL);
+    }
+
+    s_clock_dlg = dlg;
+}
+
+static void clock_theme_row_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        clock_dlg_open();
     }
 }
 
@@ -1193,6 +1387,8 @@ void ui_settings_sheet_detach(void)
     }
     ui_event_unsubscribe(UI_EVENT_SYSTEM_VALUE, sheet_event_cb, NULL);
     ui_event_unsubscribe(UI_EVENT_KNX_STATUS, sheet_event_cb, NULL);
+    haptic_dlg_close();
+    clock_dlg_close();
     ui_network_detach();
     if (s_ctx.tick != NULL) {
         lv_timer_delete(s_ctx.tick);
