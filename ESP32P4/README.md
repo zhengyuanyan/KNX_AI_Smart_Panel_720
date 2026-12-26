@@ -314,6 +314,8 @@
 | `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off` 的 NVS 写入（`xTaskNotifyGive` 唤醒） |
 | `theme_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做「界面主题」的 NVS 写入（`ui_theme_set_mode()` 跑在 LVGL 任务里，PSRAM 栈不能碰 flash） |
 | `knx_flash` | 4 KB，内部 RAM | 代理 `/littlefs/knx_eeprom.bin` 读写，4 KB 内部缓冲分块拷贝 |
+| `ota`（优先级 4） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`，固件升级的读文件 / 写协处理器线程（见第 12 节）；退出用 `vTaskDeleteWithCaps()` |
+| `ota_flash`（优先级 4） | 4 KB，内部 RAM | 只在升级面板镜像时临时创建，代理 `esp_ota_begin/write/end/set_boot_partition`（写 flash 关 cache，PSRAM 栈不能碰），4 KB 内部读缓冲 |
 | `wifi_scan`（优先级 4） | 4 KB，**PSRAM** | `xTaskCreateWithCaps()`；`wifi_hosted_wifi_scan()` 扫描 AP，只做无线操作、不碰主 flash |
 | `net_job` / `radio_restore` / `link_recovery` / `knx_link` / `touch_poll` / `knx_selftest` | 内部 RAM | Wi-Fi / 蓝牙开关动作、开机恢复、UI↔KNX 状态桥、触摸轮询、KNX 自检（`knx_selftest` 读 KNX 存储、`link_recovery` 会重写协处理器 NVS，都必须用内部 RAM 栈） |
 
@@ -322,7 +324,10 @@
 `dma2d_default_isr` / `ppa_transaction_done_cb` / `shared_intr_isr`），原因是 IDF 的 PPA/DMA2D 驱动结构体用
 `MALLOC_CAP_DEFAULT` 分配，落在了 PSRAM（`ppa_priv.h` 的 `PPA_MEM_ALLOC_CAPS`），中断里读这些结构体时一旦
 撞上 flash cache 被关闭的窗口就会缺页；这两个 3 KB 的栈搬回内部 RAM 后连续 20+ 次开机不再复现。
-`touch_snd`、`panel_log`、`knx_stack`、`weather`、`mp3_player` 这些 PSRAM 栈任务本身不做主 flash 操作，保持 PSRAM。
+（后来复测同样现象：`touch_poll` + `knx_link` + `knx_selftest` 三个栈搬 PSRAM 后 12 次开机 panic 3 次，
+符号化后的栈是 `ppa_transaction_done_cb → ppa_recycle_transaction → xQueueGenericSendFromISR`
+（`ppa_core.c:529/466`，取的是 PSRAM 里的 0x4818xxxx 地址），搬回内部 RAM 后 12 次开机 0 次 panic。）
+`touch_snd`、`panel_log`、`knx_stack`、`weather`、`mp3_player`、`ota` 这些 PSRAM 栈任务本身不做主 flash 操作，保持 PSRAM。
 `lvgl`（32 KB）的栈同样在 **PSRAM**：LVGL 的堆、draw buffer、任务栈全都在 PSRAM，内部 RAM 只留非 LVGL 的东西（屏闪蓝是靠 DPI 时钟 + 256 KB L2 cache 的余量解决的，不是靠搬栈）。
 
 **Lottie 动画在被遮挡时暂停**（`ui_lottie.c` 的 `canvas_covered()`）：动画画布被设置面板或
@@ -545,12 +550,14 @@ I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB fre
 `merged-binary.bin`**（后者带 bootloader + 分区表，是串口烧写用的）。协处理器升级前必须先让协处理器
 上电（开 Wi-Fi 或蓝牙），否则 `esp_hosted_cp_ota_begin()` 会失败并提示「协处理器无响应」。
 
-任务放在 PSRAM（和 `lvgl` / `knx_stack` 一样，省内部 RAM）：`xTaskCreateWithCaps` 建的 `ota` 任务只读
-SD 卡、走 SDIO 发协处理器分片，全程不碰内部 flash，所以栈和协处理器路径的读缓冲（`eh_rpc_blob_take()`
-会拷一份）都在 PSRAM。**只有面板镜像的写 flash 走一个内部 RAM 的小任务 `ota_flash`（4 KB 栈 + 4 KB 内部
-RAM 读缓冲）**：`esp_ota_begin/write/end/set_boot_partition` 会关 flash cache，这时整片 PSRAM 都不可访问，
-PSRAM 栈的任务调用它必触发 `esp_task_stack_is_sane_cache_disabled()` 断言，而且要写给 flash 驱动的指针
-本身也得在内部 RAM。两个任务退出时都会打栈水位（实测 `ota` 用 ~1.2 KB、`ota_flash` 用 ~1.6 KB）。
+任务放在 PSRAM（和 `lvgl` / `knx_stack` 一样，省内部 RAM）：`xTaskCreateWithCaps` 建的 `ota` 任务（12 KB
+栈）只读 SD 卡、走 SDIO 发协处理器分片，全程不碰内部 flash，所以栈、任务参数和协处理器路径的读缓冲
+（`eh_rpc_blob_take()` 会拷一份）都在 PSRAM —— **协处理器升级期间内部 RAM 占用为 0**。**只有面板镜像的
+写 flash 走一个内部 RAM 的小任务 `ota_flash`（4 KB 栈 + 4 KB 内部 RAM 读缓冲）**：
+`esp_ota_begin/write/end/set_boot_partition` 会关 flash cache，这时整片 PSRAM 都不可访问，PSRAM 栈的任务
+调用它必触发 `esp_task_stack_is_sane_cache_disabled()` 断言（`spi_flash/cache_utils.c` 里那行 `assert`），
+而且要写给 flash 驱动的指针本身也得在内部 RAM。两个任务退出时都会打栈水位（实测 `ota` 用 ~1.2 KB、
+`ota_flash` 用 ~1.6 KB）。
 
 写 flash 期间 PPA 取不到 PSRAM，正在进行的刷新会丢，所以 `ota_task` 起来后先等 `OTA_UI_SETTLE_MS`
 （300 ms）让进度弹窗画完再开始擦写，`ui_ota.c` 的 `build()` 每次换页也会整层 `lv_obj_invalidate()` 重画。

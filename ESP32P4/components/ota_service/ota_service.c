@@ -20,7 +20,7 @@
 
 static const char *TAG = "ota_service";
 
-#define OTA_TASK_STACK   8192 /* PSRAM: file I/O and the SDIO link only */
+#define OTA_TASK_STACK   12288 /* PSRAM: file I/O and the SDIO link only */
 #define OTA_TASK_PRIO    4
 /* The panel image is written by a helper task with an internal RAM stack: the
  * esp_ota_*() calls disable the flash cache, and PSRAM (this task's stack) is
@@ -415,7 +415,7 @@ static void ota_task(void *arg)
     FILE *f = fopen(job->path, "rb");
     if (f == NULL) {
         set_failed("无法打开固件文件");
-        free(job);
+        heap_caps_free(job);
         vTaskDeleteWithCaps(NULL);
         return;
     }
@@ -425,7 +425,7 @@ static void ota_task(void *arg)
     if (size <= 0) {
         fclose(f);
         set_failed("固件文件是空的");
-        free(job);
+        heap_caps_free(job);
         vTaskDeleteWithCaps(NULL);
         return;
     }
@@ -440,12 +440,12 @@ static void ota_task(void *arg)
         set_message(job->target == OTA_TARGET_PICO ? "协处理器升级完成，正在重启…" : "升级完成，正在重启…");
         ESP_LOGI(TAG, "OTA done (%s), restarting", job->target == OTA_TARGET_PICO ? "PICO" : "P4");
         ESP_LOGI(TAG, "ota task %u B of its stack left", (unsigned)uxTaskGetStackHighWaterMark(NULL));
-        free(job);
+        heap_caps_free(job);
         vTaskDelay(pdMS_TO_TICKS(OTA_REBOOT_MS));
         esp_restart();
     }
     ESP_LOGI(TAG, "ota task done, %u B of its stack left", (unsigned)uxTaskGetStackHighWaterMark(NULL));
-    free(job);
+    heap_caps_free(job);
     vTaskDeleteWithCaps(NULL);
 }
 
@@ -457,7 +457,7 @@ esp_err_t ota_service_start(ota_target_t target, const char *path)
     if (path == NULL || path[0] == '\0') {
         return ESP_ERR_INVALID_ARG;
     }
-    ota_job_t *job = calloc(1, sizeof(*job));
+    ota_job_t *job = heap_caps_calloc(1, sizeof(*job), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (job == NULL) {
         return ESP_ERR_NO_MEM;
     }
@@ -476,7 +476,7 @@ esp_err_t ota_service_start(ota_target_t target, const char *path)
      * internal RAM helper task of ota_flash_p4(). */
     if (xTaskCreateWithCaps(ota_task, "ota", OTA_TASK_STACK, job, OTA_TASK_PRIO, NULL,
                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-        free(job);
+        heap_caps_free(job);
         set_failed("无法创建升级任务");
         return ESP_ERR_NO_MEM;
     }
