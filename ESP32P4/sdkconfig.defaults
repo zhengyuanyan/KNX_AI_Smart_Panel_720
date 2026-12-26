@@ -40,11 +40,12 @@ CONFIG_LV_USE_CLIB_SPRINTF=y
 CONFIG_LV_USE_FONT_COMPRESSED=y
 CONFIG_LV_USE_FONT_PLACEHOLDER=y
 CONFIG_LV_DEF_REFR_PERIOD=8
-# Montserrat 12 / 18 / 48 for the dark CHRONO screensaver dial (the digits of the
-# readouts, the captions and the 12 / 3 / 6 / 9 numerals).
+# Montserrat 8 / 10 / 12 / 32 for the dark CHRONO screensaver dial (readout digits,
+# captions, 12 / 3 / 6 / 9 numerals).
+CONFIG_LV_FONT_MONTSERRAT_8=y
+CONFIG_LV_FONT_MONTSERRAT_10=y
 CONFIG_LV_FONT_MONTSERRAT_12=y
-CONFIG_LV_FONT_MONTSERRAT_18=y
-CONFIG_LV_FONT_MONTSERRAT_48=y
+CONFIG_LV_FONT_MONTSERRAT_32=y
 CONFIG_LV_DPI_DEF=260
 
 # Lottie animations of the home weather card (lv_lottie + the ThorVG vector

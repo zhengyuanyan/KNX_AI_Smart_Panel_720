@@ -167,20 +167,20 @@
     - **屏保状态下触碰屏幕 → 关闭时钟、收起设置面板、返回首页**（`ui_nav_goto("home")`），日志
       `screensaver touched -> home`。
     - 三个时钟（`build_dark_dial()` / `build_white_dial()` / `build_digital()`，全部画在 `lv_layer_top()` 的整屏
-      对象上，固定深色配色，不随界面主题变），都只占屏幕中间约 2/3（深色盘直径 530、白色盘 410、数字时钟约
+      对象上，固定深色配色，不随界面主题变），都只占屏幕中间（深色盘直径 350、白色盘 410、数字时钟约
       370 px 宽），四周留白：
-      * **深色指针**（CHRONO 表盘，尺寸/颜色全部按样图量出来）：纯黑表盘（0x0d0d0d）+ 2 px 细边（0x2a2a2a）、
-        12 根 4×16 px 时标（0x8c8c8c）+ 48 根 2×8 px 细刻度（0x3a3a3a）、4 个数字 12/3/6/9（Montserrat 14，
-        0x555555，半径 213 px）、表盘上方「CHRONO」（Montserrat 18）/「TIMEPIECE」（Montserrat 12）、
-        下方「FIELD CERTIFIED」与秒数「07s」；左右两个 r=81 px 的副表盘（填充 0x111111 + 2 px 细环，圆心
-        (∓102, +48)）里是 24 小时制的「19 HRS」/「17 MIN」（Montserrat 48 白色数字 + 14 号小字标签）；
-        指针：时针 7 px 宽 0.49R（0xe8e8e8）、分针 4 px 宽 0.66R（0xd0d0d0）、秒针 1 px 发丝线 0.84R + 轴心处
-        一小段 4 px 粗根；轴心是 0x0d0d0d 实心小圆外套 4 px 亮环。
-        实现是 `watch_clock` 那套自绘双图层：`dark_layer()` 建两个 530×530 的透明层，各挂一个
-        `LV_EVENT_DRAW_MAIN` 回调，用 `lv_draw_line` / `lv_draw_rect` 直接往 layer 上画，文字用 `lv_label`
-        子对象（`dark_label()`，以表盘中心对齐）；`face` 层（表盘、细边、刻度、副表盘）只在重建时画，`hands` 层
-        （指针、轴心、三个读数）只在**秒数变化**时 `lv_obj_invalidate()` 一次（1 Hz），LVGL 会自己把底下的
-        `face` 一起重绘。
+      * **深色指针**（CHRONO 表盘，全部是普通 LVGL 对象，不用自绘回调）：纯黑表盘（0x0d0d0d）+ 2 px 细边
+        （0x2a2a2a）、12 根 3×11 px 时标（0x8c8c8c）+ 48 根 1×6 px 细刻度（0x555555）、4 个数字 12/3/6/9
+        （Montserrat 10，0x555555，半径 141 px）、表盘上方「CHRONO」（Montserrat 12）/「TIMEPIECE」
+        （Montserrat 8）、下方「FIELD CERTIFIED」（Montserrat 8）与秒数「07s」（Montserrat 10）；左右两个
+        d=107 px 的副表盘（填充 0x111111 + 2 px 细环，圆心 (∓67, +32)）里是 24 小时制的「19 HRS」/「17 MIN」
+        （Montserrat 32 白色数字 + 10 号小字）；指针：时针 5 px 宽 0.49R（0xe8e8e8）、分针 3 px 宽 0.66R
+        （0xd0d0d0）、秒针 1 px 发丝线 0.84R + 轴心处一小段 4 px 粗根；轴心是 0x0d0d0d 小圆外套 3 px 亮环。
+        实现：表盘/副表盘/轴心用 `disc()`（`lv_obj` + `LV_RADIUS_CIRCLE`），60 根刻度用 `mark()`（`lv_line`，
+        共用静态点池 `s_tick_pts`），三根指针用 `hand_part()` / `hand_draw()`（`lv_line`，和白色表盘同一套），
+        文字用 `dark_label()`（`lv_label` + `lv_obj_align(LV_ALIGN_CENTER, dx, dy)`）。`dark_update()` 每秒
+        只动指针的线对象和变化的读数标签，LVGL 自己只重绘这些对象覆盖的小块区域。
+        所有尺寸/配色是把样图的 530 px 表盘按 350/530 等比缩小（字号取整数档：8 / 10 / 12 / 32）。
       * **白色指针**：白色表盘、1–12 数字（`th->font.number`）、60 根刻度、圆头黑色时/分针 + 红色秒针，表盘上方
         一个「上午 / 下午」胶囊（当前半天高亮）。
       * **数字时钟**：编进固件的 160 px 数字字体（`ui_clock_font.c`，只有 0–9 和冒号）+ 秒 + 中文日期

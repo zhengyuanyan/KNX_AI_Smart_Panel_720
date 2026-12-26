@@ -10,11 +10,11 @@
  *   touch               -> close the clock, close the settings sheet and go to
  *                          the home page
  *
- * Three clock themes (时钟主题 in the settings sheet): a dark CHRONO dial painted
- * on two self drawing layers, a white analog dial built from lines and a big
- * digital clock with a Chinese date line. The theme is stored in NVS
- * (panel/clk_thm) through a small task whose stack stays in internal RAM: the
- * LVGL task stack is in PSRAM and cannot touch the flash. */
+ * Three clock themes (时钟主题 in the settings sheet): a dark CHRONO dial, a
+ * white analog dial and a big digital clock with a Chinese date line, all built
+ * from LVGL objects. The theme is stored in NVS (panel/clk_thm) through a small
+ * task whose stack stays in internal RAM: the LVGL task stack is in PSRAM and
+ * cannot touch the flash. */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -304,118 +304,41 @@ static void hand_draw(saver_hand_t *hand, double deg)
  * A flat black dial with 12 indices and thin minute ticks, the 12 / 3 / 6 / 9
  * numerals, the CHRONO / TIMEPIECE caption, and two sub-dial readouts (hours
  * on the left, minutes on the right) around the hands with the seconds below.
- * Two layers paint it: `face` holds everything that never changes, `hands`
- * (transparent, on top) the hands, the hub and the three readouts. Only the
- * hands layer is invalidated, and only when the second changes. All numbers
- * are the pixel measurements of the mockup for a 530 px dial. */
+ * Built from plain LVGL objects - one disc for the face, two for the readouts,
+ * one lv_line per tick, one lv_line per hand part and lv_label for the texts -
+ * so LVGL only repaints what actually moves: the hands (their line bounding
+ * boxes) and the readouts when the minute / second changes. All numbers are
+ * the pixel measurements of the mockup scaled from its 530 px dial to 350 px. */
 
-#define DARK_DIAL_SIZE 530
+#define DARK_DIAL_SIZE 350
 #define DARK_DIAL_BG 0x0d0d0d
 #define DARK_RIM 0x2a2a2a
-#define DARK_SUBDIAL_R 81
-#define DARK_SUBDIAL_DX 102
-#define DARK_SUBDIAL_DY 48
+#define DARK_SUBDIAL_D 107 /* diameter of the two readout discs */
+#define DARK_SUBDIAL_DX 67
+#define DARK_SUBDIAL_DY 32
 
 typedef struct {
-    lv_obj_t *face;
-    lv_obj_t *hands;
+    saver_hand_t hour_hand;
+    saver_hand_t minute_hand;
+    saver_hand_t second_hand;
     lv_obj_t *hour_label;
     lv_obj_t *min_label;
     lv_obj_t *sec_label;
     int hh; /* values shown by the readouts, -1 = not set yet */
     int mm;
     int ss;
-    int stamp; /* hh:mm:ss of the last hands repaint, -1 = not set yet */
+    int stamp; /* hh:mm:ss of the last update, -1 = not set yet */
 } saver_dark_t;
 
 static saver_dark_t s_dark;
 
-static void dark_line(lv_layer_t *layer, lv_coord_t x1, lv_coord_t y1, lv_coord_t x2, lv_coord_t y2,
-                      uint32_t color, lv_coord_t width, bool rounded)
-{
-    lv_draw_line_dsc_t dsc;
-    lv_draw_line_dsc_init(&dsc);
-    dsc.p1.x = x1;
-    dsc.p1.y = y1;
-    dsc.p2.x = x2;
-    dsc.p2.y = y2;
-    dsc.color = lv_color_hex(color);
-    dsc.width = width;
-    dsc.opa = LV_OPA_COVER;
-    dsc.round_start = rounded;
-    dsc.round_end = rounded;
-    lv_draw_line(layer, &dsc);
-}
-
-/* Filled disc with an optional ring (the ring is drawn inside `radius`). */
-static void dark_disc(lv_layer_t *layer, lv_coord_t cx, lv_coord_t cy, lv_coord_t radius, uint32_t bg,
-                      uint32_t border, lv_coord_t border_w)
-{
-    lv_area_t area;
-    lv_area_set(&area, cx - radius, cy - radius, cx + radius, cy + radius);
-    lv_draw_rect_dsc_t dsc;
-    lv_draw_rect_dsc_init(&dsc);
-    dsc.radius = LV_RADIUS_CIRCLE;
-    dsc.bg_color = lv_color_hex(bg);
-    dsc.bg_opa = LV_OPA_COVER;
-    if (border_w > 0) {
-        dsc.border_color = lv_color_hex(border);
-        dsc.border_width = border_w;
-        dsc.border_opa = LV_OPA_COVER;
-    }
-    lv_draw_rect(layer, &dsc, &area);
-}
-
-static void dark_ring(lv_layer_t *layer, lv_coord_t cx, lv_coord_t cy, lv_coord_t radius, uint32_t border,
-                      lv_coord_t border_w)
-{
-    lv_area_t area;
-    lv_area_set(&area, cx - radius, cy - radius, cx + radius, cy + radius);
-    lv_draw_rect_dsc_t dsc;
-    lv_draw_rect_dsc_init(&dsc);
-    dsc.radius = LV_RADIUS_CIRCLE;
-    dsc.bg_opa = LV_OPA_TRANSP;
-    dsc.border_color = lv_color_hex(border);
-    dsc.border_width = border_w;
-    dsc.border_opa = LV_OPA_COVER;
-    lv_draw_rect(layer, &dsc, &area);
-}
-
-/* Centre and radius of a dial layer, in screen pixels. */
-static void dark_center(lv_obj_t *obj, lv_coord_t *cx, lv_coord_t *cy, lv_coord_t *radius)
-{
-    lv_area_t coords;
-    lv_obj_get_coords(obj, &coords);
-    const lv_coord_t w = lv_area_get_width(&coords);
-    const lv_coord_t h = lv_area_get_height(&coords);
-    *cx = coords.x1 + w / 2;
-    *cy = coords.y1 + h / 2;
-    *radius = (w < h ? w : h) / 2;
-}
-
-/* One full size, self drawing layer of the dark dial. */
-static lv_obj_t *dark_layer(lv_obj_t *parent, lv_event_cb_t draw_cb)
-{
-    lv_obj_t *o = lv_obj_create(parent);
-    if (o == NULL) {
-        return NULL;
-    }
-    lv_obj_remove_style_all(o);
-    lv_obj_set_clickable(o, false);
-    lv_obj_set_scrollable(o, false);
-    lv_obj_set_size(o, DARK_DIAL_SIZE, DARK_DIAL_SIZE);
-    lv_obj_center(o);
-    lv_obj_add_event_cb(o, draw_cb, LV_EVENT_DRAW_MAIN, NULL);
-    return o;
-}
-
-/* Centred label of one of the dial layers: (dx, dy) is the offset from the
- * dial centre. Montserrat puts the cap height in the middle of the line box,
- * so centring the label centres the glyphs. */
-static lv_obj_t *dark_label(lv_obj_t *parent, const char *text, const lv_font_t *font, uint32_t color,
+/* Centred label of the dark dial: (dx, dy) is the offset from the middle of the
+ * screen, where the dial sits. Montserrat puts the cap height in the middle of
+ * the line box, so centring the label centres the glyphs. */
+static lv_obj_t *dark_label(const char *text, const lv_font_t *font, uint32_t color,
                             lv_coord_t letter_space, lv_coord_t dx, lv_coord_t dy)
 {
-    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_t *l = lv_label_create(s_ui.root);
     if (l == NULL) {
         return NULL;
     }
@@ -428,117 +351,81 @@ static lv_obj_t *dark_label(lv_obj_t *parent, const char *text, const lv_font_t 
     return l;
 }
 
-static void dark_face_draw_cb(lv_event_t *e)
+static void dark_disc(const lv_coord_t cx_off, const lv_coord_t cy_off, lv_coord_t d, uint32_t bg,
+                      uint32_t border, lv_coord_t border_w)
 {
-    if (lv_event_get_code(e) != LV_EVENT_DRAW_MAIN) {
-        return;
+    lv_obj_t *o = disc(s_ui.root, d, bg, border, border_w);
+    if (o != NULL) {
+        lv_obj_align(o, LV_ALIGN_CENTER, cx_off, cy_off);
     }
-    lv_layer_t *layer = lv_event_get_layer(e);
-    lv_coord_t cx = 0;
-    lv_coord_t cy = 0;
-    lv_coord_t radius = 0;
-    dark_center(lv_event_get_target(e), &cx, &cy, &radius);
-
-    /* face with the thin rim, then the two discs of the readouts */
-    dark_disc(layer, cx, cy, radius, DARK_DIAL_BG, DARK_RIM, 2);
-    dark_disc(layer, cx - DARK_SUBDIAL_DX, cy + DARK_SUBDIAL_DY, DARK_SUBDIAL_R, 0x111111, DARK_RIM, 2);
-    dark_disc(layer, cx + DARK_SUBDIAL_DX, cy + DARK_SUBDIAL_DY, DARK_SUBDIAL_R, 0x111111, DARK_RIM, 2);
-
-    /* 12 indices (4 x 16 px) and the 48 thin minute ticks between them */
-    for (int i = 0; i < 60; i++) {
-        const double deg = i * 6.0;
-        const bool hour_index = (i % 5) == 0;
-        lv_coord_t x1 = 0;
-        lv_coord_t y1 = 0;
-        lv_coord_t x2 = 0;
-        lv_coord_t y2 = 0;
-        polar(cx, cy, deg, hour_index ? radius * 883 / 1000 : radius * 913 / 1000, &x1, &y1);
-        polar(cx, cy, deg, radius * 943 / 1000, &x2, &y2);
-        dark_line(layer, x1, y1, x2, y2, hour_index ? 0x8c8c8c : 0x3a3a3a, hour_index ? 4 : 2, false);
-    }
-}
-
-static void dark_hands_draw_cb(lv_event_t *e)
-{
-    if (lv_event_get_code(e) != LV_EVENT_DRAW_MAIN) {
-        return;
-    }
-    saver_now_t now;
-    saver_now(&now);
-    if (!now.valid) {
-        return;
-    }
-    lv_layer_t *layer = lv_event_get_layer(e);
-    lv_coord_t cx = 0;
-    lv_coord_t cy = 0;
-    lv_coord_t radius = 0;
-    dark_center(lv_event_get_target(e), &cx, &cy, &radius);
-
-    const double seconds = now.second;
-    const double minutes = now.minute + seconds / 60.0;
-    const double hours = (now.hour % 12) + minutes / 60.0;
-    lv_coord_t x = 0;
-    lv_coord_t y = 0;
-
-    /* plain light bars: the hour hand is the wider of the two */
-    polar(cx, cy, hours * 30.0, radius * 487 / 1000, &x, &y);
-    dark_line(layer, cx, cy, x, y, 0xe8e8e8, 7, false);
-    polar(cx, cy, minutes * 6.0, radius * 664 / 1000, &x, &y);
-    dark_line(layer, cx, cy, x, y, 0xd0d0d0, 4, false);
-
-    /* second hand: a hairline to the rim with a short thick base at the hub */
-    lv_coord_t b0x = 0;
-    lv_coord_t b0y = 0;
-    lv_coord_t b1x = 0;
-    lv_coord_t b1y = 0;
-    polar(cx, cy, seconds * 6.0, radius * 838 / 1000, &x, &y);
-    dark_line(layer, cx, cy, x, y, 0xffffff, 1, false);
-    polar(cx, cy, seconds * 6.0, radius * 38 / 1000, &b0x, &b0y);
-    polar(cx, cy, seconds * 6.0, radius * 102 / 1000, &b1x, &b1y);
-    dark_line(layer, b0x, b0y, b1x, b1y, 0xffffff, 4, true);
-
-    /* hub: the dark hole over the hands, then its light ring */
-    dark_disc(layer, cx, cy, radius * 19 / 1000, DARK_DIAL_BG, 0, 0);
-    dark_ring(layer, cx, cy, radius * 34 / 1000, 0xcccccc, 4);
 }
 
 static void build_dark_dial(void)
 {
-    s_dark.face = dark_layer(s_ui.root, dark_face_draw_cb);
-    if (s_dark.face != NULL) {
-        static const struct {
-            const char *text;
-            lv_coord_t dx;
-            lv_coord_t dy;
-        } k_num[] = {
-            {"12", 0, -213}, {"3", 213, 0}, {"6", 0, 213}, {"9", -213, 0},
-        };
-        for (size_t i = 0; i < sizeof(k_num) / sizeof(k_num[0]); i++) {
-            dark_label(s_dark.face, k_num[i].text, &lv_font_montserrat_14, 0x555555, 0, k_num[i].dx,
-                       k_num[i].dy);
+    const lv_coord_t cx = s_ui.w / 2;
+    const lv_coord_t cy = s_ui.h / 2;
+    const lv_coord_t r = DARK_DIAL_SIZE / 2;
+    s_ui.cx = cx;
+    s_ui.cy = cy;
+
+    /* face with the thin rim, then the two discs of the readouts */
+    dark_disc(0, 0, DARK_DIAL_SIZE, DARK_DIAL_BG, DARK_RIM, 2);
+    dark_disc(-DARK_SUBDIAL_DX, DARK_SUBDIAL_DY, DARK_SUBDIAL_D, 0x111111, DARK_RIM, 2);
+    dark_disc(DARK_SUBDIAL_DX, DARK_SUBDIAL_DY, DARK_SUBDIAL_D, 0x111111, DARK_RIM, 2);
+
+    /* 12 indices (3 x 11 px) and the 48 thin minute ticks between them */
+    for (int i = 0; i < 60; i++) {
+        const double deg = i * 6.0;
+        if ((i % 5) == 0) {
+            mark(s_ui.root, deg, r * 883 / 1000, r * 943 / 1000, 3, 0x8c8c8c, 0, LV_OPA_COVER);
+        } else {
+            mark(s_ui.root, deg, r * 913 / 1000, r * 943 / 1000, 1, 0x555555, 0, LV_OPA_COVER);
         }
-        dark_label(s_dark.face, "CHRONO", &lv_font_montserrat_18, 0xcccccc, 1, 0, -96);
-        dark_label(s_dark.face, "TIMEPIECE", &lv_font_montserrat_12, 0x3a3a3a, 2, 0, -71);
-        dark_label(s_dark.face, "HRS", &lv_font_montserrat_14, 0x666666, 0, -DARK_SUBDIAL_DX, 86);
-        dark_label(s_dark.face, "MIN", &lv_font_montserrat_14, 0x666666, 0, DARK_SUBDIAL_DX, 86);
-        dark_label(s_dark.face, "FIELD CERTIFIED", &lv_font_montserrat_12, 0x2e2e2e, 0, 0, 161);
     }
 
-    s_dark.hands = dark_layer(s_ui.root, dark_hands_draw_cb);
-    if (s_dark.hands != NULL) {
-        s_dark.hour_label = dark_label(s_dark.hands, "--", &lv_font_montserrat_48, 0xffffff, 0,
-                                       -DARK_SUBDIAL_DX, 38);
-        s_dark.min_label = dark_label(s_dark.hands, "--", &lv_font_montserrat_48, 0xffffff, 0,
-                                      DARK_SUBDIAL_DX, 38);
-        s_dark.sec_label = dark_label(s_dark.hands, "--s", &lv_font_montserrat_14, 0x555555, 0, 0, 183);
+    /* 12 / 3 / 6 / 9 just inside the indices, the captions and the readout names */
+    static const struct {
+        const char *text;
+        lv_coord_t dx;
+        lv_coord_t dy;
+    } k_num[] = {
+        {"12", 0, -141}, {"3", 141, 0}, {"6", 0, 141}, {"9", -141, 0},
+    };
+    for (size_t i = 0; i < sizeof(k_num) / sizeof(k_num[0]); i++) {
+        dark_label(k_num[i].text, &lv_font_montserrat_10, 0x555555, 0, k_num[i].dx, k_num[i].dy);
     }
+    dark_label("CHRONO", &lv_font_montserrat_12, 0xcccccc, 1, 0, -63);
+    dark_label("TIMEPIECE", &lv_font_montserrat_8, 0x3a3a3a, 1, 0, -47);
+    dark_label("HRS", &lv_font_montserrat_10, 0x666666, 0, -DARK_SUBDIAL_DX, 57);
+    dark_label("MIN", &lv_font_montserrat_10, 0x666666, 0, DARK_SUBDIAL_DX, 57);
+    dark_label("FIELD CERTIFIED", &lv_font_montserrat_8, 0x2e2e2e, 0, 0, 106);
+
+    /* hands: light bars, the second hand a hairline with a short thick base */
+    hand_part(s_ui.root, &s_dark.hour_hand, 0, r * 487 / 1000, false, 5, 0xe8e8e8, LV_OPA_COVER, 0.0);
+    hand_part(s_ui.root, &s_dark.minute_hand, 0, r * 664 / 1000, false, 3, 0xd0d0d0, LV_OPA_COVER, 0.0);
+    hand_part(s_ui.root, &s_dark.second_hand, 0, r * 838 / 1000, false, 1, 0xffffff, LV_OPA_COVER, 0.0);
+    hand_part(s_ui.root, &s_dark.second_hand, 1, r * 102 / 1000, true, 4, 0xffffff, LV_OPA_COVER, 0.0);
+
+    /* hub: the dark hole over the hands, then its light ring (3 px) */
+    dark_disc(0, 0, 7, DARK_DIAL_BG, 0, 0);
+    lv_obj_t *ring = disc(s_ui.root, 12, DARK_DIAL_BG, 0xcccccc, 3);
+    if (ring != NULL) {
+        lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
+        lv_obj_center(ring);
+    }
+
+    /* the three readouts (filled in by dark_update()) */
+    s_dark.hour_label = dark_label("--", &lv_font_montserrat_32, 0xffffff, 0, -DARK_SUBDIAL_DX, 25);
+    s_dark.min_label = dark_label("--", &lv_font_montserrat_32, 0xffffff, 0, DARK_SUBDIAL_DX, 25);
+    s_dark.sec_label = dark_label("--s", &lv_font_montserrat_10, 0x555555, 0, 0, 121);
 }
 
-/* Hands layer state, cleared whenever the dial is built or torn down. */
+/* Hands and readouts of the dark dial, cleared whenever it is built or torn down. */
 static void dark_reset(void)
 {
-    s_dark.face = NULL;
-    s_dark.hands = NULL;
+    memset(&s_dark.hour_hand, 0, sizeof(s_dark.hour_hand));
+    memset(&s_dark.minute_hand, 0, sizeof(s_dark.minute_hand));
+    memset(&s_dark.second_hand, 0, sizeof(s_dark.second_hand));
     s_dark.hour_label = NULL;
     s_dark.min_label = NULL;
     s_dark.sec_label = NULL;
@@ -548,9 +435,7 @@ static void dark_reset(void)
     s_dark.stamp = -1;
 }
 
-/* Refreshes the three readouts and asks for a new hands frame, at most once
- * per second. The face is never invalidated: LVGL redraws it under the hands
- * layer by itself. */
+/* Points the three hands and refreshes the readouts, at most once per second. */
 static void dark_update(const saver_now_t *now)
 {
     const int stamp = now->hour * 3600 + now->minute * 60 + now->second;
@@ -558,6 +443,12 @@ static void dark_update(const saver_now_t *now)
         return;
     }
     s_dark.stamp = stamp;
+    const double hour_deg = ((now->hour % 12) + now->minute / 60.0 + now->second / 3600.0) * 30.0;
+    const double minute_deg = (now->minute + now->second / 60.0) * 6.0;
+    hand_draw(&s_dark.hour_hand, hour_deg);
+    hand_draw(&s_dark.minute_hand, minute_deg);
+    hand_draw(&s_dark.second_hand, now->second * 6.0);
+
     char buf[8];
     if (s_dark.hour_label != NULL && s_dark.hh != now->hour) {
         s_dark.hh = now->hour;
@@ -573,9 +464,6 @@ static void dark_update(const saver_now_t *now)
         s_dark.ss = now->second;
         snprintf(buf, sizeof(buf), "%02ds", now->second);
         lv_label_set_text(s_dark.sec_label, buf);
-    }
-    if (s_dark.hands != NULL) {
-        lv_obj_invalidate(s_dark.hands);
     }
 }
 
@@ -998,3 +886,4 @@ bool ui_screensaver_active(void)
 {
     return s_ui.active;
 }
+
