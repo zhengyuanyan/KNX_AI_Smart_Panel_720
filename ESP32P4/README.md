@@ -148,11 +148,14 @@
   * 外观：深色/浅色主题（默认深色，存 NVS `panel/theme`，重启后保持上次的选择；开机在
     `ui_theme_init()` 里先读出来再套配色，界面从第一帧就是上次的主题）；浅色主题背光按 55% 驱动。
   * 屏幕：亮度滑块（默认 80%）、无触控熄屏时间（默认 60 s，最大 3600 s，存 NVS `panel/scr_off`）、
-    **亮屏/灭屏**开关（KNX 对象 `Screen_on_off`）、整机屏锁开关、接近感应开关（后三项是 ETS 参数）。
+    **亮屏/灭屏**开关（KNX 对象 `Screen_on_off`，存 NVS `panel/scr_on`，1 = 亮屏 / 0 = 灭屏，重启后保持上次的选择）、
+    整机屏锁开关、接近感应开关（后三项是 ETS 参数）。
     **亮屏**=一直亮着、不看无触控熄屏时间（熄灭中的屏幕会立刻点亮），**灭屏**=交给无触控熄屏时间管
     （超时后熄灭，触摸再点亮）；写这个对象走 `dm_system_write()`，`ui_pages.c` 的 `system_event_handler()`
     收到 `UI_EVENT_SYSTEM_VALUE` 后调 `ui_core_screen_always_on_set()`，开关本身不做别的事，所以 ETS 总线
-    写 1/0 和面板上的开关效果一样；开机时该对象还没有值，默认按灭屏（时间到就熄屏）。
+    写 1/0 和面板上的开关效果一样。开机的顺序：`ui_core_init()` 先从 NVS 恢复上次的模式（`screen_mode_load()`，
+    日志 `screen mode from NVS: 亮屏/灭屏`），`ui_pages_init()` 再套用 KNX 对象的值（总线在开机时给过值就以总线为准）；
+    两个值都通过内部 RAM 的 `ui_nvs` 任务写 NVS（界面回调跑在 PSRAM 栈上，不能直接写 flash，改动后防抖约 2 s 再落盘）。
   * 触控感知（独立卡片 `build_touch()`）：**静音（关闭功放）**开关（`audio_manager_set_muted()`，控制 TC8002D 的
     SHUTDOWN 使能，存 NVS `panel/amp_mute`；打开后本机喇叭全部静音，播放照常继续；NVS 写入由内部 RAM 的
     `audio_nvs` 任务异步做，界面任务（PSRAM 栈）里不会碰 flash）+ **触控音量**滑块（默认 60%，存 NVS
@@ -295,6 +298,7 @@
 | `bt_names/<12 位 hex 地址>` | 已配对设备名字（Bluedroid 只保存链路密钥） |
 | `cp_info/chip`、`hosted`、`chip_id` | 协处理器芯片与 ESP-Hosted 固件版本（断电时仍可显示） |
 | `panel/scr_off` | 无触控熄屏时间（秒） |
+| `panel/scr_on` | 亮屏/灭屏：1 = 亮屏（忽略无触控熄屏时间），0 = 灭屏 |
 | `panel/theme` | 界面主题（0 = 深色，1 = 浅色，设置面板 → 外观） |
 | `panel/touch_vol` | 触控音量（0–100，0 = 不出声） |
 | `panel/log_sd`、`log_uart` | 本地日志（写 SD 卡）与串口日志开关（0/1） |
@@ -320,7 +324,7 @@
 | `haptic_nvs`（优先级 3） | 2.5 KB，内部 RAM | 只做振动开关 / 强度 / 效果 / 电机的 NVS 写入（同上；400 ms 防抖，拖滑块只写一次）。振动本身不占任务：`haptic_play()` 只是在 LVGL 任务里发一次 I2C（先读 GO 位，再写 GO = 1） |
 | `panel_log`（优先级 2） | 6 KB，**PSRAM** | `xTaskCreateWithCaps()`；每 500 ms 把 PSRAM 环形缓冲里的日志追加写入 `/sdcard/log/panel_N.log`（写卡不关 flash cache，PSRAM 栈安全） |
 | `panel_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做本地/串口日志开关的 NVS 写入（写 flash 关 cache，PSRAM 栈不能碰） |
-| `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off` 的 NVS 写入（`xTaskNotifyGive` 唤醒） |
+| `ui_nvs` | 2.5 KB，内部 RAM | 代理 `panel/scr_off`（无触控熄屏时间）与 `panel/scr_on`（亮屏/灭屏）的 NVS 写入（`xTaskNotifyGive` 唤醒） |
 | `theme_nvs`（优先级 2） | 2.5 KB，内部 RAM | 只做「界面主题」的 NVS 写入（`ui_theme_set_mode()` 跑在 LVGL 任务里，PSRAM 栈不能碰 flash） |
 | `knx_flash` | 4 KB，内部 RAM | 代理 `/littlefs/knx_eeprom.bin` 读写，4 KB 内部缓冲分块拷贝 |
 | `ota`（优先级 4） | 12 KB，**PSRAM** | `xTaskCreateWithCaps()`，固件升级的读文件 / 写协处理器线程（见第 12 节）；退出用 `vTaskDeleteWithCaps()` |

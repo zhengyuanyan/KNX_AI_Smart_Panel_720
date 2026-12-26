@@ -210,8 +210,9 @@ static void lvgl_touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 
 #define SCREEN_TIMEOUT_DEFAULT_S 60
 #define SCREEN_TIMEOUT_MAX_S 3600
-#define SCREEN_TIMEOUT_NVS_NS "panel"
-#define SCREEN_TIMEOUT_NVS_KEY "scr_off"
+#define SCREEN_NVS_NS "panel"
+#define SCREEN_TIMEOUT_NVS_KEY "scr_off" /* u16: no-touch timeout, seconds */
+#define SCREEN_MODE_NVS_KEY "scr_on"     /* u8: 1 = 亮屏 (always on), 0 = 灭屏 */
 #define SCREEN_IDLE_POLL_MS 250
 #define SCREEN_SAVE_POLLS 8 /* ~2 s after the last value change */
 
@@ -221,6 +222,8 @@ static bool s_screen_asleep;
 static bool s_screen_always_on; /* 亮屏: the no-touch timeout is ignored */
 static bool s_timeout_dirty;
 static uint8_t s_timeout_dirty_polls;
+static bool s_mode_dirty;
+static uint8_t s_mode_dirty_polls;
 static lv_timer_t *s_idle_timer;
 static TaskHandle_t s_nvs_task;
 static volatile bool s_lvgl_stack_in_psram;
@@ -270,16 +273,17 @@ static void nvs_save_task(void *arg)
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         nvs_handle_t handle;
-        if (nvs_open(SCREEN_TIMEOUT_NVS_NS, NVS_READWRITE, &handle) != ESP_OK) {
+        if (nvs_open(SCREEN_NVS_NS, NVS_READWRITE, &handle) != ESP_OK) {
             continue;
         }
         nvs_set_u16(handle, SCREEN_TIMEOUT_NVS_KEY, s_screen_timeout_s);
+        nvs_set_u8(handle, SCREEN_MODE_NVS_KEY, s_screen_always_on ? 1 : 0);
         nvs_commit(handle);
         nvs_close(handle);
     }
 }
 
-static void screen_timeout_save(void)
+static void screen_settings_save(void)
 {
     if (s_nvs_task != NULL) {
         xTaskNotifyGive(s_nvs_task);
@@ -289,13 +293,29 @@ static void screen_timeout_save(void)
 static void screen_timeout_load(void)
 {
     nvs_handle_t handle;
-    if (nvs_open(SCREEN_TIMEOUT_NVS_NS, NVS_READONLY, &handle) != ESP_OK) {
+    if (nvs_open(SCREEN_NVS_NS, NVS_READONLY, &handle) != ESP_OK) {
         return;
     }
     uint16_t value = 0;
     if (nvs_get_u16(handle, SCREEN_TIMEOUT_NVS_KEY, &value) == ESP_OK &&
         value <= SCREEN_TIMEOUT_MAX_S) {
         s_screen_timeout_s = value;
+    }
+    nvs_close(handle);
+}
+
+/* 亮屏/灭屏: restored before the UI exists so the panel comes back in the mode
+ * it was left in (a value the KNX bus writes later wins, see ui_pages.c). */
+static void screen_mode_load(void)
+{
+    nvs_handle_t handle;
+    if (nvs_open(SCREEN_NVS_NS, NVS_READONLY, &handle) != ESP_OK) {
+        return;
+    }
+    uint8_t value = 0;
+    if (nvs_get_u8(handle, SCREEN_MODE_NVS_KEY, &value) == ESP_OK) {
+        s_screen_always_on = value != 0;
+        ESP_LOGI(TAG, "screen mode from NVS: %s", s_screen_always_on ? "亮屏" : "灭屏");
     }
     nvs_close(handle);
 }
@@ -317,11 +337,16 @@ uint16_t ui_core_screen_timeout(void)
 
 void ui_core_screen_always_on_set(bool on)
 {
+    if (s_screen_always_on == on) {
+        return;
+    }
     s_screen_always_on = on;
     if (on && s_screen_asleep) {
         s_screen_asleep = false;
         backlight_apply();
     }
+    s_mode_dirty = true;
+    s_mode_dirty_polls = 0;
     ESP_LOGI(TAG, "screen mode: %s", on ? "亮屏 (no-touch timeout ignored)" : "灭屏 (no-touch timeout applies)");
 }
 
@@ -343,9 +368,16 @@ static void screen_idle_cb(lv_timer_t *timer)
     (void)timer;
     if (s_timeout_dirty) {
         if (++s_timeout_dirty_polls >= SCREEN_SAVE_POLLS) {
-            screen_timeout_save();
+            screen_settings_save();
             s_timeout_dirty = false;
             s_timeout_dirty_polls = 0;
+        }
+    }
+    if (s_mode_dirty) {
+        if (++s_mode_dirty_polls >= SCREEN_SAVE_POLLS) {
+            screen_settings_save();
+            s_mode_dirty = false;
+            s_mode_dirty_polls = 0;
         }
     }
     lv_display_t *disp = lv_display_get_default();
@@ -619,6 +651,7 @@ esp_err_t ui_core_init(const board_fl7702ni_t *board)
     }
 
     screen_timeout_load();
+    screen_mode_load();
     s_initialized = true;
     ESP_LOGI(TAG, "UI core initialized: %dx%d render=%s flush=%s, draw buffer %u lines, rotation=%d, theme=%s, touch=%s",
              UI_HOR_RES, UI_VER_RES, (s_draw_cf == LV_COLOR_FORMAT_RGB565) ? "RGB565" : "RGB888",
