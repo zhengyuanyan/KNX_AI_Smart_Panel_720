@@ -671,7 +671,7 @@ static void build_screen(lv_obj_t *root)
             on = v.v.boolean;
         }
         s_ctx.screen_on_sw =
-            switch_row(card, f != NULL ? f->name : "亮屏/灭屏", on, system_bool_cb, (void *)(uintptr_t)DM_SYS_SCREEN_ON);
+            switch_row(card, f != NULL ? f->name : "灭屏/亮屏", on, system_bool_cb, (void *)(uintptr_t)DM_SYS_SCREEN_ON);
     }
     if (has_lock) {
         const dm_system_field_t *f = dm_system_get_by_id(DM_SYS_SCREEN_LOCK);

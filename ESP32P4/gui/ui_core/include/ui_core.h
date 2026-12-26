@@ -34,7 +34,7 @@ void ui_core_backlight_refresh(void);
 void ui_core_screen_timeout_set(uint16_t seconds);
 uint16_t ui_core_screen_timeout(void);
 
-/* 亮屏/灭屏 (KNX object Screen_on_off): when set, the screen is kept on and the
+/* 灭屏/亮屏 (KNX object Screen_on_off): when set, the screen is kept on and the
  * no-touch timeout above is ignored (and a blanked screen wakes up); when
  * cleared the timeout applies again. */
 void ui_core_screen_always_on_set(bool on);

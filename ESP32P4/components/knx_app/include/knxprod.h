@@ -17,7 +17,7 @@
 
 #define MAIN_FirmwareName "KNX_Smart_Panel_720"
 #define MAIN_ApplicationNumber 44292
-#define MAIN_ApplicationVersion 4
+#define MAIN_ApplicationVersion 6
 #define MAIN_ApplicationEncoding iso-8859-15
 #define MAIN_ParameterSize 14336
 #define MAIN_MaxKoNumber 1997

@@ -304,7 +304,7 @@ static void screen_timeout_load(void)
     nvs_close(handle);
 }
 
-/* 亮屏/灭屏: restored before the UI exists so the panel comes back in the mode
+/* 灭屏/亮屏: restored before the UI exists so the panel comes back in the mode
  * it was left in (a value the KNX bus writes later wins, see ui_pages.c). */
 static void screen_mode_load(void)
 {

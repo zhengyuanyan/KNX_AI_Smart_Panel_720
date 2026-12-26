@@ -92,7 +92,7 @@ static void system_event_handler(const ui_event_t *evt, void *user_data)
     if (evt->id == DM_SYS_TIME || evt->id == DM_SYS_DATE) {
         update_clock();
     } else if (evt->id == DM_SYS_SCREEN_ON) {
-        /* 亮屏/灭屏: 亮屏 keeps the panel lit, 灭屏 hands it back to the
+        /* 灭屏/亮屏: 亮屏 keeps the panel lit, 灭屏 hands it back to the
          * no-touch timeout (ui_core's screen_idle_cb). */
         ui_core_screen_always_on_set(evt->value != 0);
     }
@@ -191,7 +191,7 @@ esp_err_t ui_pages_init(void)
 
     ui_event_subscribe(UI_EVENT_SYSTEM_VALUE, system_event_handler, NULL);
     update_clock();
-    /* The KNX object 亮屏/灭屏 has no value until ETS or the settings switch
+    /* The KNX object 灭屏/亮屏 has no value until ETS or the settings switch
      * writes it: default is 灭屏 (the no-touch timeout applies). */
     knx_value_t screen_on;
     memset(&screen_on, 0, sizeof(screen_on));

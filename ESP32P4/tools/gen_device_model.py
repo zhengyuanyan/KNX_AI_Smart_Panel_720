@@ -1354,6 +1354,8 @@ def build_param_defaults(model: XmlModel) -> dict:
         "Longitude_in_degrees_0_180",
         "Longitude_in_minutes_0_59",
         "Latitude_longitude_setting_location",
+        # Time zone used by the clock page (UTC +08:00 by default in the XML).
+        "Time_difference_from_Universal_Time_UTC",
     ):
         _, param = model.param_named(name)
         if param is None or param.get("mem_offset") is None:
