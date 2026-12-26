@@ -21,11 +21,12 @@
 static const char *TAG = "mp3_player";
 
 #define MP3_TASK_STACK    (12 * 1024) /* PSRAM */
-/* Below the LVGL task (priority 5): the decoder shares the CPU with the UI and
- * must not make page switches or scrolling stutter. */
+/* The decoder runs on core 0 (the LVGL task is pinned to core 1), so it can sit
+ * at the same priority as the UI without stealing rendering time: the panel
+ * reaction tasks (touch, KNX bridge) are lower. */
 #define MP3_TASK_PRIO     4
 #define MP3_ASP_STACK     (12 * 1024) /* PSRAM, pipeline (decoder) task of the GMF player */
-#define MP3_ASP_PRIO      4
+#define MP3_ASP_PRIO      5
 #define MP3_ID3_MAX       (2048)      /* ID3v2 bytes inspected for title/artist */
 #define MP3_MAX_ERRORS    4           /* consecutive broken files before it gives up */
 

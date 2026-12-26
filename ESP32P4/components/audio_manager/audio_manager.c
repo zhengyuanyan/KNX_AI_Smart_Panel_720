@@ -32,6 +32,15 @@ static const char *TAG = "audio_manager";
 #define AM_BT_RING_BYTES   (64 * 1024)          /* ~370 ms of 44.1 kHz stereo */
 #define AM_BT_RING_TRIGGER 512
 
+/* The panel speaker is fed through that same PSRAM ring and a feeder task: the
+ * MP3 pipeline only fills the ring and never waits for the codec, so a late SD
+ * card read or a busy CPU cannot starve the I2S DMA (6 x 240 frames = 33 ms,
+ * which the decoder used to feed directly). The feeder runs in PSRAM stack: it
+ * only talks to I2S, no flash operation. */
+#define AM_FEED_CHUNK     2048 /* 512 stereo frames, 11.6 ms at 44.1 kHz */
+#define AM_FEED_PRIO      6    /* above the decoder task (5) */
+#define AM_FEED_STACK     3072
+
 /* Conversion buffers: an MP3 frame holds at most 1152 frames and upsampling
  * 8 kHz to 44.1 kHz expands that 5.5x, so 8192 stereo frames are plenty. */
 #define AM_CONV_FRAMES 8192
@@ -62,6 +71,9 @@ static int16_t *s_conv; /* PSRAM: channel conversion output */
 static int16_t *s_res;  /* PSRAM: resampler output */
 static am_resampler_t s_resamp;
 static bool s_local_active; /* codec opened for the current stream */
+static TaskHandle_t s_feed_task;
+static int16_t *s_feed_buf;     /* PSRAM: the feeder's I2S chunk */
+static volatile bool s_feed_on; /* feeder may write to the codec */
 
 static void lock(void)
 {
@@ -167,6 +179,47 @@ static int32_t bt_pcm_pull(uint8_t *buf, int32_t len)
     return (int32_t)got;
 }
 
+/* ---------------- local (panel speaker) output ---------------- */
+
+/* Hands `bytes` to the ring, blocking while it is full (the ring sets the pace
+ * for the decoder). Returns false when the stream was aborted or the output
+ * changed under us. */
+static bool ring_push(audio_output_t out, const uint8_t *data, size_t bytes)
+{
+    size_t sent = 0;
+    while (sent < bytes) {
+        if (s_abort_write || s_output != out) {
+            return false;
+        }
+        sent += xStreamBufferSend(s_ring, data + sent, bytes - sent, pdMS_TO_TICKS(20));
+    }
+    return true;
+}
+
+/* Drains the ring into the codec. The I2S write blocks once the DMA is full, so
+ * this task paces itself; everything the decoder writes in the meantime stays
+ * buffered in the ring. The receive is non-blocking and the lock is held across
+ * it, so the xStreamBufferReset() in open/close/flush never races a blocked
+ * receiver; a 1 ms poll after a chunk is far below the 11.6 ms one chunk holds. */
+static void feed_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        size_t got = 0;
+        if (s_feed_on) {
+            lock();
+            if (s_feed_on && s_output == AUDIO_OUTPUT_LOCAL && s_local_active) {
+                got = xStreamBufferReceive(s_ring, s_feed_buf, AM_FEED_CHUNK, 0);
+                if (got > 0) {
+                    board_es8389_write(s_feed_buf, got);
+                }
+            }
+            unlock();
+        }
+        vTaskDelay(pdMS_TO_TICKS(got > 0 ? 1 : 8));
+    }
+}
+
 /* ---------------- public API ---------------- */
 
 static void load_settings(void)
@@ -220,8 +273,16 @@ esp_err_t audio_manager_init(void)
     s_conv = heap_caps_malloc(AM_CONV_FRAMES * AM_CH_MAX * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_res = heap_caps_malloc(AM_CONV_FRAMES * AM_CH_MAX * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_ring = xStreamBufferCreateWithCaps(AM_BT_RING_BYTES, AM_BT_RING_TRIGGER, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (s_lock == NULL || s_conv == NULL || s_res == NULL || s_ring == NULL) {
-        ESP_LOGE(TAG, "out of memory (lock=%p conv=%p res=%p ring=%p)", s_lock, s_conv, s_res, s_ring);
+    s_feed_buf = heap_caps_malloc(AM_FEED_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_lock == NULL || s_conv == NULL || s_res == NULL || s_ring == NULL || s_feed_buf == NULL) {
+        ESP_LOGE(TAG, "out of memory (lock=%p conv=%p res=%p ring=%p feed=%p)", s_lock, s_conv, s_res, s_ring,
+                 s_feed_buf);
+        return ESP_ERR_NO_MEM;
+    }
+    if (xTaskCreateWithCaps(feed_task, "audio_feed", AM_FEED_STACK, NULL, AM_FEED_PRIO, &s_feed_task,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        s_feed_task = NULL;
+        ESP_LOGE(TAG, "feeder task not created: the panel speaker cannot be driven");
         return ESP_ERR_NO_MEM;
     }
     esp_err_t err = board_es8389_init();
@@ -292,16 +353,22 @@ esp_err_t audio_manager_set_output(audio_output_t output)
         s_abort_write = true;
         bt_audio_set_pcm_source(NULL);
         xStreamBufferReset(s_ring);
-    } else if (s_local_active) {
-        board_es8389_close();
-        s_local_active = false;
+    } else {
+        s_feed_on = false;
+        if (s_local_active) {
+            board_es8389_close();
+            s_local_active = false;
+        }
+        xStreamBufferReset(s_ring);
     }
     s_output = output;
     /* Start the new path for the stream that is open, if any. */
     if (s_open) {
         if (s_output == AUDIO_OUTPUT_LOCAL) {
+            xStreamBufferReset(s_ring);
             if (board_es8389_open(s_rate) == ESP_OK) {
                 s_local_active = true;
+                s_feed_on = true;
             }
         } else {
             xStreamBufferReset(s_ring);
@@ -352,17 +419,20 @@ esp_err_t audio_manager_open(uint32_t sample_rate, uint8_t channels)
     s_channels = channels;
     s_abort_write = false;
     if (s_output == AUDIO_OUTPUT_LOCAL) {
+        xStreamBufferReset(s_ring);
         esp_err_t err = board_es8389_open(sample_rate);
         if (err != ESP_OK) {
             unlock();
             return err;
         }
         s_local_active = true;
+        s_feed_on = true;
     } else {
         xStreamBufferReset(s_ring);
         resampler_reset(sample_rate, AM_BT_RATE, bt_audio_stream_channels());
         bt_audio_set_pcm_source(bt_pcm_pull);
         s_local_active = false;
+        s_feed_on = false;
     }
     s_open = true;
     unlock();
@@ -381,9 +451,13 @@ void audio_manager_close(void)
     if (s_output == AUDIO_OUTPUT_BT) {
         bt_audio_set_pcm_source(NULL);
         xStreamBufferReset(s_ring);
-    } else if (s_local_active) {
-        board_es8389_close();
-        s_local_active = false;
+    } else {
+        s_feed_on = false;
+        if (s_local_active) {
+            board_es8389_close();
+            s_local_active = false;
+        }
+        xStreamBufferReset(s_ring);
     }
     s_open = false;
     unlock();
@@ -402,6 +476,11 @@ void audio_manager_flush(void)
     if (s_output == AUDIO_OUTPUT_BT) {
         s_abort_write = true;
         xStreamBufferReset(s_ring);
+    } else {
+        /* Drop what is buffered (seek) but keep the codec and the feeder. */
+        lock();
+        xStreamBufferReset(s_ring);
+        unlock();
     }
 }
 
@@ -429,7 +508,9 @@ esp_err_t audio_manager_write(const void *pcm, size_t len)
             convert_channels(in, frames, 1, s_conv, 2);
             out = s_conv;
         }
-        return board_es8389_write(out, frames * 2 * sizeof(int16_t));
+        return ring_push(AUDIO_OUTPUT_LOCAL, (const uint8_t *)out, frames * 2 * sizeof(int16_t))
+                   ? ESP_OK
+                   : ESP_ERR_INVALID_STATE;
     }
 
     /* Bluetooth: 44.1 kHz at the channel count of the negotiated A2DP stream. */
@@ -455,12 +536,5 @@ esp_err_t audio_manager_write(const void *pcm, size_t len)
         out = s_res;
     }
     size_t bytes = out_frames * bt_ch * sizeof(int16_t);
-    size_t sent = 0;
-    while (sent < bytes) {
-        if (s_abort_write || s_output != AUDIO_OUTPUT_BT) {
-            return ESP_ERR_INVALID_STATE;
-        }
-        sent += xStreamBufferSend(s_ring, (const uint8_t *)out + sent, bytes - sent, pdMS_TO_TICKS(20));
-    }
-    return ESP_OK;
+    return ring_push(AUDIO_OUTPUT_BT, (const uint8_t *)out, bytes) ? ESP_OK : ESP_ERR_INVALID_STATE;
 }

@@ -4,8 +4,8 @@ menu "Board: SD card (SDMMC slot 0)"
     comment "on the native pins of the chip: CLK GPIO43, CMD GPIO44, D0..D3 GPIO39..42."
     comment "Slot 1 of the same controller is the ESP-Hosted SDIO link to the"
     comment "ESP32-PICO-D4 co-processor, and both slots share the host clock divider,"
-    comment "so the card is probed at 300 kHz and runs at 4 MHz - the same divider pair"
-    comment "the SDIO slot uses (see sd_card.c)."
+    comment "so the card is probed at 400 kHz and runs at 8 MHz (host_div 2 / card_div 5),"
+    comment "which leaves the SDIO slot at its own 4 MHz (host_div 2 / card_div 10)."
 
     config SD_CARD_CLK_GPIO
         int "SD CLK GPIO"
@@ -70,12 +70,17 @@ menu "Board: SD card (SDMMC slot 0)"
     config SD_CARD_MAX_FREQ_KHZ
         int "SD card clock frequency limit (kHz)"
         range 300 8000
-        default 4000
+        default 8000
         help
-            Above 8 MHz the SDMMC host driver picks a different host clock
-            divider for the card slot, which re-clocks the SDIO slot of the
-            co-processor at the same time (shared controller, see sd_card.c).
-            Keep this at 4000 unless the SDIO link is not used.
+            The SDMMC controller has one clock source and one host divider
+            shared by both slots; only the card divider (1/2 of div) is per
+            slot. The card slot needs the low host divider (2) so the SDIO slot
+            of the co-processor keeps its own 4 MHz (host_div 2 / card_div 10),
+            and that two-stage pair is only picked while the total division is
+            above 16 - i.e. up to 8 MHz (host_div 2 / card_div 5). Above that
+            the driver falls back to a single-stage divider pair and re-clocks
+            the SDIO slot at the same time. Keep this at 8000 unless the SDIO
+            link is not used.
 
     config SD_CARD_INTERNAL_PULLUP
         bool "Enable the internal pull-ups of the SD lines"

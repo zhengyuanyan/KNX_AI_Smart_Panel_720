@@ -1456,11 +1456,11 @@ CONFIG_KNX_EEPROM_PATH="/littlefs/knx_eeprom.bin"
 #
 
 #
-# so the card is probed at 300 kHz and runs at 4 MHz - the same divider pair
+# so the card is probed at 400 kHz and runs at 8 MHz (host_div 2 / card_div 5),
 #
 
 #
-# the SDIO slot uses (see sd_card.c).
+# which leaves the SDIO slot at its own 4 MHz (host_div 2 / card_div 10).
 #
 CONFIG_SD_CARD_CLK_GPIO=43
 CONFIG_SD_CARD_CMD_GPIO=44
@@ -1475,7 +1475,7 @@ CONFIG_SD_CARD_PWR_LDO=4
 CONFIG_SD_CARD_PWR_LDO_MV=3300
 CONFIG_SD_CARD_PWR_EN_GPIO=46
 CONFIG_SD_CARD_PWR_EN_LEVEL=0
-CONFIG_SD_CARD_MAX_FREQ_KHZ=4000
+CONFIG_SD_CARD_MAX_FREQ_KHZ=8000
 CONFIG_SD_CARD_INTERNAL_PULLUP=y
 # end of Board: SD card (SDMMC slot 0)
 

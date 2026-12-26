@@ -23,13 +23,15 @@
  *     called once by hand, unmounting only removes slot 0.
  *   - The two slots have their own card clock divider, but the host divider,
  *     the clock source and the data timeout belong to the controller
- *     (sd_host_slot_get_clk_dividers() in components/esp_driver_sdmmc). 4 MHz on
- *     slot 1 (CONFIG_ESP_HOSTED_HOST_SDIO_CLK_KHZ) is host_div 2 / card_div 10,
- *     and the card runs at 4 MHz as well (same divider pair). The driver
- *     identifies a card at 400 kHz, which is another host divider (10): the
- *     4 MHz clock is set again after every mount attempt, so the SDIO slot is
- *     not left on the slow divider. Keep CONFIG_SD_CARD_MAX_FREQ_KHZ at or
- *     below 8 MHz, above that the driver picks yet another divider for the card.
+ *     (sd_host_slot_get_clk_dividers() in components/esp_driver_sdmmc). The SDIO
+ *     slot of the co-processor runs at 4 MHz = host_div 2 / card_div 10, and the
+ *     card slot keeps that same host divider with its own card divider: 8 MHz is
+ *     host_div 2 / card_div 5. Two-stage dividers are only chosen while the
+ *     total division is above 16, so 8 MHz is the highest data clock that leaves
+ *     slot 1 alone (CONFIG_SD_CARD_MAX_FREQ_KHZ). The driver identifies a card
+ *     at 400 kHz, which is another host divider (10): the data clock is set
+ *     again after every mount attempt, so the SDIO slot is not left on the slow
+ *     divider.
  */
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -201,8 +203,8 @@ static sdmmc_host_t host_config(void)
 }
 
 /* The card was identified at the driver's 400 kHz, which is host_div 10 on this
- * chip - a different divider than the 4 MHz (host_div 2) of the SDIO slot that
- * shares the controller. Put the data clock back, also when the attempt failed,
+ * chip - a different divider than the host_div 2 the SDIO slot of the
+ * co-processor runs on. Put the data clock back, also when the attempt failed,
  * or the co-processor's slot is left on the slow divider. */
 static void restore_data_clock(void)
 {
