@@ -90,7 +90,8 @@ CONFIG_PARTITION_TABLE_OFFSET=0x9000
 
 `application/edge_agent/partitions_32MB.csv`：`nvs 24K / otadata 8K / phy_init 4K / **ota_0 8M / ota_1 8M** / system 2964K / storage 12628K`。
 
-> 与本机的差异（`SPIRAM_MALLOC_ALWAYSINTERNAL=16384`、OTA 4 MB、picolibc、main 栈 3584）都需要在 Phase 1 里逐项评估；**不能整份照抄**（本机有 PPA/LVGL/LVGL 堆/音频等自己的内存约束，见 `02_resource_budget.md`）。
+> 与本机的差异（`SPIRAM_MALLOC_ALWAYSINTERNAL`、OTA 4 MB、picolibc、main 栈 3584）都需要逐项评估；**不能整份照抄**（本机有 PPA/LVGL/LVGL 堆/音频等自己的内存约束，见 `02_resource_budget.md`）。
+> **现状（Phase 2 后）**：`CONFIG_LIBC_NEWLIB=y`、`CONFIG_SPIRAM_XIP_FROM_PSRAM=y`（Phase 1）、`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y` 已按官方设置；`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 从 16 KB 降到 **4 KB**（官方是 0，本机不能到 0：2 KB/4 KB 的 flash 小任务栈靠这个阈值留在内部 RAM，> 4 KB 且碰 flash 的任务已显式 `xTaskCreateWithCaps(..., MALLOC_CAP_INTERNAL)`）；`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP`、`CONFIG_MBEDTLS_HARDWARE_AES=n`、`CONFIG_MBEDTLS_TLS_CLIENT_ONLY` 暂未跟，前者会强制 Wi-Fi TX 缓冲进内部 RAM（更费），后两者等真实 LLM 请求跑通后再评估。
 
 ## 6. 工具/能力注册的真实机制（PDF §7 的“不得擅自假设”）
 

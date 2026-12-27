@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "esp_err.h"
 #include "esp_log.h"
@@ -113,7 +114,9 @@ static void net_job_task(void *arg)
 
 static void net_job(net_job_t job)
 {
-    if (xTaskCreate(net_job_task, "net_job", 6144, (void *)(intptr_t)job, 4, NULL) != pdPASS) {
+    /* internal RAM: the job writes the Wi-Fi credentials to NVS */
+    if (xTaskCreateWithCaps(net_job_task, "net_job", 6144, (void *)(intptr_t)job, 4, NULL,
+                            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
         ESP_LOGE(TAG, "cannot start network job %d", (int)job);
     }
 }

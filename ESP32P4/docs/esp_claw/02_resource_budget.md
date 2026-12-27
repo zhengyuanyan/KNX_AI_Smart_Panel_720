@@ -49,6 +49,20 @@
 | XIP 的代价与坑 | `CONFIG_SPIRAM_XIP_FROM_PSRAM=y` **必须开** | ESP-Claw 的 Rust/Lua 线程栈在 PSRAM 里又要读写 littlefs/NVS，PSRAM 栈任务碰主 flash 就会 `assert(esp_task_stack_is_sane_cache_disabled())`（XIP=n 时实测在 `claw_adapter_start` 里直接断言）；**开 XIP 后内部堆会优先分 `0x4FFBAFC0..0x4FFBFBB0`（bootloader 栈区），所有开机 panic 的 `MTVAL` 都在这个区间**，因此 `app_main` 第一句 `boot_stack_region_reserve()` 把它占住（-18 KB 内部 RAM）：占住后 22/22 次开机 0 panic，不占时 9 次开机 3 次 panic |
 | 回归（22 次开机 + 单次 75 s 抓串口） | `claw selftest PASSED`（每次）、PPA 刷屏、ES8389、MP3、SD 8 MHz、KNX/DPT/device_model 自检、天气 HTTPS、Wi-Fi 全部正常，无 panic/assert | ✅（屏是否闪蓝需肉眼确认，见 README 第 7 节） |
 
+### 1.4 Phase 2 之后（在线 LLM + 串口对话控制台，2026-12-27 实测）
+
+| 资源 | 实测 | 说明 |
+|---|---|---|
+| 内部 SRAM 空闲（`heap: internal`，启动末尾） | **203,323 B**，最大连续块 163,840 B | 持平（Phase 2 少在别处多） |
+| 内部 SRAM 空闲（`heap after radios`） | **98,107 B**，最大连续块 **58,368 B** | 比 §1.3 的 99.7 KB 略低：控制台 10 KB 栈 + 恢复任务 3 KB + LLM 配置，同时把 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 从 16 KB 降到 4 KB 又省了约 12 KB |
+| 内部 SRAM 余量：**一次 submit 之后** | 26.8 KB（改之前只有 **9 KB**，直接导致 DNS/TLS 失败） | 一轮对话 ~62 KB 的 `malloc`（Rust/Lua），降到 4 KB 阈值后 >4 KB 的块走 PSRAM |
+| PSRAM 空闲 | 26.04 MB（启动 26.23 MB） | `MBEDTLS_EXTERNAL_MEM_ALLOC=y` 把两路 TLS 缓冲也放进 PSRAM |
+| `claw_console` 任务 | 10 KB，内部 RAM，优先级 2 | `claw_console.c`（提交路径的 Rust 栈在调用者栈上，实测高水位 3.6 KB 剩余） |
+| `claw_recover` 任务 | 3 KB，内部 RAM，优先级 3 | 断流后重建会话（会碰 littlefs，不能放 PSRAM 栈） |
+| LLM 配置（`llm_settings_t`） | ~0.9 KB，PSRAM | NVS 命名空间 `claw_llm` / 记录 `cfg_llm`（官方 settings schema） |
+| 事件队列 | 16 项 × 512 B，PSRAM | 开了 `emit_output_deltas`（流式片段也走这个队列；满了丢片段不影响 OUTPUT_END 的完整文本） |
+| 6/6 次开机 | 0 panic，`claw selftest PASSED`；LVGL/PPA、ES8389、SD 8 MHz、MP3、KNX/device_model 自检、蓝牙 A2DP、天气（open-meteo 拿到数据）全部正常 | ✅ |
+
 ## 2. 新增资源预算（初值 → 待实测校准）
 
 ### 2.1 内部 SRAM

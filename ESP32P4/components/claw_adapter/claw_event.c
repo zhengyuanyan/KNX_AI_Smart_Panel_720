@@ -144,6 +144,10 @@ esp_err_t claw_event_on_host_event(const agent_host_event_t *event, void *user_c
             return ESP_OK;
         }
         switch (ev->kind) {
+        case CLAW_AGENT_EVENT_KIND_OUTPUT_DELTA:
+            /* streaming fragment (emit_output_deltas is on): payload in data.text_delta */
+            return claw_event_post(adapter, CLAW_EVENT_TEXT_DELTA, sid, tid, rid, ev->data.text_delta.text, 0);
+
         case CLAW_AGENT_EVENT_KIND_OUTPUT_END:
             /* event->text = complete aggregated assistant output of the turn */
             return claw_event_post(adapter, CLAW_EVENT_TEXT, sid, tid, rid, event->text, 0);
@@ -174,8 +178,12 @@ esp_err_t claw_event_on_host_event(const agent_host_event_t *event, void *user_c
             return claw_event_post(adapter, CLAW_EVENT_ERROR, sid, tid, rid,
                                    ev->data.error.message != NULL ? ev->data.error.message : "agent error", -1);
 
-        case CLAW_AGENT_EVENT_KIND_CLOSED:
+        case CLAW_AGENT_EVENT_KIND_CLOSED: {
+            /* terminal for this stream (error recovery, PDF section 11): report
+             * it and let the recovery task rebuild the session. */
+            claw_adapter_request_recovery(adapter);
             return claw_event_post(adapter, CLAW_EVENT_DISCONNECTED, sid, tid, 0, NULL, 0);
+        }
 
         default:
             /* TURN_STARTED / ITERATION_* / deltas / USAGE / CANCELLED / INTERRUPTED ...

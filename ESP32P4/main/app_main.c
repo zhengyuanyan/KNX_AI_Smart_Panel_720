@@ -1,4 +1,5 @@
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,12 +30,13 @@
 #include "panel_log.h"
 #include "ota_service.h"
 #include "claw_adapter.h"
+#include "claw_console.h"
 
 static const char *TAG = "app_main";
 
-/* ESP-Claw adapter (docs/esp_claw/). Phase 1 = Agent Host lifecycle only: no
- * LLM is bound yet, so a submitted message is expected to be refused by the
- * unbound agent. Nothing here may break KNX control or the UI. */
+/* ESP-Claw adapter (docs/esp_claw/). Phase 1 = Agent Host lifecycle; Phase 2
+ * adds the online LLM endpoint (NVS) and the serial chat console. Nothing here
+ * may break KNX control or the UI. */
 static claw_adapter_t *s_claw;
 static volatile uint32_t s_claw_events;
 
@@ -42,13 +44,20 @@ static void claw_event_log_cb(const claw_event_t *evt, void *user_data)
 {
     (void)user_data;
     s_claw_events++;
-    ESP_LOGI(TAG, "claw event type=%d session=%u turn=%u req=%u err=%d text=%s", (int)evt->type,
-             (unsigned)evt->session_id, (unsigned)evt->turn_id, (unsigned)evt->request_id, evt->error_code,
-             evt->text != NULL ? evt->text : "-");
+    /* Streaming fragments are only rendered, not logged: one line per token
+     * would drown the console. */
+    if (evt->type != CLAW_EVENT_TEXT_DELTA) {
+        ESP_LOGI(TAG, "claw event type=%d session=%u turn=%u req=%u err=%d text=%s", (int)evt->type,
+                 (unsigned)evt->session_id, (unsigned)evt->turn_id, (unsigned)evt->request_id, evt->error_code,
+                 evt->text != NULL ? evt->text : "-");
+    }
+    claw_console_on_event(evt);
 }
 
-/* Boot self-test of the Phase 1 acceptance criteria: agent initializes, session
- * is created, and the whole agent can be stopped and started again. */
+/* Boot self-test: agent initializes, session is created, and the whole agent can
+ * be stopped and started again. The "你好" submit only runs while no LLM endpoint
+ * is configured (an unbound agent refuses it, which proves the call path without
+ * spending tokens on every boot). */
 static void claw_selftest_task(void *arg)
 {
     (void)arg;
@@ -61,12 +70,19 @@ static void claw_selftest_task(void *arg)
         return;
     }
     uint32_t first = claw_adapter_session_id(s_claw);
-    ESP_LOGI(TAG, "claw selftest: started, session %u, events %u", (unsigned)first, (unsigned)s_claw_events);
+    char summary[192] = "";
+    claw_adapter_llm_summary(s_claw, summary, sizeof(summary));
+    ESP_LOGI(TAG, "claw selftest: started, session %u, events %u, LLM %s (%s)", (unsigned)first,
+             (unsigned)s_claw_events, claw_adapter_llm_ready(s_claw) ? "ready" : "unbound", summary);
 
-    /* Unbound agent: submitting is expected to fail - only log what the official
-     * ABI answers, it proves the call path is wired. */
-    err = claw_adapter_submit(s_claw, "你好");
-    ESP_LOGI(TAG, "claw selftest: submit (no LLM bound) -> %s", esp_err_to_name(err));
+    if (claw_adapter_llm_ready(s_claw)) {
+        ESP_LOGI(TAG, "claw selftest: LLM configured, skipping the submit probe (串口里直接对话)");
+    } else {
+        /* Unbound agent: submitting is expected to fail - only log what the
+         * official ABI answers, it proves the call path is wired. */
+        err = claw_adapter_submit(s_claw, "你好");
+        ESP_LOGI(TAG, "claw selftest: submit (no LLM bound) -> %s", esp_err_to_name(err));
+    }
 
     /* session destroy + create */
     err = claw_adapter_session_create(s_claw);
@@ -277,7 +293,8 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "co-processor power control not initialised: %s", esp_err_to_name(err));
     }
-    if (xTaskCreate(radio_restore_task, "radio_restore", 6144, NULL, 3, NULL) != pdPASS) {
+    if (xTaskCreateWithCaps(radio_restore_task, "radio_restore", 6144, NULL, 3, NULL,
+                            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
         ESP_LOGW(TAG, "radio restore task not started");
     }
 
@@ -313,16 +330,20 @@ void app_main(void)
     vTaskDelay(pdMS_TO_TICKS(100));
     ui_core_backlight_set(80);
 
-    /* ESP-Claw AI agent (Phase 1): create the adapter and run its lifecycle
-     * self-test in the background. A failure only disables the AI feature -
-     * KNX control, the UI and the audio path are untouched. */
+    /* ESP-Claw AI agent: create the adapter, start the serial chat console and
+     * run the lifecycle self-test in the background. A failure only disables the
+     * AI feature - KNX control, the UI and the audio path are untouched. */
     err = claw_adapter_create(&s_claw);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "ESP-Claw adapter not created: %s (AI disabled, panel keeps working)", esp_err_to_name(err));
         s_claw = NULL;
     } else {
         claw_adapter_register_callback(s_claw, claw_event_log_cb, NULL);
-        if (xTaskCreate(claw_selftest_task, "claw_selftest", 6144, NULL, 3, NULL) != pdPASS) {
+        if (claw_console_start(s_claw) != ESP_OK) {
+            ESP_LOGW(TAG, "claw console not started");
+        }
+        if (xTaskCreateWithCaps(claw_selftest_task, "claw_selftest", 6144, NULL, 3, NULL,
+                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
             ESP_LOGW(TAG, "claw selftest task not started");
         }
     }

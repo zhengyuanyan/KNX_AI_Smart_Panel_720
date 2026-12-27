@@ -6,6 +6,7 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "agent_host.h"
@@ -53,6 +54,7 @@ struct claw_adapter {
     bool agent_inited;
     bool started;
     uint32_t session_id; /* current open session, 0 = none */
+    bool llm_linked;     /* an LLM endpoint is linked to the running agent */
 
     claw_event_callback_t callback;
     void *callback_ctx;
@@ -61,6 +63,10 @@ struct claw_adapter {
     TaskHandle_t evt_task;
     volatile bool evt_task_run;
     volatile uint32_t evt_dropped;
+
+    SemaphoreHandle_t session_lock; /* serializes session open/close against restart + recovery */
+    TaskHandle_t recover_task;      /* internal-RAM task: recreates a lost session */
+    volatile bool recover_task_run;
 };
 
 /* The trusted execution context this adapter submits with: a native service
@@ -89,3 +95,7 @@ esp_err_t claw_session_close(claw_adapter_t *adapter, uint32_t id);
 esp_err_t claw_session_delete(claw_adapter_t *adapter, uint32_t id);
 esp_err_t claw_session_submit(claw_adapter_t *adapter, uint32_t id, const char *text);
 esp_err_t claw_session_interrupt(claw_adapter_t *adapter, uint32_t id);
+
+/* claw_adapter.c: asks the recovery task to rebuild the session (called from
+ * the agent host event sink when a stream closes). */
+void claw_adapter_request_recovery(claw_adapter_t *adapter);

@@ -68,7 +68,7 @@
 | `components/ota_service` | 固件升级（见第 12 节）：`ota_service_check_file()` 校验 SD 卡上的 `.bin`（镜像 magic、芯片 id、app 描述符的项目名：面板 `knx_smart_panel_720` / 协处理器 `eh_cp_wifi_bt_audio`，并回读文件内的版本号），`ota_service_start()` 起内部 RAM 栈的 `ota` 任务写固件（面板走 `esp_ota_begin/write/end` + `esp_ota_set_boot_partition`，协处理器走 ESP-Hosted 的 `esp_hosted_cp_ota_begin/write/end/activate` RPC，按最大分片 `EH_HOST_CP_OTA_CHUNK_MAX` 传输），`ota_service_confirm_boot()` 在开机 UI 起来后 `esp_ota_mark_app_valid_cancel_rollback()` |
 | `components/board_fl7702ni` / `board_w25q128` | 屏 + 触摸驱动 / 外部 SPI flash 驱动（引脚均来自 Kconfig） |
 | `managed_components/esp_claw` | 官方 `espressif/esp-claw` 子集（**第三方依赖，放 managed_components，不进版本库**；`master @ 1402b2f8`，用 `python tools/fetch_esp_claw.py` 恢复，见 `docs/esp_claw/04_vendored_subset.md`）：`agent-framework`（含 `crates/claw-cabi` 的 P4 预编译 `libclaw_cabi.a`）、`components/runtime/{agent_host,claw_lua_runtime}`、`components/foundation/{claw_utils,settings,claw_hw_registry}`。`agent-framework` 的 CMake 用 `zstd` 解压预编译库并 `WHOLE_ARCHIVE` 链接；`claw-sys` 的 ABI guard（Newlib、IDF≥6.1、errno/O_* 取值）不得关闭 |
-| `components/claw_adapter` | PDF §5 的 C 接口（`claw_adapter_create/start/stop/destroy/session_create/submit/interrupt/register_callback`）+ 事件队列（`claw_event.c`：16 项 × 512 B 文本，PSRAM；`claw_evt` 任务 6 KB PSRAM 栈）、会话（`claw_session.c`，Ephemeral 持久化）、`claw_adapter.c`（目录 `/littlefs/claw/{agent,data,skills,results,tmp}`、host 限额、start/stop 可重入）。Phase 1 = 只有 Agent Host 生命周期与事件通道，LLM 还没绑（没有 API Key）
+| `components/claw_adapter` | PDF §5 的 C 接口（`claw_adapter_create/start/stop/destroy/session_create/submit/interrupt/register_callback`）+ 事件队列（`claw_event.c`：16 项 × 512 B 文本，PSRAM；`claw_evt` 任务 6 KB PSRAM 栈；开了 `emit_output_deltas`，`OUTPUT_DELTA` → `CLAW_EVENT_TEXT_DELTA` 流式片段）、会话（`claw_session.c`，Ephemeral）、`claw_adapter.c`（目录 `/littlefs/claw/{agent,data,skills,results,tmp}`、host 限额、start/stop 可重入、`claw_agent_link_api` 排在 init 之后 start 之前、断流后 `claw_recover` 任务重建会话）。**Phase 2** 加了 `claw_llm.{c,h}`（官方 `llm_settings_t` + settings schema，NVS 命名空间 `claw_llm` / 记录 `cfg_llm`，Key 由 `SETTINGS_SECRET` 脱敏）和 `claw_console.{c,h}`（串口中文对话 + `/llm`、`/preset`、`/key`、`/set`、`/auth`、`/new`、`/stop`、`/status`、`/net`、`/tls`），见 `docs/esp_claw/05_phase2_agent_chat.md` |
 | `KNX_Smart_Panel_720.xml` `.h` `.knxprod` | ETS 产品数据库（OpenKNXproducer 输入 / 生成物） |
 | `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
 | `resources/` | `fs/`（字库 + 提示音 + `weather/*.json` 天气动画，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
@@ -89,9 +89,11 @@
 9. `audio_manager_init()`（读 NVS 的静音 / 音乐音量 → ES8389 + PSRAM 缓冲，起内部 RAM 的 `audio_nvs` 任务）→ `touch_sound_init()`（读 NVS 开关/音量，起 `touch_sound` 任务）
    → `haptic_init()`（读 NVS 的振动开关/强度/效果/电机，把 DRV2605 挂到编解码器的 I2C 总线并配置，起内部 RAM 的 2 KB `haptic_nvs` 任务）
    → `mp3_player_start()`（挂 SD 卡探测、起 `mp3_player` 任务，PSRAM 栈）
-10. 等首帧渲染后打开背光（80%）→ `claw_adapter_create()` + `claw_adapter_register_callback()` + `claw_selftest`
-    任务（ESP-Claw Phase 1 自检：start → 建会话 → submit（未绑 LLM，预期被拒绝）→ 销毁重建会话 → stop → 再 start，
-    成功打 `claw selftest PASSED`；失败只打警告，KNX/UI/音频不受影响）→ `ota_service_confirm_boot()`（确认 A/B 升级后的新镜像，普通启动是空操作，见第 12 节），
+10. 等首帧渲染后打开背光（80%）→ `claw_adapter_create()`（建目录、Lua 运行时、hw registry、读 NVS 里的 LLM 配置）
+    → `claw_adapter_register_callback()` → `claw_console_start()`（串口中文对话控制台，打印
+    `[claw] 串口对话已就绪`）→ `claw_selftest` 任务（start → 建会话 → 未配置 LLM 时 submit 探测、配置了就跳过
+    → 销毁重建会话 → stop → 再 start，成功打 `claw selftest PASSED`；失败只打警告，KNX/UI/音频不受影响）
+    → `ota_service_confirm_boot()`（确认 A/B 升级后的新镜像，普通启动是空操作，见第 12 节），
     打印 `Phase 3 boot complete, fw=..., heap: internal ... / PSRAM ...`
 
 ## 4. 界面
@@ -433,8 +435,13 @@ MP3 解码器实例在内部 RAM，其余音频缓冲（转换、环形、PCM、
 
 （**ESP-Claw Phase 1 之后**（`CONFIG_SPIRAM_XIP_FROM_PSRAM=y` + Newlib + `boot_stack_region_reserve()` 占掉
 18 KB bootloader 栈区）：`heap after radios` 内部 RAM **99,679 B 空闲（最大连续块 60,416 B）**、
-PSRAM 26.08 MB 空闲（XIP 用掉约 4 MB）；启动末尾 `heap: internal` 约 202 KB。这已经是 Phase 2（绑 LLM）之前
-最紧的一版，后续每加一个 claw 任务/缓冲都要重新量一次，见 `docs/esp_claw/02_resource_budget.md`。）
+PSRAM 26.08 MB 空闲（XIP 用掉约 4 MB）；启动末尾 `heap: internal` 约 202 KB。
+
+**ESP-Claw Phase 2 之后**（+ LLM 端点配置、串口对话控制台 10 KB 内部栈、断流恢复任务 3 KB、
+`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 16 KB → 4 KB、`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`）：
+`heap after radios` 内部 RAM **98,107 B 空闲（最大连续块 58,368 B）**、PSRAM 26.04 MB；
+**一次 `submit`（一轮 Agent 对话）之后还能剩 26.8 KB**（16 KB 阈值时只剩 9 KB，请求直接失败）。
+每加一个 claw 任务/缓冲都要重新量一次，见 `docs/esp_claw/02_resource_budget.md` §1.3 / §1.4。）
 
 （启用 ThorVG/Lottie 后内部 RAM 比之前少了约 37 KB：ThorVG 的静态数据 + LVGL 的 SW 绘制线程栈
 `CONFIG_LV_DRAW_THREAD_STACK_SIZE=32768` —— ThorVG 打开时 LVGL 要求该栈至少 32 KB。HTTPS 的
@@ -462,23 +469,27 @@ PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆�
 `CONFIG_LV_DRAW_THREAD_STACK_SIZE >= 32768`（`lv_conf_internal.h` 的 `#error`）；Bluedroid / esp-hosted 自己的
 任务栈（`BTU_TASK` `BTC_TASK` `hciT` `eh_rpc_*` `sdio_*`，共约 40 KB）由组件创建，没有 Kconfig 可调。
 
-**试过但回退的**：`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 16384 → 4096（能再省约 20 KB 开机内部 RAM），
-试了一版后**面板在 PPA 刷屏时 panic**：
+**`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 现在是 4096（16 KB → 4 KB，ESP-Claw Phase 2 改的）**：一轮 Agent
+对话（Rust/Lua）要 `malloc` 约 70 KB，16 KB 时代实测内部 RAM 从 85.8 KB 掉到 9 KB，请求在 DNS/TLS 阶段就
+失败（`mbedtls_ssl_setup returned -0x008D` / `getaddrinfo 202`）；降到 4 KB 后提交后仍剩 26.8 KB，
+`heap after radios` 还从 85.8 KB 回到 98.1 KB。这个值以前试过并**回退**过——当时的签名是
 
 ```
 Guru Meditation Error: Core 0 panic'ed (Load access fault)
 MEPC : ppa_transaction_done_cb (ppa_core.c:529)   RA : _dma2d_default_rx_isr (dma2d.c:366)
-Core1 Saved PC: wait_for_flushing (lv_refr.c:1500)
 ```
 
-这正是本节开头记过的那个坑的同类：PPA / 2D-DMA 驱动自己的结构体是 `MALLOC_CAP_DEFAULT` 分配的
-（`ppa_priv.h` 的 `PPA_MEM_ALLOC_CAPS`、`dma2d_priv.h` 的 `DMA2D_MEM_ALLOC_CAPS`），门槛降到 4 KB 后
-它们（或其它 `MALLOC_CAP_DEFAULT` 的驱动对象）落进了 PSRAM，而 2D-DMA 完成中断
-（`ppa_transaction_done_cb` 里读 `trans_elm->trans_desc->user_config`、`engine_base`、`client`）会在
-flash cache 被关闭的窗口里跑，一读 PSRAM 就挂。所以 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` **保持 16384**
-（小于 16 KB 的 `MALLOC_CAP_DEFAULT` 分配一律落内部 RAM）。`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` 同样**
-故意不开**：它会把 Wi-Fi TX 缓冲强制改成静态内部 RAM 版本（`ESP_WIFI_STATIC_TX_BUFFER_NUM=16`，约 25 KB），
-反而更费内部 RAM。
+原因是 PPA / 2D-DMA 驱动自己的结构体用 `MALLOC_CAP_DEFAULT` 分配，门槛降到 4 KB 后它们落进 PSRAM，
+而 2D-DMA 完成中断会在 flash cache 关闭的窗口里跑。那次坑已经由 `CONFIG_DMA2D_OPERATION_FUNC_IN_IRAM=y`
+修掉（`dma2d_priv.h` 的分配改成 `MALLOC_CAP_INTERNAL`，见本节开头），所以 Phase 2 可以安全降下来：
+6/6 次开机无 panic，PPA 刷屏、音频、SD、KNX 自检都正常。**降到 4 KB 的同时要把「栈 > 4 KB 且会碰主 flash」
+的任务显式钉在内部 RAM**（`xTaskCreateWithCaps(..., MALLOC_CAP_INTERNAL)`）：`radio_restore`、`claw_selftest`、
+`claw_console`、`net_job`；2 KB / 4 KB 栈的任务（`panel_nvs`、`ui_nvs`、`audio_nvs`、`touch_poll`、`knx_link`、
+`ota_flash`、`BtAppTask`、`knx_selftest`、`claw_recover`）靠 `<= 4 KB` 的阈值天然留在内部 RAM。
+`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` 依旧**故意不开**：它会把 Wi-Fi TX 缓冲强制改成静态内部 RAM 版本
+（`ESP_WIFI_STATIC_TX_BUFFER_NUM=16`，约 25 KB），反而更费内部 RAM。
+另外 Phase 2 打开了 `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`（官方 edge_agent 同项）：天气 + Agent 两路 HTTPS
+同时跑时 mbedtls 的缓冲走 PSRAM，改之前内部 RAM 只剩 24 KB 直接 `PSA_ERROR_INSUFFICIENT_MEMORY`。
 
 ### 内存泄漏检查（`ui_settings_sheet` / `ui_dialog` / `ui_popup` / `ui_nav`）
 
@@ -639,6 +650,22 @@ I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB fre
 ```
 
 * `knx_service: self-test`：DPT 编解码往返 + 栈/平台状态；`device_model: ... self-test`：XML 模型与 ETS 参数自检。
+
+### AI 对话（串口，ESP-Claw Phase 2）
+
+串口控制台（`components/claw_adapter/claw_console.c`）开机就绪，直接输入中文回车即可发给 Agent；详细说明见
+`docs/esp_claw/05_phase2_agent_chat.md`。
+
+```
+/preset deepseek        # 或 dashscope / openai / moonshot；也可 /llm <backend> <url> <model>
+/key sk-xxxx...         # 存 NVS（命名空间 claw_llm / 记录 cfg_llm）并立刻生效，日志只显示 sk-***cdef
+你好，请用一句话介绍你自己
+/status  /new  /stop  /llm  /net [host]  /tls [host]  /help
+```
+
+* Key 用官方 `SETTINGS_SECRET` 脱敏：`/llm` 里是 `"********"`，日志里是 `sk-***cdef`，源码里没有 Key。
+* 回答是流式的（`emit_output_deltas`，`OUTPUT_DELTA` → `CLAW_EVENT_TEXT_DELTA`，控制台逐段打印 `AI> …`）。
+* 流断了（`CLOSED`）会由内部 RAM 的 `claw_recover` 任务自动重建会话；`/stop` 走 `agent_host_session_interrupt`。
 * **日志开关（`components/panel_log`，设置面板 → 日志）**：
   * **串口日志**（默认开）：关掉后 USB 串口一条都不再输出（量产用）。开机到装钩子前的 ROM 日志除外。
   * **本地日志**（默认关）：打开后日志先格式化进 PSRAM 的 32 KB 环形缓冲（`panel_log: ready: ... 32 KB PSRAM buffer`），

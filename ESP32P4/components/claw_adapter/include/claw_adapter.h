@@ -26,6 +26,7 @@ typedef enum {
     CLAW_EVENT_TURN_END,     /* turn finished (TURN_ENDED / AGENT_HOST_DELETED) */
     CLAW_EVENT_ERROR,        /* error event from the agent (data.error.message) */
     CLAW_EVENT_DISCONNECTED, /* session stream closed (CLOSED) */
+    CLAW_EVENT_TEXT_DELTA,   /* assistant output fragment (OUTPUT_DELTA), streaming */
 } claw_event_type_t;
 
 typedef struct {
@@ -55,6 +56,27 @@ void claw_adapter_destroy(claw_adapter_t *adapter);
 uint32_t claw_adapter_session_id(const claw_adapter_t *adapter);
 bool claw_adapter_is_started(const claw_adapter_t *adapter);
 uint32_t claw_adapter_dropped_events(const claw_adapter_t *adapter);
+
+/* Closes the current session and opens a fresh one (also used by the automatic
+ * disconnect recovery and by the console "/new" command). */
+esp_err_t claw_adapter_session_restart(claw_adapter_t *adapter);
+
+/* --- LLM endpoint configuration (PDF section 11) ---
+ * The values live in the official ESP-Claw llm_settings_t record (NVS
+ * namespace "claw_llm"); the API key is never logged or returned unmasked. */
+bool claw_adapter_llm_ready(const claw_adapter_t *adapter);
+/* `field` is an official llm_settings field name ("llm_api_key",
+ * "llm_model", "llm_base_url", "llm_backend_type", ...). */
+esp_err_t claw_adapter_llm_set(claw_adapter_t *adapter, const char *field, const char *value);
+/* Validates + persists the draft and links it to a running agent. `message`
+ * receives the validator text when it rejects the configuration. */
+esp_err_t claw_adapter_llm_apply(claw_adapter_t *adapter, const char **message);
+/* Comma separated list of the fields still missing; "" when ready. */
+const char *claw_adapter_llm_missing(const claw_adapter_t *adapter);
+/* Masked one-line description, safe for logs. */
+esp_err_t claw_adapter_llm_summary(const claw_adapter_t *adapter, char *buf, size_t size);
+/* JSON of every LLM field; with `secrets` false the API key is masked. */
+esp_err_t claw_adapter_llm_json(const claw_adapter_t *adapter, bool secrets, char *buf, size_t size);
 
 #ifdef __cplusplus
 }

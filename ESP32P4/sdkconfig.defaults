@@ -43,14 +43,18 @@ CONFIG_LIBC_NEWLIB=y
 
 # Internal SRAM is what runs out first (768 KB total, most of it spent on task stacks
 # and driver buffers); PSRAM has 32 MB, so Bluedroid allocates from PSRAM first.
-# CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL stays at 16 KB on purpose: the PPA / 2D-DMA
-# driver allocates its own structs with MALLOC_CAP_DEFAULT and the 2D-DMA completion
-# ISR (ppa_transaction_done_cb) dereferences them. With a 4 KB threshold those (and
-# other MALLOC_CAP_DEFAULT driver objects) landed in PSRAM and the panel panicked with
-# "Load access fault" in ppa_transaction_done_cb / _dma2d_default_rx_isr.
-# CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP is off for the same kind of reason: it forces
-# the Wi-Fi TX buffers into static internal RAM (ESP_WIFI_STATIC_TX_BUFFER_NUM=16,
-# ~25 KB).
+# The internal heap threshold stays at 4 KB (it was 16 KB before ESP-Claw Phase 2):
+# one agent turn of the Rust/Lua runtime takes ~70 KB of malloc'd heap, which only
+# fits when everything above 4 KB comes from PSRAM (measured: 85 KB internal free
+# before the first submit, 9 KB after it, and the request then failed in DNS/TLS).
+# 4 KB still keeps the 2 KB / 4 KB task stacks that touch the main flash in internal
+# RAM; the stacks above 4 KB that do flash I/O are created with
+# xTaskCreateWithCaps(..., MALLOC_CAP_INTERNAL) explicitly. The PPA / 2D-DMA driver
+# structs that used to end up in PSRAM with a 4 KB threshold are internal since
+# CONFIG_DMA2D_OPERATION_FUNC_IN_IRAM (see below).
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+# CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP is off on purpose: it forces the Wi-Fi TX
+# buffers into static internal RAM (ESP_WIFI_STATIC_TX_BUFFER_NUM=16, ~25 KB).
 # Putting the 2D-DMA operation functions into IRAM also switches the driver's own
 # allocations from MALLOC_CAP_DEFAULT to internal RAM (dma2d_priv.h), so the 2D-DMA
 # group/channels the completion ISR walks are never in PSRAM. The interrupt is still
@@ -316,3 +320,10 @@ CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64=y
 CONFIG_FREERTOS_RUN_TIME_STATS_USING_ESP_TIMER=y
 CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID=y
+
+# TLS buffers come from PSRAM (Phase 2): the panel runs two HTTPS clients at the
+# same time (weather refresh + the ESP-Claw agent request to the LLM) and both
+# mbedtls sessions do not fit into what is left of the internal SRAM - measured
+# "mbedtls_ssl_setup returned -0x008D" (PSA_ERROR_INSUFFICIENT_MEMORY) with
+# 24 KB internal free. The official application/edge_agent sets the same option.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y

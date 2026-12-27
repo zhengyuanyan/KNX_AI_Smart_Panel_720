@@ -3,6 +3,8 @@ idf_component_register(
         "claw_adapter.c"
         "claw_session.c"
         "claw_event.c"
+        "claw_llm.c"
+        "claw_console.c"
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS
@@ -12,6 +14,12 @@ idf_component_register(
         claw_lua_runtime
         claw_utils
         claw_hw_registry
+        settings
+        cjson
+        wifi_hosted
+        esp_netif
+        lwip
+        esp-tls
         esp_timer
     PRIV_REQUIRES
         freertos

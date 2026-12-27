@@ -19,6 +19,7 @@
 #include "sdkconfig.h"
 
 #include "claw_adapter_internal.h"
+#include "claw_llm.h"
 
 static const char *TAG = "claw_adapter";
 
@@ -31,6 +32,66 @@ static const char *TAG = "claw_adapter";
 #define CLAW_ADAPTER_STOP_TIMEOUT_MS   5000
 /* PDF section 12: degrade when PSRAM is not usable, keep KNX and the base UI. */
 #define CLAW_ADAPTER_PSRAM_MIN         (1024 * 1024)
+/* Recovery task: rebuilds the session after the stream closed (CLOSED). Kept on
+ * an internal-RAM stack because session creation may touch LittleFS. */
+#define CLAW_ADAPTER_RECOVER_STACK     3072
+#define CLAW_ADAPTER_RECOVER_PRIO      3
+
+/* Links the persisted LLM endpoint to the agent (PDF section 11). Without a
+ * configuration the agent stays unbound and every submit fails cleanly. */
+static esp_err_t adapter_link_llm(claw_adapter_t *adapter)
+{
+    if (adapter->agent_inited == false) {
+        return ESP_OK; /* linked by claw_adapter_start() once the agent exists */
+    }
+    claw_agent_api_config_t api;
+    esp_err_t err = claw_llm_to_api(&api);
+    if (err != ESP_OK) {
+        adapter->llm_linked = false;
+        ESP_LOGW(TAG, "LLM endpoint incomplete (%s), agent stays unbound", claw_llm_missing());
+        return err;
+    }
+    err = claw_agent_link_api(&api, CLAW_AGENT_API_PURPOSE_ROOT_AGENT, true);
+    if (err != ESP_OK) {
+        adapter->llm_linked = false;
+        ESP_LOGE(TAG, "claw_agent_link_api failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    adapter->llm_linked = true;
+    char summary[192];
+    claw_llm_summary(summary, sizeof(summary));
+    ESP_LOGI(TAG, "LLM endpoint linked (%s)", summary);
+    return ESP_OK;
+}
+
+/* Task that recreates a session after agent_host reported it closed. */
+static void recover_task(void *arg)
+{
+    claw_adapter_t *adapter = arg;
+    while (adapter->recover_task_run) {
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500)) == 0) {
+            continue;
+        }
+        if (!adapter->started) {
+            continue;
+        }
+        ESP_LOGW(TAG, "session lost, rebuilding it");
+        esp_err_t err = claw_adapter_session_create(adapter);
+        ESP_LOGI(TAG, "session rebuilt -> %s (session %u)", esp_err_to_name(err), (unsigned)adapter->session_id);
+        if (err == ESP_OK) {
+            claw_event_post(adapter, CLAW_EVENT_READY, adapter->session_id, 0, 0, "session restored", 0);
+        }
+    }
+    adapter->recover_task = NULL;
+    vTaskDelete(NULL);
+}
+
+void claw_adapter_request_recovery(claw_adapter_t *adapter)
+{
+    if (adapter != NULL && adapter->recover_task != NULL) {
+        xTaskNotifyGive(adapter->recover_task);
+    }
+}
 
 static esp_err_t mkdir_p(const char *path)
 {
@@ -120,6 +181,25 @@ esp_err_t claw_adapter_create(claw_adapter_t **out)
         goto fail;
     }
 
+    adapter->session_lock = xSemaphoreCreateMutex();
+    if (adapter->session_lock == NULL) {
+        err = ESP_ERR_NO_MEM;
+        goto fail;
+    }
+    adapter->recover_task_run = true;
+    if (xTaskCreate(recover_task, "claw_recover", CLAW_ADAPTER_RECOVER_STACK, adapter, CLAW_ADAPTER_RECOVER_PRIO,
+                    &adapter->recover_task) != pdPASS) {
+        ESP_LOGW(TAG, "recovery task not started: a closed session will not be rebuilt on its own");
+        adapter->recover_task = NULL;
+        adapter->recover_task_run = false;
+    }
+
+    /* LLM endpoint configuration (NVS). A failure only leaves the agent unbound. */
+    err = claw_llm_init();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "LLM configuration store unavailable: %s (agent stays unbound)", esp_err_to_name(err));
+    }
+
     ESP_LOGI(TAG, "adapter created (persistence %s, PSRAM %u B free)", CLAW_ADAPTER_AGENT_DIR, (unsigned)psram);
     *out = adapter;
     return ESP_OK;
@@ -136,6 +216,9 @@ esp_err_t claw_adapter_session_create(claw_adapter_t *adapter)
     }
     if (adapter->host == NULL) {
         return ESP_ERR_INVALID_STATE;
+    }
+    if (adapter->session_lock != NULL) {
+        xSemaphoreTake(adapter->session_lock, portMAX_DELAY);
     }
     if (adapter->session_id != 0) {
         /* replace the current session (close + delete, then a fresh one) */
@@ -154,15 +237,28 @@ esp_err_t claw_adapter_session_create(claw_adapter_t *adapter)
             break;
         }
         if (err != ESP_ERR_NO_MEM && err != ESP_ERR_INVALID_STATE) {
-            return err;
+            break;
         }
         vTaskDelay(pdMS_TO_TICKS(CLAW_ADAPTER_SESSION_RETRY_MS));
     }
-    if (err != ESP_OK) {
-        return err;
+    if (err == ESP_OK) {
+        adapter->session_id = id;
     }
-    adapter->session_id = id;
-    return ESP_OK;
+    if (adapter->session_lock != NULL) {
+        xSemaphoreGive(adapter->session_lock);
+    }
+    return err;
+}
+
+esp_err_t claw_adapter_session_restart(claw_adapter_t *adapter)
+{
+    if (adapter == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!adapter->started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return claw_adapter_session_create(adapter);
 }
 
 esp_err_t claw_adapter_start(claw_adapter_t *adapter)
@@ -194,7 +290,9 @@ esp_err_t claw_adapter_start(claw_adapter_t *adapter)
         host_cfg.max_output_bytes = CLAW_ADAPTER_MAX_OUTPUT_BYTES;
         host_cfg.on_event = claw_event_on_host_event;
         host_cfg.user_ctx = adapter;
-        host_cfg.emit_output_deltas = false;
+        /* Phase 2: stream the assistant output (OUTPUT_DELTA); OUTPUT_END still
+         * carries the complete text, so a dropped fragment is not fatal. */
+        host_cfg.emit_output_deltas = true;
         err = agent_host_create(&host_cfg, &adapter->host);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "agent_host_create failed: %s", esp_err_to_name(err));
@@ -221,13 +319,18 @@ esp_err_t claw_adapter_start(claw_adapter_t *adapter)
         }
         adapter->agent_inited = true;
     }
+
+    /* 4. Link the LLM endpoint before the agent starts (official order:
+     * claw_agent_init -> claw_agent_link_api -> claw_agent_start). A missing or
+     * invalid configuration is not an error here: the agent starts unbound. */
+    adapter_link_llm(adapter);
     err = claw_agent_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "claw_agent_start failed: %s", esp_err_to_name(err));
         return err;
     }
 
-    /* 4. Session (create + open) so the host starts polling its stream. */
+    /* 5. Session (create + open) so the host starts polling its stream. */
     err = claw_adapter_session_create(adapter);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "session creation failed: %s", esp_err_to_name(err));
@@ -236,7 +339,8 @@ esp_err_t claw_adapter_start(claw_adapter_t *adapter)
     }
 
     adapter->started = true;
-    ESP_LOGI(TAG, "agent started (ESP-Claw, session %u, LLM unbound)", (unsigned)adapter->session_id);
+    ESP_LOGI(TAG, "agent started (ESP-Claw, session %u, LLM %s)", (unsigned)adapter->session_id,
+             adapter->llm_linked ? "linked" : "unbound");
     claw_event_post(adapter, CLAW_EVENT_READY, adapter->session_id, 0, 0, "agent ready", 0);
     return ESP_OK;
 }
@@ -281,15 +385,24 @@ esp_err_t claw_adapter_stop(claw_adapter_t *adapter)
     if (!adapter->started && adapter->host == NULL && !adapter->agent_inited && !adapter->lua_started) {
         return ESP_OK;
     }
+    /* Teardown is not a lost session: nothing may try to rebuild one now. */
+    adapter->started = false;
 
     /* Official teardown order (application/edge_agent/main/app_runtime.c):
      * session close/delete -> agent_host_stop -> claw_agent_stop/deinit ->
      * claw_lua_runtime_stop. */
+    if (adapter->session_lock != NULL) {
+        xSemaphoreTake(adapter->session_lock, portMAX_DELAY);
+    }
     if (adapter->session_id != 0 && adapter->host != NULL) {
         claw_session_close(adapter, adapter->session_id);
         claw_session_delete(adapter, adapter->session_id);
         adapter->session_id = 0;
     }
+    if (adapter->session_lock != NULL) {
+        xSemaphoreGive(adapter->session_lock);
+    }
+    adapter->llm_linked = false;
     if (adapter->host != NULL) {
         esp_err_t err = agent_host_stop(adapter->host, CLAW_ADAPTER_STOP_TIMEOUT_MS);
         if (err != ESP_OK) {
@@ -325,7 +438,6 @@ esp_err_t claw_adapter_stop(claw_adapter_t *adapter)
         }
         adapter->lua_started = false;
     }
-    adapter->started = false;
     ESP_LOGI(TAG, "agent stopped");
     return ESP_OK;
 }
@@ -336,7 +448,18 @@ void claw_adapter_destroy(claw_adapter_t *adapter)
         return;
     }
     claw_adapter_stop(adapter);
+    if (adapter->recover_task != NULL) {
+        adapter->recover_task_run = false;
+        xTaskNotifyGive(adapter->recover_task);
+        for (int i = 0; i < 20 && adapter->recover_task != NULL; i++) {
+            vTaskDelay(pdMS_TO_TICKS(25));
+        }
+    }
     claw_event_deinit(adapter);
+    if (adapter->session_lock != NULL) {
+        vSemaphoreDelete(adapter->session_lock);
+        adapter->session_lock = NULL;
+    }
     if (adapter->host != NULL) {
         esp_err_t err = agent_host_delete(adapter->host);
         if (err != ESP_OK) {
@@ -371,4 +494,61 @@ bool claw_adapter_is_started(const claw_adapter_t *adapter)
 uint32_t claw_adapter_dropped_events(const claw_adapter_t *adapter)
 {
     return adapter != NULL ? adapter->evt_dropped : 0;
+}
+
+bool claw_adapter_llm_ready(const claw_adapter_t *adapter)
+{
+    return adapter != NULL && claw_llm_ready();
+}
+
+esp_err_t claw_adapter_llm_set(claw_adapter_t *adapter, const char *field, const char *value)
+{
+    if (adapter == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return claw_llm_set_field(field, value);
+}
+
+esp_err_t claw_adapter_llm_apply(claw_adapter_t *adapter, const char **message)
+{
+    if (adapter == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const char *msg = NULL;
+    esp_err_t err = claw_llm_save(&msg);
+    if (err != ESP_OK) {
+        if (message != NULL) {
+            *message = msg;
+        }
+        return err;
+    }
+    /* A running agent observes the new endpoint at the next turn boundary. */
+    if (adapter->started && adapter->agent_inited) {
+        err = adapter_link_llm(adapter);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+    return ESP_OK;
+}
+
+const char *claw_adapter_llm_missing(const claw_adapter_t *adapter)
+{
+    return adapter != NULL ? claw_llm_missing() : "";
+}
+
+esp_err_t claw_adapter_llm_summary(const claw_adapter_t *adapter, char *buf, size_t size)
+{
+    if (adapter == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return claw_llm_summary(buf, size);
+}
+
+esp_err_t claw_adapter_llm_json(const claw_adapter_t *adapter, bool secrets, char *buf, size_t size)
+{
+    if (adapter == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return claw_llm_json(secrets, buf, size);
 }
