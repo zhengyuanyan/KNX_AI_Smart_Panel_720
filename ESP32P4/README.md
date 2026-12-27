@@ -53,7 +53,7 @@
 | `components/device_model` | 由 `KNX_Smart_Panel_720.xml` 生成的房间/设备/字段模型（`device_model_xml.c`）、分组对象绑定与面板级对象（时间/日期/屏幕/接近感应等 `dm_system_*`）、`device_model_ui.c` 把模型映射成控件（含天气卡片用的经纬度 `dm_ui_location()`） |
 | `components/knx_service` | KNX 协议栈封装（C API）、EEPROM 仿真、分组对象读写与 DPT 编解码（`knx_dpt.c`）、`third_party/` 内为 OpenKNX/knx V2.4.0 与 OpenKNX/tpuart 1.1.0（GPLv3） |
 | `components/knx_app` | 应用侧参数访问：`knxprod.h`（由 `tools/make_knxprod.py` 从 `KNX_Smart_Panel_720.h` 生成）、未编程时使用 XML 默认参数镜像 |
-| `components/wifi_hosted` | 协处理器电源管理（EN 开漏输出，`cp_en_set()`）、Wi-Fi STA（扫描/连接/重连/凭据 NVS）、协处理器芯片与固件信息（`wifi_hosted_cp_info`）、SDIO 断链后的恢复（`link_recovery`） |
+| `components/wifi_hosted` | 协处理器电源管理（EN 开漏输出，`cp_en_set()`）、Wi-Fi STA（扫描/连接/重连/凭据 NVS）、协处理器芯片与固件信息（`wifi_hosted_cp_info`）、SDIO 断链后的恢复（`link_recovery`）、**DNS 策略**（`dns_policy_apply()`：拿到 IP 后把 lwIP 的服务器表设成 `CONFIG_WIFI_HOSTED_DNS_PRIMARY` / `_BACKUP` 两个公共 DNS，并把 DHCP 给的那个放进 lwIP 的后备槽（index 2）——家用路由器的 DNS 转发实测会整段时间不响应，而 lwIP 单服务器只有 4 次重发、约 6.2 s 就判死；把 `CONFIG_WIFI_HOSTED_DNS_PRIMARY` 置空即恢复纯 DHCP 行为），连上时记一行 `link: RSSI … dBm, channel …` |
 | `components/bt_audio` | hosted BT 初始化、Bluedroid + A2DP Source + AVRCP、配对设备自动回连、配对名字缓存、提示音（`tone.c` 读 W25Q128 `/audio/tone.wav`，缺失时回退 `melody.c`）、PCM 源钩子（`bt_audio_set_pcm_source()`，音乐播放时由 audio_manager 供数据） |
 | `components/board_es8389` | ES8389 DAC + TC8002D 功放驱动（espressif/esp_codec_dev）：I2C0 控制、I2S0 标准 TX（16 bit 立体声）、开关 DAC/功放（SHUTDOWN 低 = 开）、MP3 音量与触控音量**各自独立**、功放使能开关 `board_es8389_set_amp_enabled()`（由设置里的「静音」控制，SHUTDOWN 不再随触摸/播放反复开关；不静音时 DAC 常驻 44.1 kHz 输出静音，功放输入始终是确定电平）、空闲/触控会话 `board_es8389_touch_open/write/close()`（codec 只在第一次使用时配置一次）。音量走**感知曲线** `board_es8389_volume_db()`：0 = 静音，1..100 = -30…0 dB（约 0.3 dB/步，`ES8389_VOLUME_RANGE_DB`），用 `esp_codec_dev_set_vol_curve()` 装进编解码器，蓝牙软件增益用同一条曲线的 `board_es8389_volume_gain()`。**SHUTDOWN 引脚在 `board_es8389_init()` 的最后才配置**：先把输出锁存写成「关断」电平再打开输出驱动，引脚不会出现低电平毛刺（低 = 开功放，复位默认就是低），避免开机时把编解码器上电瞬态放大成破音 |
 | `components/touch_sound` | 触控声音：播放 `/audio/touch_click.wav`（W25Q128 上，源文件 `resources/fs/audio/touch_click.wav`，44.1 kHz/16 bit/立体声 100 ms；缺失时回退 35 ms 合成音）；功放由设置里的「静音」开关统一控制（不再随触摸开关）；只有音量存 NVS（`panel/touch_vol`，0 = 不出声，没有独立的开关）。播放任务栈在 **PSRAM**，NVS 写入另起 2 KB 内部 RAM 小任务（写 flash 时 cache 关闭，PSRAM 栈不能碰） |
@@ -68,7 +68,7 @@
 | `components/ota_service` | 固件升级（见第 12 节）：`ota_service_check_file()` 校验 SD 卡上的 `.bin`（镜像 magic、芯片 id、app 描述符的项目名：面板 `knx_smart_panel_720` / 协处理器 `eh_cp_wifi_bt_audio`，并回读文件内的版本号），`ota_service_start()` 起内部 RAM 栈的 `ota` 任务写固件（面板走 `esp_ota_begin/write/end` + `esp_ota_set_boot_partition`，协处理器走 ESP-Hosted 的 `esp_hosted_cp_ota_begin/write/end/activate` RPC，按最大分片 `EH_HOST_CP_OTA_CHUNK_MAX` 传输），`ota_service_confirm_boot()` 在开机 UI 起来后 `esp_ota_mark_app_valid_cancel_rollback()` |
 | `components/board_fl7702ni` / `board_w25q128` | 屏 + 触摸驱动 / 外部 SPI flash 驱动（引脚均来自 Kconfig） |
 | `managed_components/esp_claw` | 官方 `espressif/esp-claw` 子集（**第三方依赖，放 managed_components，不进版本库**；`master @ 1402b2f8`，用 `python tools/fetch_esp_claw.py` 恢复，见 `docs/esp_claw/04_vendored_subset.md`）：`agent-framework`（含 `crates/claw-cabi` 的 P4 预编译 `libclaw_cabi.a`）、`components/runtime/{agent_host,claw_lua_runtime}`、`components/foundation/{claw_utils,settings,claw_hw_registry}`。`agent-framework` 的 CMake 用 `zstd` 解压预编译库并 `WHOLE_ARCHIVE` 链接；`claw-sys` 的 ABI guard（Newlib、IDF≥6.1、errno/O_* 取值）不得关闭 |
-| `components/claw_adapter` | PDF §5 的 C 接口（`claw_adapter_create/start/stop/destroy/session_create/submit/interrupt/register_callback`）+ 事件队列（`claw_event.c`：16 项 × 512 B 文本，PSRAM；`claw_evt` 任务 6 KB PSRAM 栈；开了 `emit_output_deltas`，`OUTPUT_DELTA` → `CLAW_EVENT_TEXT_DELTA` 流式片段）、会话（`claw_session.c`，Ephemeral）、`claw_adapter.c`（目录 `/littlefs/claw/{agent,data,skills,results,tmp}`、host 限额、start/stop 可重入、`claw_agent_link_api` 排在 init 之后 start 之前、断流后 `claw_recover` 任务重建会话）。**Phase 2** 加了 `claw_llm.{c,h}`（官方 `llm_settings_t` + settings schema，NVS 命名空间 `claw_llm` / 记录 `cfg_llm`，Key 由 `SETTINGS_SECRET` 脱敏）和 `claw_console.{c,h}`（串口中文对话 + `/llm`、`/preset`、`/key`、`/set`、`/auth`、`/new`、`/stop`、`/status`、`/net`、`/tls`），见 `docs/esp_claw/05_phase2_agent_chat.md` |
+| `components/claw_adapter` | PDF §5 的 C 接口（`claw_adapter_create/start/stop/destroy/session_create/submit/interrupt/register_callback`）+ 事件队列（`claw_event.c`：16 项 × 512 B 文本，PSRAM；`claw_evt` 任务 6 KB PSRAM 栈；开了 `emit_output_deltas`，`OUTPUT_DELTA` → `CLAW_EVENT_TEXT_DELTA` 流式片段）、会话（`claw_session.c`，Ephemeral）、`claw_adapter.c`（目录 `/littlefs/claw/{agent,data,skills,results,tmp}`、host 限额、start/stop 可重入、`claw_agent_link_api` 排在 init 之后 start 之前、断流后 `claw_recover` 任务重建会话）。**Phase 2** 加了 `claw_llm.{c,h}`（官方 `llm_settings_t` + settings schema，NVS 命名空间 `claw_llm` / 记录 `cfg_llm`，Key 由 `SETTINGS_SECRET` 脱敏）和 `claw_console.{c,h}`（串口中文对话 + `/llm`、`/preset`、`/key`、`/set`、`/auth`、`/new`、`/stop`、`/status`、`/net`、`/netloop`、`/dns`、`/tls`），见 `docs/esp_claw/05_phase2_agent_chat.md` |
 | `KNX_Smart_Panel_720.xml` `.h` `.knxprod` | ETS 产品数据库（OpenKNXproducer 输入 / 生成物） |
 | `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
 | `resources/` | `fs/`（字库 + 提示音 + `weather/*.json` 天气动画，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
@@ -439,8 +439,11 @@ PSRAM 26.08 MB 空闲（XIP 用掉约 4 MB）；启动末尾 `heap: internal` �
 
 **ESP-Claw Phase 2 之后**（+ LLM 端点配置、串口对话控制台 10 KB 内部栈、断流恢复任务 3 KB、
 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 16 KB → 4 KB、`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`）：
-`heap after radios` 内部 RAM **98,107 B 空闲（最大连续块 58,368 B）**、PSRAM 26.04 MB；
-**一次 `submit`（一轮 Agent 对话）之后还能剩 26.8 KB**（16 KB 阈值时只剩 9 KB，请求直接失败）。
+`heap after radios` 内部 RAM **98,107 B 空闲（最大连续块 58,368 B）**、PSRAM 26.04 MB。
+**一轮 Agent 对话进行中的内部 RAM 余量：83–119 KB**（`app_main()` 在驱动初始化完后
+`heap_caps_malloc_extmem_enable(512)` 把阈值临时降到 512 B 之后；停在 4 KB 时只有 15–23 KB，
+面板会「发得出、收不到」——DNS 4 次重发无一应答，`esp-tls` 报 `getaddrinfo() returns 202`，
+详见 `docs/esp_claw/05_phase2_agent_chat.md` §3.1）。
 每加一个 claw 任务/缓冲都要重新量一次，见 `docs/esp_claw/02_resource_budget.md` §1.3 / §1.4。）
 
 （启用 ThorVG/Lottie 后内部 RAM 比之前少了约 37 KB：ThorVG 的静态数据 + LVGL 的 SW 绘制线程栈
@@ -469,25 +472,34 @@ PSRAM 主要占用：DPI 帧缓冲 720×720×3 ≈ 1.48 MiB、LVGL 自己的堆�
 `CONFIG_LV_DRAW_THREAD_STACK_SIZE >= 32768`（`lv_conf_internal.h` 的 `#error`）；Bluedroid / esp-hosted 自己的
 任务栈（`BTU_TASK` `BTC_TASK` `hciT` `eh_rpc_*` `sdio_*`，共约 40 KB）由组件创建，没有 Kconfig 可调。
 
-**`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 现在是 4096（16 KB → 4 KB，ESP-Claw Phase 2 改的）**：一轮 Agent
-对话（Rust/Lua）要 `malloc` 约 70 KB，16 KB 时代实测内部 RAM 从 85.8 KB 掉到 9 KB，请求在 DNS/TLS 阶段就
-失败（`mbedtls_ssl_setup returned -0x008D` / `getaddrinfo 202`）；降到 4 KB 后提交后仍剩 26.8 KB，
-`heap after radios` 还从 85.8 KB 回到 98.1 KB。这个值以前试过并**回退**过——当时的签名是
+**`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 开机是 4096，`app_main()` 在驱动起来之后降到 512**（ESP-Claw Phase 2）：
+一轮 Agent 对话（Rust/Lua）要 `malloc` 约 65–70 KB。16 KB 时代内部 RAM 从 85.8 KB 掉到 9 KB；改成 4 KB
+后仍有 15–23 KB 的谷底（`/status` 实测 `24479 B / 最大块 15872 B`）——这个余量下 esp_hosted 的 RX 复制、
+lwIP pbuf、TLS 记录全都抢不到，面板**发得出、收不到**：DNS 查询 4 次重发没有任何应答（`dns.c` 调试日志里
+`dns_send` 有、`dns_recv` 没有，4 次后 `timeout`），`esp-tls` 报 `getaddrinfo() returns 202`，天气同时
+`ESP_ERR_HTTP_CONNECT`。所以驱动都初始化完之后由 `app_main()` 调 `heap_caps_malloc_extmem_enable(512)`
+（等于把阈值临时降到 512 B）：同一轮对话保持 **83–119 KB**，请求能走到 DeepSeek（占位 Key 拿到 401）。
 
-```
-Guru Meditation Error: Core 0 panic'ed (Load access fault)
-MEPC : ppa_transaction_done_cb (ppa_core.c:529)   RA : _dma2d_default_rx_isr (dma2d.c:366)
-```
+**这个降阈值只能放在运行时**：阈值一开机就是 512 B 时，每 3 次开机必 panic 在
+`ppa_transaction_done_cb`（`&engine->spinlock` / `&client->spinlock` 落在 PSRAM 地址
+`0x4832xxxx`，MCAUSE 5）——PPA 驱动的 client/engine 是用 `MALLOC_CAP_DEFAULT` 分配的
+（`ppa_priv.h` 的 `PPA_MEM_ALLOC_CAPS`，`CONFIG_DMA2D_OPERATION_FUNC_IN_IRAM` 只管得到
+dma2d 自己那一半），门槛太低时它们落进 PSRAM，完成中断里取 PSRAM 上的自旋锁就会缺页。
+放运行时后这些结构体早在开机阶段就分好了，仍留在内部 RAM。
 
-原因是 PPA / 2D-DMA 驱动自己的结构体用 `MALLOC_CAP_DEFAULT` 分配，门槛降到 4 KB 后它们落进 PSRAM，
-而 2D-DMA 完成中断会在 flash cache 关闭的窗口里跑。那次坑已经由 `CONFIG_DMA2D_OPERATION_FUNC_IN_IRAM=y`
-修掉（`dma2d_priv.h` 的分配改成 `MALLOC_CAP_INTERNAL`，见本节开头），所以 Phase 2 可以安全降下来：
-6/6 次开机无 panic，PPA 刷屏、音频、SD、KNX 自检都正常。**降到 4 KB 的同时要把「栈 > 4 KB 且会碰主 flash」
-的任务显式钉在内部 RAM**（`xTaskCreateWithCaps(..., MALLOC_CAP_INTERNAL)`）：`radio_restore`、`claw_selftest`、
-`claw_console`、`net_job`；2 KB / 4 KB 栈的任务（`panel_nvs`、`ui_nvs`、`audio_nvs`、`touch_poll`、`knx_link`、
-`ota_flash`、`BtAppTask`、`knx_selftest`、`claw_recover`）靠 `<= 4 KB` 的阈值天然留在内部 RAM。
+**降低阈值的同时要把「会碰主 flash」的任务显式钉在内部 RAM**（`xTaskCreateWithCaps(..., MALLOC_CAP_INTERNAL)`）：
+`radio_restore`、`claw_selftest`、`claw_console`、`net_job`；其余开机阶段 2 KB / 4 KB 栈的任务
+（`panel_nvs`、`ui_nvs`、`audio_nvs`、`touch_poll`、`knx_link`、`ota_flash`、`BtAppTask`、`knx_selftest`、
+`claw_recover`）在降阈值之前就已创建，天然留在内部 RAM。
 `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` 依旧**故意不开**：它会把 Wi-Fi TX 缓冲强制改成静态内部 RAM 版本
 （`ESP_WIFI_STATIC_TX_BUFFER_NUM=16`，约 25 KB），反而更费内部 RAM。
+
+**仍未修掉的既有问题（不是这次改的）**：约 1/6–2/6 次开机会在 `ui_core` 初始化完成后（约 12.2 s、首次
+PPA 刷屏）panic —— `shared_intr_isr` 读 `0x4ff78a38` 或 `_dma2d_default_tx_isr` 读 `0x4ff78918`
+（内部 RAM 堆地址，MCAUSE 5），签名与上面那串 `ppa_transaction_done_cb` 同族。用**去掉本次全部改动**
+的固件对照同样 2/6 次 panic（本次改动 1/6），所以与 DNS 修改无关，是 PPA 结构体落在 PSRAM 这条尾巴。
+下一步单独查（方向：让 PPA 的 `MALLOC_CAP_DEFAULT` 分配拿到内部 RAM，例如在 `ppa_register_client()`
+之前临时 `heap_caps_malloc_extmem_enable(...)`，或换掉 `docs/esp_claw/` 里记的用法）。
 另外 Phase 2 打开了 `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`（官方 edge_agent 同项）：天气 + Agent 两路 HTTPS
 同时跑时 mbedtls 的缓冲走 PSRAM，改之前内部 RAM 只剩 24 KB 直接 `PSA_ERROR_INSUFFICIENT_MEMORY`。
 
@@ -659,11 +671,15 @@ I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB fre
 ```
 /preset deepseek        # 或 dashscope / openai / moonshot；也可 /llm <backend> <url> <model>
 /key sk-xxxx...         # 存 NVS（命名空间 claw_llm / 记录 cfg_llm）并立刻生效，日志只显示 sk-***cdef
+/auth bearer            # DeepSeek 这类服务商要 Bearer 认证，留空则请求不带认证头
 你好，请用一句话介绍你自己
-/status  /new  /stop  /llm  /net [host]  /tls [host]  /help
+/status  /new  /stop  /llm  /net [host]  /netloop [host] [n]  /dns [ip]  /tls [host]  /help
 ```
 
 * Key 用官方 `SETTINGS_SECRET` 脱敏：`/llm` 里是 `"********"`，日志里是 `sk-***cdef`，源码里没有 Key。
+* 网络要看的时候：开机日志里 `wifi_hosted: DNS: main 223.5.5.5, backup 114.114.114.114, fallback
+  192.168.1.1 (DHCP handed out 192.168.1.1)` 和 `link: RSSI -47 dBm, channel 12`；`/netloop` 连续解析看
+  抖动，`/dns <ip>` 临时换主 DNS 做对照（`docs/esp_claw/05_phase2_agent_chat.md` §3.1）。
 * 回答是流式的（`emit_output_deltas`，`OUTPUT_DELTA` → `CLAW_EVENT_TEXT_DELTA`，控制台逐段打印 `AI> …`）。
 * 流断了（`CLOSED`）会由内部 RAM 的 `claw_recover` 任务自动重建会话；`/stop` 走 `agent_host_session_interrupt`。
 * **日志开关（`components/panel_log`，设置面板 → 日志）**：

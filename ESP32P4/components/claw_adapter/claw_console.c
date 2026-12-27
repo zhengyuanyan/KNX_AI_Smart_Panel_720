@@ -8,6 +8,7 @@
  */
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
@@ -23,6 +24,8 @@
 #include "lwip/inet.h"
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"
+#include "nvs.h"
+#include "sdkconfig.h"
 
 #include "claw_adapter.h"
 #include "claw_console.h"
@@ -120,7 +123,9 @@ static void console_help(void)
                   "/new                     新建会话\n"
                   "/stop                    打断当前回答\n"
                   "/status                  会话 / 配置 / 网络状态\n"
-                  "/net [host]              查 DNS / 解析 / TCP 443 连通性\n"
+                  "/net [host]              查 DNS / 解析(IPv4+双栈) / TCP 443 连通性\n"
+                  "/netloop [host] [n]      连续解析 n 次（默认 5 次，每次间隔 1 s）统计 DNS 抖动\n"
+                  "/dns [ip]                显示 DNS 服务器；带 ip 时改成该 DNS（只改主 DNS，重启失效）\n"
                   "/tls [host]              做一次完整的 TLS 握手（和 Agent 用同一个根证书）\n"
                   "/help                    本帮助\n");
 }
@@ -168,6 +173,77 @@ static void console_set_fields(const char *names[3], const char *values[3])
     console_apply();
 }
 
+/* One getaddrinfo() attempt; reports rc / duration / address on the console.
+ * family is AF_INET or AF_UNSPEC (the latter is what esp-tls uses, so the
+ * agent's resolution path is covered too). Returns the EAI_* code. */
+static int console_resolve(const char *host, int family, const char *label,
+                           char *ip_out, size_t ip_len, struct sockaddr_in *addr_out)
+{
+    struct addrinfo hints = { .ai_family = family, .ai_socktype = SOCK_STREAM };
+    struct addrinfo *res = NULL;
+    int64_t t0 = esp_timer_get_time();
+    int rc = getaddrinfo(host, "443", &hints, &res);
+    int64_t ms = (esp_timer_get_time() - t0) / 1000;
+    if (ip_out != NULL && ip_len > 0) {
+        ip_out[0] = '\0';
+    }
+    if (rc == 0 && res != NULL) {
+        if (ip_out != NULL && res->ai_addr != NULL && ip_len > 0) {
+            if (res->ai_family == AF_INET) {
+                snprintf(ip_out, ip_len, "%s", inet_ntoa(((struct sockaddr_in *)res->ai_addr)->sin_addr));
+            } else {
+                /* AF_UNSPEC may legitimately hand back an IPv6 address */
+                snprintf(ip_out, ip_len, "(family %d)", res->ai_family);
+            }
+        }
+        if (addr_out != NULL && res->ai_addr != NULL && res->ai_family == AF_INET) {
+            memcpy(addr_out, res->ai_addr, sizeof(*addr_out));
+        }
+        console_printf("解析 %s %s: ok (%lld ms) %s\n", label, host, (long long)ms, ip_out != NULL ? ip_out : "");
+    } else {
+        console_printf("解析 %s %s: 失败 (%lld ms) rc=%d\n", label, host, (long long)ms, rc);
+    }
+    if (res != NULL) {
+        freeaddrinfo(res);
+    }
+    return rc;
+}
+
+/* DNS server table as the resolver sees it (/dns [ip] switches the main server). */
+static void console_dns(const char *ip)
+{
+    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (netif == NULL) {
+        console_write("没有 WIFI_STA_DEF（Wi-Fi 还没起来）\n");
+        return;
+    }
+    if (ip != NULL) {
+        esp_netif_dns_info_t dns = { 0 };
+        dns.ip.type = ESP_IPADDR_TYPE_V4;
+        if (inet_aton(ip, &dns.ip.u_addr.ip4) == 0) {
+            console_printf("地址不合法：%s\n", ip);
+            return;
+        }
+        esp_err_t err = esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns);
+        console_printf("主 DNS 改成了 %s：%s\n", ip, esp_err_to_name(err));
+    }
+    static const char *const names[] = { "主", "备", "后备" };
+    static const esp_netif_dns_type_t types[] = { ESP_NETIF_DNS_MAIN, ESP_NETIF_DNS_BACKUP, ESP_NETIF_DNS_FALLBACK };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        esp_netif_dns_info_t dns = { 0 };
+        if (esp_netif_get_dns_info(netif, types[i], &dns) != ESP_OK) {
+            console_printf("%s DNS: 拿不到\n", names[i]);
+            continue;
+        }
+        console_printf("%s DNS: %s\n", names[i], inet_ntoa(dns.ip.u_addr.ip4.addr));
+    }
+#if CONFIG_LWIP_IPV6
+    console_write("lwIP: IPv6 已启用（本网络只有 IPv4）\n");
+#else
+    console_write("lwIP: IPv6 未启用\n");
+#endif
+}
+
 /* Network diagnostic (PDF section 11): shows the DNS server handed out by DHCP,
  * resolves a host and probes TCP/443. Separates "DNS broken" from "TLS broken"
  * without guessing. */
@@ -176,36 +252,25 @@ static void console_net(const char *host)
     if (host == NULL) {
         host = "api.deepseek.com";
     }
-    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-    esp_netif_dns_info_t dns;
-    if (netif != NULL && esp_netif_get_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns) == ESP_OK) {
-        console_printf("DNS %s\n", inet_ntoa(dns.ip.u_addr.ip4.addr));
-    } else {
-        console_write("DNS: 拿不到（esp_netif_get_dns_info 失败）\n");
-    }
+    console_dns(NULL);
 
-    struct addrinfo hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM };
-    struct addrinfo *res = NULL;
-    int64_t t0 = esp_timer_get_time();
-    int rc = getaddrinfo(host, "443", &hints, &res);
-    int64_t ms = (esp_timer_get_time() - t0) / 1000;
-    console_printf("解析 %s: %s (%lld ms)\n", host, rc == 0 ? "ok" : "失败", (long long)ms);
-    if (rc != 0 || res == NULL) {
-        console_printf("  getaddrinfo rc=%d\n", rc);
+    char ip[48];
+    struct sockaddr_in addr = { 0 };
+    if (console_resolve(host, AF_INET, "[IPv4]", ip, sizeof(ip), &addr) != 0) {
+        /* still report what esp-tls would see (AF_UNSPEC), then stop */
+        console_resolve(host, AF_UNSPEC, "[双栈]", NULL, 0, NULL);
         return;
     }
-    struct sockaddr_in *addr = (struct sockaddr_in *)res->ai_addr;
-    console_printf("  -> %s\n", inet_ntoa(addr->sin_addr));
+    console_resolve(host, AF_UNSPEC, "[双栈]", NULL, 0, NULL);
 
     int sock = socket(AF_INET, SOCK_STREAM, 0);
     if (sock < 0) {
         console_write("  socket() 失败\n");
-        freeaddrinfo(res);
         return;
     }
     int flags = fcntl(sock, F_GETFL, 0);
     fcntl(sock, F_SETFL, flags | O_NONBLOCK);
-    int cr = connect(sock, res->ai_addr, res->ai_addrlen);
+    int cr = connect(sock, (struct sockaddr *)&addr, sizeof(addr));
     if (cr != 0) {
         fd_set wfds;
         struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
@@ -222,13 +287,38 @@ static void console_net(const char *host)
         if (so_err != 0) {
             console_printf("  TCP 443: 失败（errno %d）\n", so_err);
             close(sock);
-            freeaddrinfo(res);
             return;
         }
     }
     console_write("  TCP 443: ok\n");
     close(sock);
-    freeaddrinfo(res);
+}
+
+static void console_netloop(const char *host, const char *count_arg)
+{
+    if (host == NULL) {
+        host = "api.deepseek.com";
+    }
+    int count = count_arg != NULL ? atoi(count_arg) : 5;
+    if (count < 1) {
+        count = 1;
+    }
+    if (count > 20) {
+        count = 20;
+    }
+    console_dns(NULL);
+    int ok = 0;
+    for (int i = 0; i < count; i++) {
+        char label[16];
+        snprintf(label, sizeof(label), "#%d", i + 1);
+        if (console_resolve(host, AF_INET, label, NULL, 0, NULL) == 0) {
+            ok++;
+        }
+        if (i + 1 < count) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
+    console_printf("共 %d 次：成功 %d，失败 %d\n", count, ok, count - ok);
 }
 
 /* TLS probe: does a full handshake to host:443 with the same trust store the
@@ -369,6 +459,16 @@ static void console_command(char *line)
     }
     if (strcmp(cmd, "net") == 0) {
         console_net(strtok_r(NULL, " ", &save));
+        return;
+    }
+    if (strcmp(cmd, "netloop") == 0) {
+        char *host = strtok_r(NULL, " ", &save);
+        char *count = host != NULL ? strtok_r(NULL, " ", &save) : NULL;
+        console_netloop(host, count);
+        return;
+    }
+    if (strcmp(cmd, "dns") == 0) {
+        console_dns(strtok_r(NULL, " ", &save));
         return;
     }
     if (strcmp(cmd, "tls") == 0) {

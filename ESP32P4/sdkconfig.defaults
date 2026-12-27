@@ -43,15 +43,21 @@ CONFIG_LIBC_NEWLIB=y
 
 # Internal SRAM is what runs out first (768 KB total, most of it spent on task stacks
 # and driver buffers); PSRAM has 32 MB, so Bluedroid allocates from PSRAM first.
-# The internal heap threshold stays at 4 KB (it was 16 KB before ESP-Claw Phase 2):
-# one agent turn of the Rust/Lua runtime takes ~70 KB of malloc'd heap, which only
-# fits when everything above 4 KB comes from PSRAM (measured: 85 KB internal free
-# before the first submit, 9 KB after it, and the request then failed in DNS/TLS).
-# 4 KB still keeps the 2 KB / 4 KB task stacks that touch the main flash in internal
-# RAM; the stacks above 4 KB that do flash I/O are created with
-# xTaskCreateWithCaps(..., MALLOC_CAP_INTERNAL) explicitly. The PPA / 2D-DMA driver
-# structs that used to end up in PSRAM with a 4 KB threshold are internal since
-# CONFIG_DMA2D_OPERATION_FUNC_IN_IRAM (see below).
+# The boot-time threshold stays at 4 KB so every driver initialised on the way up
+# keeps its structures in internal SRAM: the PPA/DMA2D client and engine
+# spinlocks the completion ISR takes are allocated with MALLOC_CAP_DEFAULT, and a
+# threshold of 512 B from the very start made the panel panic in
+# ppa_transaction_done_cb on every boot. Once the drivers are up, app_main()
+# drops the threshold to 512 B at runtime (heap_caps_malloc_extmem_enable): one
+# agent turn of the Rust/Lua runtime allocates ~65 KB of small blocks, and with
+# the 4 KB threshold that ate the internal heap from 85 KB down to 15-23 KB. At
+# that point the panel stopped receiving - the esp_hosted RX copies, the lwIP
+# pbufs and the TLS records starved, so DNS queries went out but no answer came
+# back (esp-tls "couldn't get hostname ... getaddrinfo() returns 202", with
+# ESP_ERR_HTTP_CONNECT behind it). With the switch a turn keeps 83-119 KB
+# internal free and the request reaches the LLM endpoint (measured: HTTP 401 with
+# the placeholder key). The official application/edge_agent sets this option to
+# 0 from the start.
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
 # CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP is off on purpose: it forces the Wi-Fi TX
 # buffers into static internal RAM (ESP_WIFI_STATIC_TX_BUFFER_NUM=16, ~25 KB).

@@ -64,6 +64,10 @@ static bool s_scanning;
 
 static wifi_hosted_cp_info_t s_cp_info;
 
+/* The resolver the DHCP server handed out, kept so it stays in the DNS table as
+ * the last resort after the public resolvers below (see dns_policy_apply()). */
+static esp_ip4_addr_t s_dhcp_dns;
+
 static void post_status(bool connected);
 
 static bool s_link_dead; /* the SDIO link to the co-processor died */
@@ -481,6 +485,86 @@ bool wifi_hosted_wifi_saved_enabled(void)
 
 /* ---------------- Wi-Fi ---------------- */
 
+static bool dns_is_our_public(const esp_ip4_addr_t *addr)
+{
+    esp_ip4_addr_t a = { 0 }, b = { 0 };
+    if (CONFIG_WIFI_HOSTED_DNS_PRIMARY[0] != '\0' && esp_netif_str_to_ip4(CONFIG_WIFI_HOSTED_DNS_PRIMARY, &a) == ESP_OK &&
+        a.addr == addr->addr) {
+        return true;
+    }
+    if (CONFIG_WIFI_HOSTED_DNS_BACKUP[0] != '\0' && esp_netif_str_to_ip4(CONFIG_WIFI_HOSTED_DNS_BACKUP, &b) == ESP_OK &&
+        b.addr == addr->addr) {
+        return true;
+    }
+    return false;
+}
+
+/* DNS policy. A home router's DNS forwarder is the weakest link in the chain:
+ * measured on this panel's network, queries to 192.168.1.1 time out for tens of
+ * seconds at a time (from the PC as well, `nslookup` 0/16) while 223.5.5.5
+ * answers in ~100 ms. lwIP only receives the single DHCP server and gives up
+ * after four sends (~6 s), so every cold lookup turned into
+ * "getaddrinfo() returns 202" and the agent could not reach the LLM at all.
+ * Use the configured public resolvers first and keep the DHCP one as the last
+ * entry of the table (index 2, the fallback slot lwIP never overwrites from
+ * DHCP), so local/split-horizon names still resolve when the public ones are
+ * blocked. Set CONFIG_WIFI_HOSTED_DNS_PRIMARY to "" to leave DHCP in charge. */
+static void dns_policy_apply(void)
+{
+    if (s_sta_netif == NULL || CONFIG_WIFI_HOSTED_DNS_PRIMARY[0] == '\0') {
+        return;
+    }
+    esp_netif_dns_info_t current = { 0 };
+    if (esp_netif_get_dns_info(s_sta_netif, ESP_NETIF_DNS_MAIN, &current) == ESP_OK &&
+        !dns_is_our_public(&current.ip.u_addr.ip4)) {
+        s_dhcp_dns = current.ip.u_addr.ip4;
+    }
+
+    esp_netif_dns_info_t dns = { 0 };
+    dns.ip.type = ESP_IPADDR_TYPE_V4;
+    if (esp_netif_str_to_ip4(CONFIG_WIFI_HOSTED_DNS_PRIMARY, &dns.ip.u_addr.ip4) == ESP_OK) {
+        esp_err_t err = esp_netif_set_dns_info(s_sta_netif, ESP_NETIF_DNS_MAIN, &dns);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "primary DNS not set: %s", esp_err_to_name(err));
+        }
+    }
+    if (CONFIG_WIFI_HOSTED_DNS_BACKUP[0] != '\0' &&
+        esp_netif_str_to_ip4(CONFIG_WIFI_HOSTED_DNS_BACKUP, &dns.ip.u_addr.ip4) == ESP_OK) {
+        esp_netif_set_dns_info(s_sta_netif, ESP_NETIF_DNS_BACKUP, &dns);
+    }
+    if (s_dhcp_dns.addr != 0) {
+        esp_netif_dns_info_t fallback = { 0 };
+        fallback.ip.type = ESP_IPADDR_TYPE_V4;
+        fallback.ip.u_addr.ip4 = s_dhcp_dns;
+        if (esp_netif_set_dns_info(s_sta_netif, ESP_NETIF_DNS_FALLBACK, &fallback) != ESP_OK) {
+            ESP_LOGW(TAG, "DHCP DNS not kept as fallback");
+        }
+    }
+
+    esp_netif_dns_info_t table[3];
+    memset(table, 0, sizeof(table));
+    esp_netif_get_dns_info(s_sta_netif, ESP_NETIF_DNS_MAIN, &table[0]);
+    esp_netif_get_dns_info(s_sta_netif, ESP_NETIF_DNS_BACKUP, &table[1]);
+    esp_netif_get_dns_info(s_sta_netif, ESP_NETIF_DNS_FALLBACK, &table[2]);
+    char text[4][16];
+    ESP_LOGI(TAG, "DNS: main %s, backup %s, fallback %s (DHCP handed out %s)",
+             esp_ip4addr_ntoa(&table[0].ip.u_addr.ip4, text[0], sizeof(text[0])),
+             esp_ip4addr_ntoa(&table[1].ip.u_addr.ip4, text[1], sizeof(text[1])),
+             esp_ip4addr_ntoa(&table[2].ip.u_addr.ip4, text[2], sizeof(text[2])),
+             esp_ip4addr_ntoa(&s_dhcp_dns, text[3], sizeof(text[3])));
+}
+
+/* Link quality at connect time: a weak signal shows up as lost DNS queries and
+ * TLS handshakes further up, so it is worth having in the log. */
+static void log_link_quality(void)
+{
+    wifi_ap_record_t ap;
+    memset(&ap, 0, sizeof(ap));
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        ESP_LOGI(TAG, "link: RSSI %d dBm, channel %u", ap.rssi, (unsigned)ap.primary);
+    }
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
@@ -517,6 +601,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         s_retry = 0;
         s_recovery_boots = 0; /* the link works: allow the recovery restart again */
         ESP_LOGI(TAG, "connected to \"%s\", got IP %s", s_ssid, s_ip);
+        dns_policy_apply();
+        log_link_quality();
         post_status(true);
         if (s_events != NULL) {
             xEventGroupSetBits(s_events, WIFI_CONNECTED_BIT);

@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
+#include "freertos/idf_additions.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "sdkconfig.h"
@@ -187,8 +188,12 @@ esp_err_t claw_adapter_create(claw_adapter_t **out)
         goto fail;
     }
     adapter->recover_task_run = true;
-    if (xTaskCreate(recover_task, "claw_recover", CLAW_ADAPTER_RECOVER_STACK, adapter, CLAW_ADAPTER_RECOVER_PRIO,
-                    &adapter->recover_task) != pdPASS) {
+    /* Internal RAM: rebuilding a session writes the agent persistence files, and
+     * app_main() has already lowered the malloc threshold to 512 B, so a plain
+     * xTaskCreate() stack would end up in PSRAM and hit the flash-cache assert. */
+    if (xTaskCreateWithCaps(recover_task, "claw_recover", CLAW_ADAPTER_RECOVER_STACK, adapter,
+                            CLAW_ADAPTER_RECOVER_PRIO, &adapter->recover_task,
+                            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
         ESP_LOGW(TAG, "recovery task not started: a closed session will not be rebuilt on its own");
         adapter->recover_task = NULL;
         adapter->recover_task_run = false;

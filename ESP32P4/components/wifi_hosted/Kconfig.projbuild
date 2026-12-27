@@ -17,6 +17,25 @@ menu "Panel Wi-Fi (ESP-Hosted over SDIO)"
         int "Connect retries before pausing"
         default 5
 
+    config WIFI_HOSTED_DNS_PRIMARY
+        string "Preferred DNS server (empty = use the one from DHCP)"
+        default "223.5.5.5"
+        help
+            The DHCP server of a home router usually hands out its own DNS
+            forwarder, which is slow or outright unreachable for seconds at a
+            time; lwIP gives up on a lookup after four sends (about 6 s) and
+            then reports EAI_FAIL. The panel therefore resolves through the
+            public resolvers configured here and keeps the DHCP DNS as the last
+            entry of lwIP's server table (fallback slot), so local names still
+            resolve when the public ones are blocked. Leave empty to keep the
+            plain DHCP behaviour.
+
+    config WIFI_HOSTED_DNS_BACKUP
+        string "Second DNS server"
+        default "114.114.114.114"
+        help
+            Used when the preferred server above does not answer. Empty to skip.
+
     config WIFI_HOSTED_TX_POWER_QDBM
         int "Wi-Fi transmit power limit (quarter dBm, 8..84)"
         range 8 84

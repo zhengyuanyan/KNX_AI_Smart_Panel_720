@@ -186,6 +186,9 @@ void ui_task_list_prewarm(void); /* gui/ui_pages/ui_task_list.h */
 #define BOOT_STACK_REGION_START 0x4FFBAFC0U
 #define BOOT_STACK_REGION_END   0x4FFBFBB0U
 #define BOOT_STACK_BLOCK_SIZE   512
+/* Small-allocation threshold used after the drivers are initialised (see the
+ * call in app_main): everything above 512 B comes from PSRAM. */
+#define CLAW_TURN_EXTMEM_THRESHOLD 512
 
 static void boot_stack_region_reserve(void)
 {
@@ -329,6 +332,22 @@ void app_main(void)
     // Give the LVGL task time to render the first frame before turning on the panel backlight.
     vTaskDelay(pdMS_TO_TICKS(100));
     ui_core_backlight_set(80);
+
+    /* Every driver is initialised by now, so the small-allocation threshold can
+     * drop to 512 B: from here on malloc() prefers PSRAM for anything bigger.
+     * An agent turn allocates ~65 KB of small blocks while it runs; with the
+     * 4 KB boot threshold that ate the internal heap down to 15-23 KB and the
+     * panel stopped receiving - the esp_hosted RX copies, the lwIP pbufs and
+     * the TLS records starved, so DNS queries went out but no answer came back
+     * ("getaddrinfo() returns 202" from esp-tls, ESP_ERR_HTTP_CONNECT behind it).
+     * Doing the switch at runtime keeps the boot-time driver structures - the
+     * PPA client/engine spinlocks the completion ISR takes, esp_lcd panel IO -
+     * in internal RAM: with the threshold at 512 B from the start the panel
+     * panicked in ppa_transaction_done_cb on every boot. */
+    heap_caps_malloc_extmem_enable(CLAW_TURN_EXTMEM_THRESHOLD);
+    ESP_LOGI(TAG, "allocation threshold lowered to %u B: internal %u B free",
+             (unsigned)CLAW_TURN_EXTMEM_THRESHOLD,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 
     /* ESP-Claw AI agent: create the adapter, start the serial chat console and
      * run the lifecycle self-test in the background. A failure only disables the

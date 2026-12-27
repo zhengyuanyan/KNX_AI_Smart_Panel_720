@@ -55,7 +55,8 @@
 |---|---|---|
 | 内部 SRAM 空闲（`heap: internal`，启动末尾） | **203,323 B**，最大连续块 163,840 B | 持平（Phase 2 少在别处多） |
 | 内部 SRAM 空闲（`heap after radios`） | **98,107 B**，最大连续块 **58,368 B** | 比 §1.3 的 99.7 KB 略低：控制台 10 KB 栈 + 恢复任务 3 KB + LLM 配置，同时把 `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` 从 16 KB 降到 4 KB 又省了约 12 KB |
-| 内部 SRAM 余量：**一次 submit 之后** | 26.8 KB（改之前只有 **9 KB**，直接导致 DNS/TLS 失败） | 一轮对话 ~62 KB 的 `malloc`（Rust/Lua），降到 4 KB 阈值后 >4 KB 的块走 PSRAM |
+| 内部 SRAM 余量：**一轮 Agent 对话进行中** | **83–119 KB**（`ALWAYSINTERNAL=4 KB` 时只有 15–23 KB，`/status` 实测过 `24479 B / 最大块 15872 B`） | 一轮对话约 65 KB 小块 `malloc`（Rust/Lua）。4 KB 阈值下这些块落在内部 RAM，剩 15–23 KB 时 esp_hosted 的 RX 复制 / lwIP pbuf / TLS 记录都抢不到，面板「发得出、收不到」（DNS 4 次重发无一应答）。`app_main()` 在驱动初始化完后 `heap_caps_malloc_extmem_enable(512)`，同一轮对话保持 83–119 KB，请求能到 DeepSeek（占位 Key 拿到 401）。详见 `05_phase2_agent_chat.md` §3.1 |
+| 开机时保留 4 KB 阈值 | `heap: internal 203,315 B`（启动末尾，与原测持平） | 阈值一开机就设 512 B 会让 PPA/DMA2D 的 client/engine 结构体（`MALLOC_CAP_DEFAULT`）落进 PSRAM，完成中断里取自旋锁直接 Load access fault（实测 3 次开机全 panic）。所以放到运行时再降 |
 | PSRAM 空闲 | 26.04 MB（启动 26.23 MB） | `MBEDTLS_EXTERNAL_MEM_ALLOC=y` 把两路 TLS 缓冲也放进 PSRAM |
 | `claw_console` 任务 | 10 KB，内部 RAM，优先级 2 | `claw_console.c`（提交路径的 Rust 栈在调用者栈上，实测高水位 3.6 KB 剩余） |
 | `claw_recover` 任务 | 3 KB，内部 RAM，优先级 3 | 断流后重建会话（会碰 littlefs，不能放 PSRAM 栈） |
