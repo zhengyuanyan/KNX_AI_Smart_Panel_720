@@ -13,7 +13,7 @@
 | 语言/组成 | C（ESP-IDF 组件）+ Rust（`agent-framework/`，Agent Runtime）+ Lua 5.5（`components/lua_modules/`，工具/Skill 面） |
 | 许可证 | 仓库根 `LICENSE`（Espressif，Apache-2.0 风格） |
 
-> 建议锁定的版本：**`master @ 1402b2f`**（或待确认后改用 `v0.2.0`）。锁定方式：`ESP32P4/components/esp_claw/*` 以固定 commit 检入或 `idf_component.yml` 固定版本，并在构建日志打印 SHA。
+> 建议锁定的版本：**`master @ 1402b2f`**（或待确认后改用 `v0.2.0`）。锁定方式：官方子集放在 `ESP32P4/managed_components/esp_claw/`（第三方依赖、不进版本库），由 `tools/fetch_esp_claw.py` 按上述 commit 从 git 对象库里只取需要的那几个目录并在 `VENDORED.md` 里记下 SHA，详见 `04_vendored_subset.md`。
 
 ## 2. 目录结构（与 PDF §3 提到的概念一一对应）
 

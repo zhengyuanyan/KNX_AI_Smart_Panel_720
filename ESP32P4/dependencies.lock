@@ -6,7 +6,7 @@ dependencies:
       rules:
       - if: target != linux
     source:
-      path: components/esp_claw/agent-framework
+      path: managed_components/esp_claw/agent-framework
       type: local
     version: '*'
   agent_host:
@@ -18,13 +18,13 @@ dependencies:
     - name: settings
       path: ../../foundation/settings
     source:
-      path: components/esp_claw/components/runtime/agent_host
+      path: managed_components/esp_claw/components/runtime/agent_host
       type: local
     version: '*'
   claw_hw_registry:
     dependencies: []
     source:
-      path: components/esp_claw/components/foundation/claw_hw_registry
+      path: managed_components/esp_claw/components/foundation/claw_hw_registry
       type: local
     version: '*'
   claw_lua_runtime:
@@ -42,7 +42,7 @@ dependencies:
       require: public
       version: ^1.7.19
     source:
-      path: components/esp_claw/components/runtime/claw_lua_runtime
+      path: managed_components/esp_claw/components/runtime/claw_lua_runtime
       type: local
     version: '*'
   claw_utils:
@@ -50,7 +50,7 @@ dependencies:
     - name: espressif/cjson
       version: ^1.7.19
     source:
-      path: components/esp_claw/components/foundation/claw_utils
+      path: managed_components/esp_claw/components/foundation/claw_utils
       type: local
     version: '*'
   espp/base_component:
@@ -442,7 +442,7 @@ dependencies:
     - name: claw_utils
       path: ../claw_utils
     source:
-      path: components/esp_claw/components/foundation/settings
+      path: managed_components/esp_claw/components/foundation/settings
       type: local
     version: '*'
 direct_dependencies:
@@ -455,6 +455,6 @@ direct_dependencies:
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: f7453c0f3527db6c850e6d1b92eaa5b5219cfa62dd4faff5fe29767d509ecc8d
+manifest_hash: 8282319ced06533d6131f8dce68987bb8adcca353857aaff55bca44cb6527598
 target: esp32p4
 version: 3.0.0

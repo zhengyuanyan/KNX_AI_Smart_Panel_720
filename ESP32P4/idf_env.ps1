@@ -17,6 +17,10 @@ $ErrorActionPreference = 'Stop'
 $env:IDF_PATH = $IdfPath
 $env:IDF_TOOLS_PATH = $IdfToolsPath
 $env:PYTHONUTF8 = '1'
+# managed_components/esp_claw is put there by tools/fetch_esp_claw.py (ESP-Claw
+# is third-party, managed_components is not versioned); the component manager
+# only warns about such unknown directories, this silences that warning.
+$env:IDF_COMPONENT_SUPPRESS_UNKNOWN_FILE_WARNINGS = '1'
 if ($env:IDF_DEACTIVATE_FILE_PATH -and (Test-Path $env:IDF_DEACTIVATE_FILE_PATH)) {
     Remove-Item $env:IDF_DEACTIVATE_FILE_PATH -Force -ErrorAction SilentlyContinue
 }

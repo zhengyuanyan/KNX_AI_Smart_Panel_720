@@ -33,7 +33,7 @@
 | 音频环形缓冲 | 64 KB，PSRAM | `audio_manager.c` |
 | audio_feed | 3 KB，PSRAM，优先级 6 | 同上 |
 
-### 1.3 Phase 1 之后（ESP-Claw vendored + `claw_adapter` + `CONFIG_SPIRAM_XIP_FROM_PSRAM=y`，2026-12-27 实测）
+### 1.3 Phase 1 之后（`managed_components/esp_claw` + `claw_adapter` + `CONFIG_SPIRAM_XIP_FROM_PSRAM=y`，2026-12-27 实测）
 
 | 资源 | 实测 | 说明 |
 |---|---|---|

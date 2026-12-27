@@ -67,7 +67,7 @@
 | `components/system_service` | `sys_storage.c`：挂载内部 `littlefs` 分区到 `/littlefs` |
 | `components/ota_service` | 固件升级（见第 12 节）：`ota_service_check_file()` 校验 SD 卡上的 `.bin`（镜像 magic、芯片 id、app 描述符的项目名：面板 `knx_smart_panel_720` / 协处理器 `eh_cp_wifi_bt_audio`，并回读文件内的版本号），`ota_service_start()` 起内部 RAM 栈的 `ota` 任务写固件（面板走 `esp_ota_begin/write/end` + `esp_ota_set_boot_partition`，协处理器走 ESP-Hosted 的 `esp_hosted_cp_ota_begin/write/end/activate` RPC，按最大分片 `EH_HOST_CP_OTA_CHUNK_MAX` 传输），`ota_service_confirm_boot()` 在开机 UI 起来后 `esp_ota_mark_app_valid_cancel_rollback()` |
 | `components/board_fl7702ni` / `board_w25q128` | 屏 + 触摸驱动 / 外部 SPI flash 驱动（引脚均来自 Kconfig） |
-| `components/esp_claw` | 官方 `espressif/esp-claw` 的最小依赖集（vendored，`master @ 1402b2f8`，见 `components/esp_claw/VENDORED.md`）：`agent-framework`（含 `crates/claw-cabi` 的 P4 预编译 `libclaw_cabi.a`）、`components/runtime/{agent_host,claw_lua_runtime}`、`components/foundation/{claw_utils,settings,claw_hw_registry}`。`agent-framework` 的 CMake 用 `zstd` 解压预编译库并 `WHOLE_ARCHIVE` 链接；`claw-sys` 的 ABI guard（Newlib、IDF≥6.1、errno/O_* 取值）不得关闭 |
+| `managed_components/esp_claw` | 官方 `espressif/esp-claw` 子集（**第三方依赖，放 managed_components，不进版本库**；`master @ 1402b2f8`，用 `python tools/fetch_esp_claw.py` 恢复，见 `docs/esp_claw/04_vendored_subset.md`）：`agent-framework`（含 `crates/claw-cabi` 的 P4 预编译 `libclaw_cabi.a`）、`components/runtime/{agent_host,claw_lua_runtime}`、`components/foundation/{claw_utils,settings,claw_hw_registry}`。`agent-framework` 的 CMake 用 `zstd` 解压预编译库并 `WHOLE_ARCHIVE` 链接；`claw-sys` 的 ABI guard（Newlib、IDF≥6.1、errno/O_* 取值）不得关闭 |
 | `components/claw_adapter` | PDF §5 的 C 接口（`claw_adapter_create/start/stop/destroy/session_create/submit/interrupt/register_callback`）+ 事件队列（`claw_event.c`：16 项 × 512 B 文本，PSRAM；`claw_evt` 任务 6 KB PSRAM 栈）、会话（`claw_session.c`，Ephemeral 持久化）、`claw_adapter.c`（目录 `/littlefs/claw/{agent,data,skills,results,tmp}`、host 限额、start/stop 可重入）。Phase 1 = 只有 Agent Host 生命周期与事件通道，LLM 还没绑（没有 API Key）
 | `KNX_Smart_Panel_720.xml` `.h` `.knxprod` | ETS 产品数据库（OpenKNXproducer 输入 / 生成物） |
 | `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
@@ -556,11 +556,16 @@ cache 优化后整屏重画本身快了 1.7 倍，扫描取数也更有余量；
 ```powershell
 cd ESP32P4
 . .\idf_env.ps1
+python tools\fetch_esp_claw.py   # 仅第一次 / managed_components 被清空后：铺 managed_components\esp_claw
 idf.py build
 
 # 内部资源镜像（fonts + audio + weather；需要系统 python 且装有 littlefs 包）
 python tools\build_littlefs.py --src resources\fs --output resources\littlefs.bin --size 8M
 ```
+
+`managed_components/esp_claw` 是官方 ESP-Claw 子集（第三方依赖，不进版本库），由
+`tools/fetch_esp_claw.py` 按锁定 commit 铺出来（离线可用 `--source <已有 esp-claw 克隆>`），
+细节见 `docs/esp_claw/04_vendored_subset.md`；它还需要构建机上有 `zstd`。
 
 首次构建会由 `main/idf_component.yml` 与各组件的 `idf_component.yml` 拉取 `lvgl/lvgl` 9.6.1、
 `joltwallet/littlefs` 1.23.4、`espressif/esp_hosted` 3.1.0、`espressif/esp_codec_dev` 2.0.0-rc2（ES8389）、

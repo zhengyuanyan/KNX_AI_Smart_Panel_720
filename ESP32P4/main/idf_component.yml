@@ -9,9 +9,10 @@ dependencies:
     - if: target in [esp32p4, esp32h2]
     - if: idf_version <6.1
     version: '>=1.3.1'
-  # ESP-Claw (vendored subset, pinned master @ 1402b2f, see
-  # components/esp_claw/VENDORED.md + docs/esp_claw/). agent_host pulls
-  # agent-framework, claw_utils, settings and claw_lua_runtime (+ claw_hw_registry)
-  # through its own path dependencies.
+  # ESP-Claw (official subset, pinned master @ 1402b2f8, see
+  # docs/esp_claw/04_vendored_subset.md). It lives in managed_components/esp_claw
+  # and is restored by tools/fetch_esp_claw.py (managed_components is not
+  # versioned). agent_host pulls agent-framework, claw_utils, settings and
+  # claw_lua_runtime (+ claw_hw_registry) through its own path dependencies.
   agent_host:
-    path: ../components/esp_claw/components/runtime/agent_host
+    path: ../managed_components/esp_claw/components/runtime/agent_host
