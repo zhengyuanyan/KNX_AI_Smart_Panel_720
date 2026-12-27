@@ -84,6 +84,10 @@ esp_err_t claw_adapter_llm_json(const claw_adapter_t *adapter, bool secrets, cha
  * the ETS parameters fill are written; an empty API key keeps the stored key.
  * Returns ESP_ERR_INVALID_STATE while the device has no ETS download. */
 esp_err_t claw_adapter_llm_apply_ets(claw_adapter_t *adapter);
+/* Reads one field of the official llm_settings record ("llm_base_url",
+ * "llm_api_key", ...); used by the voice capability as the ASR/TTS fallback
+ * endpoint while no dedicated voice endpoint is configured. */
+esp_err_t claw_adapter_llm_field(const char *field, char *buf, size_t size);
 /* Masked description of what the ETS LLM parameters hold, safe for logs. */
 esp_err_t claw_adapter_llm_ets_summary(char *buf, size_t size);
 /* Boot self-test of the ETS parameter -> LLM field mapping (no NVS write). */

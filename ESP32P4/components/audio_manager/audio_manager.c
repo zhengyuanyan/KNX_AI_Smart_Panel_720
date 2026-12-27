@@ -71,6 +71,10 @@ static int16_t *s_conv; /* PSRAM: channel conversion output */
 static int16_t *s_res;  /* PSRAM: resampler output */
 static am_resampler_t s_resamp;
 static bool s_local_active; /* codec opened for the current stream */
+static bool s_voice_active; /* Phase 4 voice session holds the codec (16 kHz) */
+static uint32_t s_voice_rate; /* sample rate of the open voice session */
+static audio_manager_codec_yield_cb_t s_voice_yield_cb;
+static void *s_voice_yield_user;
 static TaskHandle_t s_feed_task;
 static int16_t *s_feed_buf;     /* PSRAM: the feeder's I2S chunk */
 static volatile bool s_feed_on; /* feeder may write to the codec */
@@ -407,6 +411,18 @@ esp_err_t audio_manager_open(uint32_t sample_rate, uint8_t channels)
     if (sample_rate == 0 || (channels != 1 && channels != 2)) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (s_voice_active) {
+        /* The voice assistant owns the codec for its wake word listener; ask it
+         * to yield so music keeps working while the assistant is on. */
+        if (s_voice_yield_cb != NULL) {
+            ESP_LOGI(TAG, "music takes the codec over from the voice assistant");
+            s_voice_yield_cb(s_voice_yield_user);
+        }
+        if (s_voice_active) {
+            ESP_LOGW(TAG, "voice session holds the codec: music refused while 语音助手 is on");
+            return ESP_ERR_INVALID_STATE;
+        }
+    }
     if (s_output == AUDIO_OUTPUT_BT && !audio_manager_bt_available()) {
         ESP_LOGW(TAG, "Bluetooth speaker gone, falling back to the panel speaker");
         s_output = AUDIO_OUTPUT_LOCAL;
@@ -537,4 +553,112 @@ esp_err_t audio_manager_write(const void *pcm, size_t len)
     }
     size_t bytes = out_frames * bt_ch * sizeof(int16_t);
     return ring_push(AUDIO_OUTPUT_BT, (const uint8_t *)out, bytes) ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+/* ---------------- Phase 4 voice ---------------- */
+
+esp_err_t audio_manager_voice_open(uint32_t sample_rate)
+{
+    if (!s_inited) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (sample_rate == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_open) {
+        audio_manager_close();
+    }
+    lock();
+    s_feed_on = false; /* the voice path talks to the codec itself (blocking) */
+    s_local_active = false;
+    esp_err_t err = board_es8389_voice_open(sample_rate);
+    if (err == ESP_OK) {
+        s_voice_active = true;
+        s_voice_rate = sample_rate;
+    }
+    unlock();
+    return err;
+}
+
+void audio_manager_voice_close(void)
+{
+    if (!s_voice_active) {
+        return;
+    }
+    lock();
+    s_voice_active = false;
+    board_es8389_voice_close();
+    unlock();
+}
+
+bool audio_manager_voice_active(void)
+{
+    return s_voice_active;
+}
+
+void audio_manager_set_codec_yield_cb(audio_manager_codec_yield_cb_t cb, void *user_data)
+{
+    s_voice_yield_cb = cb;
+    s_voice_yield_user = user_data;
+}
+
+esp_err_t audio_manager_capture_read(void *pcm, size_t len, size_t *out_len)
+{
+    if (!s_voice_active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return board_es8389_voice_read(pcm, len, out_len);
+}
+
+esp_err_t audio_manager_voice_play_open(uint32_t sample_rate)
+{
+    if (!s_voice_active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    lock();
+    esp_err_t err = board_es8389_play_open(sample_rate);
+    unlock();
+    return err;
+}
+
+esp_err_t audio_manager_voice_play_write(const void *pcm, size_t len, uint8_t channels)
+{
+    if (!s_voice_active || pcm == NULL || len == 0 || (channels != 1 && channels != 2)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const int16_t *in = (const int16_t *)pcm;
+    size_t frames = len / sizeof(int16_t) / channels;
+    esp_err_t err = ESP_OK;
+    while (frames > 0) {
+        size_t chunk = (frames > AM_CONV_FRAMES) ? AM_CONV_FRAMES : frames;
+        const void *out = in;
+        size_t out_bytes;
+        if (channels == 1) {
+            convert_channels(in, chunk, 1, s_conv, 2);
+            out = s_conv;
+            out_bytes = chunk * 2 * sizeof(int16_t);
+        } else {
+            out_bytes = chunk * 2 * sizeof(int16_t);
+        }
+        err = board_es8389_write(out, out_bytes);
+        if (err != ESP_OK) {
+            break;
+        }
+        in += chunk * channels;
+        frames -= chunk;
+    }
+    return err;
+}
+
+void audio_manager_voice_play_close(void)
+{
+    if (!s_voice_active) {
+        return;
+    }
+    lock();
+    board_es8389_voice_close(); /* DAC off, amplifier off */
+    if (s_voice_rate != 0) {
+        (void)board_es8389_voice_open(s_voice_rate); /* back to listening */
+    }
+    unlock();
 }

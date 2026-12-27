@@ -1,5 +1,5 @@
 dependencies:
-  idf: ">=5.4"
+  idf: '>=5.4'
   # Wi-Fi on the ESP32-P4 is provided by the ESP32-PICO-D4 co-processor through
   # ESP-Hosted over SDIO (see components/wifi_hosted and sdkconfig.defaults).
   espressif/esp_hosted:
@@ -16,3 +16,4 @@ dependencies:
   # claw_lua_runtime (+ claw_hw_registry) through its own path dependencies.
   agent_host:
     path: ../managed_components/esp_claw/components/runtime/agent_host
+  espressif/esp-sr: ==3.0.0

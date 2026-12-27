@@ -33,6 +33,7 @@
 #include "ota_service.h"
 #include "claw_adapter.h"
 #include "claw_console.h"
+#include "voice_capability.h"
 
 static const char *TAG = "app_main";
 
@@ -54,6 +55,7 @@ static void claw_event_log_cb(const claw_event_t *evt, void *user_data)
                  evt->text != NULL ? evt->text : "-");
     }
     claw_console_on_event(evt);
+    voice_capability_on_agent_event(evt);
 }
 
 /* Boot self-test: agent initializes, session is created, and the whole agent can
@@ -106,6 +108,16 @@ static void claw_selftest_task(void *arg)
                  (unsigned)claw_adapter_dropped_events(s_claw));
     } else {
         ESP_LOGE(TAG, "claw selftest FAIL: restart: %s", esp_err_to_name(err));
+    }
+    /* The agent is up now: start the voice assistant when ETS enabled it. */
+    if (voice_capability_enabled()) {
+        esp_err_t verr = voice_capability_start();
+        if (verr != ESP_OK) {
+            ESP_LOGW(TAG, "voice assistant not started: %s", esp_err_to_name(verr));
+        }
+    } else {
+        ESP_LOGI(TAG, "voice assistant disabled (ETS Voice_assistant_enable = 0, /voice on to enable)");
+    }
     }
     vTaskDelete(NULL);
 }
@@ -397,6 +409,15 @@ void app_main(void)
             }
         } else {
             ESP_LOGW(TAG, "KNX capability not initialised (AI can chat, but not control KNX)");
+        }
+        /* PDF section 9 / Phase 4: voice assistant (ESP-SR wake word, offline
+         * fixed commands, online ASR + TTS). Init only creates the worker and
+         * loads the settings; the capture/AFE task is started by the selftest
+         * task once the agent is up. */
+        if (voice_capability_init() == ESP_OK) {
+            voice_capability_set_adapter(s_claw);
+        } else {
+            ESP_LOGW(TAG, "voice assistant not initialised");
         }
         if (claw_console_start(s_claw) != ESP_OK) {
             ESP_LOGW(TAG, "claw console not started");

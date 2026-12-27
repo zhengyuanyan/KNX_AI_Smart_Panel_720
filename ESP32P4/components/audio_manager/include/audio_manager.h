@@ -66,6 +66,29 @@ bool audio_manager_is_open(void);
 /* Drops the audio buffered for the Bluetooth output (seek / pause). */
 void audio_manager_flush(void);
 
+/* ---------------- Phase 4 voice (ESP-SR capture + reply playback) ----------------
+ * audio_manager stays the single owner of the audio peripherals (PDF section
+ * 12): voice_capability calls these instead of touching the codec. The ES8389
+ * shares one I2S clock between ADC and DAC, so the whole voice session runs at
+ * `sample_rate` (16 kHz for ESP-SR) and the music stream is refused while a
+ * voice session is open. */
+esp_err_t audio_manager_voice_open(uint32_t sample_rate);
+void audio_manager_voice_close(void);
+bool audio_manager_voice_active(void);
+/* The voice assistant registers here so music can take the codec over: the
+ * callback is called from audio_manager_open() before the player gets the
+ * codec, and the voice side reopens it by itself once the player is closed
+ * (audio_manager_is_open() == false). */
+typedef void (*audio_manager_codec_yield_cb_t)(void *user_data);
+void audio_manager_set_codec_yield_cb(audio_manager_codec_yield_cb_t cb, void *user_data);
+/* Interleaved 16-bit stereo capture frames (L = mic 1, R = mic 2). */
+esp_err_t audio_manager_capture_read(void *pcm, size_t len, size_t *out_len);
+/* Reply (TTS) playback at the voice sample rate: opens the DAC, writes the
+ * PCM (1 or 2 channels) and closes the DAC again. */
+esp_err_t audio_manager_voice_play_open(uint32_t sample_rate);
+esp_err_t audio_manager_voice_play_write(const void *pcm, size_t len, uint8_t channels);
+void audio_manager_voice_play_close(void);
+
 #ifdef __cplusplus
 }
 #endif

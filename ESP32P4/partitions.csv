@@ -9,3 +9,7 @@ otadata,  data, ota,      0x10000,  0x2000,
 ota_0,    app,  ota_0,    0x20000,  0x800000,
 littlefs, data, littlefs, 0x820000, 0x800000,
 ota_1,    app,  ota_1,    0x1020000, 0x800000,
+# ESP-SR models (WakeNet wake word + MultiNet Chinese commands) for the voice
+# assistant (PDF section 9). Flashed from build/srmodels/srmodels.bin by the
+# esp-sr component (idf.py flash), read-only, mmapped by esp_srmodel_init().
+model,    data, 0x82,     0x1820000, 0x400000,

@@ -30,4 +30,5 @@ idf_component_register(
         knx_service
         knx_capability
         device_registry
+        voice_capability
 )

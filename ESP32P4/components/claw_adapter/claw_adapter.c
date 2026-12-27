@@ -560,6 +560,11 @@ esp_err_t claw_adapter_llm_json(const claw_adapter_t *adapter, bool secrets, cha
     return claw_llm_json(secrets, buf, size);
 }
 
+esp_err_t claw_adapter_llm_field(const char *field, char *buf, size_t size)
+{
+    return claw_llm_get_field(field, buf, size);
+}
+
 esp_err_t claw_adapter_llm_apply_ets(claw_adapter_t *adapter)
 {
     if (adapter == NULL) {

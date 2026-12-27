@@ -32,6 +32,7 @@
 #include "device_registry.h"
 #include "knx_capability.h"
 #include "knx_service.h"
+#include "voice_capability.h"
 #include "wifi_hosted.h"
 
 static const char *TAG = "claw_console";
@@ -163,6 +164,12 @@ static void console_help(void)
                   "/knx                     KNX 设备注册表 + AI 工具列表（Phase 3）\n"
                   "/knxcall <工具> [JSON]   直接调一个 KNX 工具（例 /knxcall knx.device.list {}）\n"
                   "/skills                  看 Agent 能看到的技能目录（knx_control 等）\n"
+                  "/voice [on|off]          语音助手状态 / 开关（Phase 4，唤醒词「你好小智」）\n"
+                  "/voice set <字段> <值>   改语音设置（asr_url/asr_model/tts_url/tts_model/tts_voice/key，存 NVS）\n"
+                  "/voice say <文字>        试一次在线 TTS（播放出来）\n"
+                  "/voice rec [毫秒]        录一段音：报麦克风电平并走一次在线 ASR\n"
+                  "/voice cmd <文字>        试一次离线固定指令（例 /voice cmd 打开客厅灯）\n"
+                  "/voice ask <文字>        走一次完整语音轮次：提问 + TTS 播报回答\n"
                   "/help                    本帮助\n");
 }
 
@@ -385,6 +392,104 @@ static void console_tls(const char *host)
     esp_tls_conn_destroy(tls);
 }
 
+/* The rest of the command line after the token just consumed. */
+static const char *console_rest(char **save)
+{
+    return (save != NULL && *save != NULL) ? *save : "";
+}
+
+static void console_voice(char **save)
+{
+    char *arg = strtok_r(NULL, " ", save);
+    if (arg == NULL) {
+        char status[256];
+        voice_capability_status(status, sizeof(status));
+        console_printf("语音助手：%s\n", status);
+        console_write("用法：/voice on|off，/voice set <字段> <值>（asr_url/asr_model/tts_url/tts_model/tts_voice/key），"
+                      "/voice say <文字>（TTS 测试），/voice rec [毫秒]（录音电平 + ASR 测试），/voice cmd <文字>（本地固定指令测试）\n");
+        return;
+    }
+    if (strcmp(arg, "on") == 0 || strcmp(arg, "off") == 0) {
+        bool on = strcmp(arg, "on") == 0;
+        voice_capability_set_enabled(on);
+        voice_capability_save_settings();
+        if (on) {
+            esp_err_t err = voice_capability_start();
+            console_printf("语音助手开启：%s\n", err == ESP_OK ? "启动中" : esp_err_to_name(err));
+        } else {
+            voice_capability_stop();
+            console_write("语音助手已关闭\n");
+        }
+        return;
+    }
+    if (strcmp(arg, "set") == 0) {
+        char *field = strtok_r(NULL, " ", save);
+        const char *value = console_rest(save);
+        if (field == NULL) {
+            console_write("用法：/voice set <asr_url|asr_model|tts_url|tts_model|tts_voice|key> <值>\n");
+            return;
+        }
+        esp_err_t err = voice_capability_set_setting(field, value);
+        console_printf("语音设置 %s -> %s\n", field, err == ESP_OK ? "已保存" : esp_err_to_name(err));
+        return;
+    }
+    if (strcmp(arg, "say") == 0) {
+        const char *text = console_rest(save);
+        if (text[0] == '\0') {
+            console_write("用法：/voice say <文字>\n");
+            return;
+        }
+        console_printf("TTS：%s\n", text);
+        esp_err_t err = voice_capability_speak(text);
+        console_printf("TTS 结果：%s\n", err == ESP_OK ? "ok" : esp_err_to_name(err));
+        return;
+    }
+    if (strcmp(arg, "rec") == 0) {
+        char *ms_arg = strtok_r(NULL, " ", save);
+        uint32_t ms = 3000;
+        if (ms_arg != NULL) {
+            int v = atoi(ms_arg);
+            if (v >= 500 && v <= 10000) {
+                ms = (uint32_t)v;
+            }
+        }
+        int32_t rms = 0;
+        esp_err_t err = voice_capability_test_capture(ms, &rms);
+        console_printf("录音 %u ms：%s，左麦电平 RMS=%d\n", (unsigned)ms, err == ESP_OK ? "ok" : esp_err_to_name(err),
+                       (int)rms);
+        if (err != ESP_OK) {
+            console_write("（语音助手没在运行：先 /voice on）\n");
+            return;
+        }
+        char text[256];
+        console_write("开始识别（说一句话）…\n");
+        err = voice_capability_test_asr(text, sizeof(text));
+        console_printf("ASR：%s %s\n", err == ESP_OK ? "ok" : esp_err_to_name(err), err == ESP_OK ? text : "");
+        return;
+    }
+    if (strcmp(arg, "cmd") == 0) {
+        const char *text = console_rest(save);
+        if (text[0] == '\0') {
+            console_write("用法：/voice cmd <文字>（例 /voice cmd 打开客厅灯）\n");
+            return;
+        }
+        voice_capability_local_command(text);
+        console_write("已交给本地固定指令处理（看日志里的 local command / 工具结果）\n");
+        return;
+    }
+    if (strcmp(arg, "ask") == 0) {
+        const char *text = console_rest(save);
+        if (text[0] == '\0') {
+            console_write("用法：/voice ask <文字>（走一次完整语音轮次：提问 + 播报回答）\n");
+            return;
+        }
+        esp_err_t err = voice_capability_test_turn(text);
+        console_printf("语音轮次：%s\n", err == ESP_OK ? "已提交给 Agent（回答会尝试用 TTS 播报）" : esp_err_to_name(err));
+        return;
+    }
+    console_write("未知的 /voice 子命令，直接 /voice 看状态和用法\n");
+}
+
 static void console_command(char *line)
 {
     char *save = NULL;
@@ -461,6 +566,10 @@ static void console_command(char *line)
             cJSON_free(text);
         }
         cJSON_Delete(result);
+        return;
+    }
+    if (strcmp(cmd, "voice") == 0) {
+        console_voice(&save);
         return;
     }
     if (strcmp(cmd, "skills") == 0) {

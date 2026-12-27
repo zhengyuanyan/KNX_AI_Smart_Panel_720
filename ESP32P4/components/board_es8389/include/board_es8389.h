@@ -97,6 +97,29 @@ esp_err_t board_es8389_touch_write(const void *pcm, size_t len);
 void board_es8389_touch_close(void);
 bool board_es8389_touch_is_open(void);
 
+/* ---------------- microphone (ADC) path, Phase 4 voice ----------------
+ * The ES8389 ADC shares the I2S clock with the DAC (one MCLK/BCLK/LRCK pair on
+ * the panel), so capture runs at the same sample rate as playback. These calls
+ * take the codec over from the music / touch owners (they are closed first):
+ *
+ *   board_es8389_voice_open(rate) -> ADC + I2S RX on at `rate` (16 kHz)
+ *   board_es8389_voice_read()     -> interleaved 16-bit stereo frames,
+ *                                    L = mic 1, R = mic 2 (blocking)
+ *   board_es8389_voice_close()    -> ADC and codec off again
+ *   board_es8389_play_open(rate)  -> DAC on at `rate` for the Voice reply (TTS)
+ *   board_es8389_write()          -> PCM to the speaker (blocking)
+ *
+ * audio_manager is the only caller of these (PDF section 12: one owner of the
+ * audio peripherals); nothing in ESP-Claw touches the I2S driver. */
+esp_err_t board_es8389_voice_open(uint32_t sample_rate);
+esp_err_t board_es8389_voice_read(void *pcm, size_t len, size_t *out_len);
+void board_es8389_voice_close(void);
+bool board_es8389_voice_is_open(void);
+esp_err_t board_es8389_play_open(uint32_t sample_rate);
+/* Microphone PGA gain in dB (0 .. 36). */
+esp_err_t board_es8389_set_mic_gain(float db);
+float board_es8389_mic_gain(void);
+
 #ifdef __cplusplus
 }
 #endif

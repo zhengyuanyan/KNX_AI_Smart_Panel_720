@@ -1,0 +1,29 @@
+idf_component_register(
+    SRCS
+        "voice_capability.c"
+        "voice_settings.c"
+        "voice_afe.c"
+        "voice_net.c"
+    INCLUDE_DIRS "include"
+    PRIV_INCLUDE_DIRS "."
+    REQUIRES
+        audio_manager
+        board_es8389
+        claw_adapter
+        device_model
+        device_registry
+        knx_capability
+        knx_app
+        esp_http_client
+        esp-tls
+        mbedtls
+        spi_flash
+        cjson
+        espressif__esp-sr
+    PRIV_REQUIRES
+        freertos
+        heap
+        log
+        esp_timer
+        nvs_flash
+)

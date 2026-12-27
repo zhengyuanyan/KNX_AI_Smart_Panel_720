@@ -437,6 +437,19 @@
 #define     LLM_model_nameLength 64
 #define LLM_base_url                        13608      // char*, 128 Byte
 #define     LLM_base_urlLength 128
+#define Voice_assistant_enable              13736      // 8 Bits, Bit 7-0
+#define Voice_api_key                       13744      // char*, 128 Byte
+#define     Voice_api_keyLength 128
+#define Voice_asr_url                       13872      // char*, 128 Byte
+#define     Voice_asr_urlLength 128
+#define Voice_asr_model                     14000      // char*, 64 Byte
+#define     Voice_asr_modelLength 64
+#define Voice_tts_url                       14064      // char*, 128 Byte
+#define     Voice_tts_urlLength 128
+#define Voice_tts_model                     14192      // char*, 64 Byte
+#define     Voice_tts_modelLength 64
+#define Voice_tts_voice                     14256      // char*, 32 Byte
+#define     Voice_tts_voiceLength 32
 
 // Send request delay between status objects
 #define ParamSend_request_delay_between_status_objects (knx.paramByte(Send_request_delay_between_status_objects))
@@ -919,6 +932,26 @@
 // AI model API base URL (empty = provider default)
 #define ParamLLM_base_url                        (knx.paramData(LLM_base_url))
 #define ParamLLM_base_urlStr                     (knx.paramString(LLM_base_url, LLM_base_urlLength))
+// Voice assistant (ESP-SR wake word + local commands)
+#define ParamVoice_assistant_enable              (knx.paramByte(Voice_assistant_enable))
+// ASR / TTS API Key (empty = AI model API Key)
+#define ParamVoice_api_key                       (knx.paramData(Voice_api_key))
+#define ParamVoice_api_keyStr                    (knx.paramString(Voice_api_key, Voice_api_keyLength))
+// ASR endpoint URL (empty = AI model base URL + /audio/transcriptions)
+#define ParamVoice_asr_url                       (knx.paramData(Voice_asr_url))
+#define ParamVoice_asr_urlStr                    (knx.paramString(Voice_asr_url, Voice_asr_urlLength))
+// ASR model (empty = whisper-1)
+#define ParamVoice_asr_model                     (knx.paramData(Voice_asr_model))
+#define ParamVoice_asr_modelStr                  (knx.paramString(Voice_asr_model, Voice_asr_modelLength))
+// TTS endpoint URL (empty = AI model base URL + /audio/speech)
+#define ParamVoice_tts_url                       (knx.paramData(Voice_tts_url))
+#define ParamVoice_tts_urlStr                    (knx.paramString(Voice_tts_url, Voice_tts_urlLength))
+// TTS model (empty = tts-1)
+#define ParamVoice_tts_model                     (knx.paramData(Voice_tts_model))
+#define ParamVoice_tts_modelStr                  (knx.paramString(Voice_tts_model, Voice_tts_modelLength))
+// TTS voice (empty = alloy)
+#define ParamVoice_tts_voice                     (knx.paramData(Voice_tts_voice))
+#define ParamVoice_tts_voiceStr                  (knx.paramString(Voice_tts_voice, Voice_tts_voiceLength))
 
 // Communication objects with single occurrence
 #define KoIn_operation 1

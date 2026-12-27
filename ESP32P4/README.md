@@ -71,6 +71,7 @@
 | `components/claw_adapter` | PDF §5 的 C 接口（`claw_adapter_create/start/stop/destroy/session_create/submit/interrupt/register_callback`）+ 事件队列（`claw_event.c`：16 项 × 512 B 文本，PSRAM；`claw_evt` 任务 6 KB PSRAM 栈；开了 `emit_output_deltas`，`OUTPUT_DELTA` → `CLAW_EVENT_TEXT_DELTA` 流式片段）、会话（`claw_session.c`，Ephemeral）、`claw_adapter.c`（目录 `/littlefs/claw/{agent,data,skills,results,tmp}`、host 限额、start/stop 可重入、`claw_agent_link_api` 排在 init 之后 start 之前、断流后 `claw_recover` 任务重建会话）。**Phase 2** 加了 `claw_llm.{c,h}`（官方 `llm_settings_t` + settings schema，NVS 命名空间 `claw_llm` / 记录 `cfg_llm`，Key 由 `SETTINGS_SECRET` 脱敏）和 `claw_console.{c,h}`（串口中文对话 + `/llm`、`/preset`、`/key`、`/set`、`/auth`、`/new`、`/stop`、`/status`、`/net`、`/netloop`、`/dns`、`/tls`、`/llmets`）和 `claw_llm_ets.{c,h}`（ETS 通用页「AI 大模型设置」→ LLM 配置），见 `docs/esp_claw/05_phase2_agent_chat.md`；**Phase 3** 加了 `claw_adapter_lua_runtime()` / `claw_adapter_system_skills_dir()` / `claw_adapter_skills_catalog()` 给能力组件用，控制台加了 `/knx`、`/knxcall`、`/skills` |
 | `components/device_registry` | **Phase 3**（PDF §8）统一设备信息层：`knx_device_info_t`（PDF §8 原样，一条 = 一个组对象：设备名/房间/组对象号/DPT/读写权限）+ `dr_device_t`（设备级：类型 + 可写字段位图）。内容全部来自 `device_model`（ETS 配置，不硬编码设备）；表在 **PSRAM**（48 台设备 + 160 个组对象，内部 RAM 要 23 KB）；`device_registry_resolve()` 做「去空格 + 小写 + 精确/房间+名字/子串」的设备名解析 |
 | `components/knx_capability` | **Phase 3**（PDF §7/§13）KNX 工具：`knx_tool_registry.c`（17 个工具的 JSON Schema、白名单、类型/范围校验、权限、1.5 s 重复防护、超时、操作日志，以及 Lua 模块 `knx` 和 Skill 文档的注册）+ `knx_device/light/climate/curtain/scene_tools.c`（全部走 `device_model` → `knx_go_write()`，不碰 KNX 驱动；场景要 `confirm=true`）。工具面按官方做法做成 **Lua 模块 + Skill**（模型在 `lua_exec` 里 `require("knx")`），开机把 `SKILL.md` 写到 `/littlefs/claw/system/skills/knx_control/`，见 `docs/esp_claw/06_phase3_knx_capability.md` |
+| `components/voice_capability` | **Phase 4**（PDF §9）语音助手：`voice_settings.c`（ETS「语音设置」+ NVS `claw_voice`，地址/Key 留空时回落到 AI 大模型的地址 + `/audio/...`）、`voice_afe.c`（ESP-SR：模型镜像从 `model` 分区读进 PSRAM 再 `srmodel_load()`、AFE WebRTC NS+VAD+WakeNet10「你好小智」（`DET_MODE_95` + −45 dBFS 能量门）、MultiNet7 中文 12 条**拼音**固定命令 → 离线控制 KNX）、`voice_net.c`（OpenAI 兼容 ASR/TTS 客户端）、`voice_capability.c`（一次语音轮次的状态机、worker 任务、TTS 重采样播放、Agent 回复→播报）。音频外设仍由 `audio_manager` 独占：语音 16 kHz 会话期间音乐要播时先让出 codec，播完自动交回。见 `docs/esp_claw/07_phase4_voice.md` |
 | `KNX_Smart_Panel_720.xml` `.h` `.knxprod` | ETS 产品数据库（OpenKNXproducer 输入 / 生成物） |
 | `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
 | `resources/` | `fs/`（字库 + 提示音 + `weather/*.json` 天气动画，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
@@ -732,6 +733,10 @@ I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB fre
 /knx                    # Phase 3：设备注册表（房间/类型/可写字段）+ 组对象表 + 工具数
 /knxcall knx.light.on {"device":"客厅灯"}   # 不经过 LLM 直调一个 KNX 工具，打印结果 JSON
 /skills                 # Agent 能看到的技能目录（knx_control 等）
+/voice                  # Phase 4：语音助手状态（running / wake-word / 设置，Key 脱敏）
+/voice on|off           # 开关语音助手（存 NVS；唤醒词「你好小智」+ 12 条离线固定命令）
+/voice cmd 打开灯       # 走一次离线固定命令（不联网）→ knx.light.on
+/voice say 你好         # 在线 TTS 试播；/voice rec 3000 = 麦克风电平 + 在线 ASR；/voice ask 你好 = 完整语音轮次
 /status  /new  /stop  /llm  /net [host]  /netloop [host] [n]  /dns [ip]  /tls [host]  /help
 ```
 
@@ -744,6 +749,8 @@ Phase 3 的 KNX 控制（PDF §7/§14）用一句话就能验证：
 设备名来自 ETS（`通用`/功能页里安装商填的通道描述）；设备没被 ETS 编程时工具照常执行，
 结果里 `sent:false` + `note` 说明只落了本地（`knx_service_configured()` 为假时 `knx_go_write()` 不会发总线），
 详见 `docs/esp_claw/06_phase3_knx_capability.md`。
+
+Phase 4 的语音（PDF §9/§14）：唤醒词「你好小智」+ 中文固定命令在 ESP-SR 里本地跑（断网可用），说完一句才走在线 ASR → Agent → 在线 TTS。`/voice on` 打开（ETS「通用」页 **语音设置** 的`Voice_assistant_enable` 也能开机启用，ApplicationVersion 8）。DeepSeek 没有 `/audio/*` 接口（实测 404），在线 ASR/TTS 需要在「语音设置」里填支持音频的服务商地址；唤醒、AFE、离线命令、麦克风采集、Agent 中文对话、回复→TTS 链路已实测通过，详见 `docs/esp_claw/07_phase4_voice.md`。
 ```
 
 用 ETS 配 LLM 就不用敲上面三条命令：在 ETS 工程的「通用」页选 **AI 大模型服务商**、填 **AI 大模型 API Key**

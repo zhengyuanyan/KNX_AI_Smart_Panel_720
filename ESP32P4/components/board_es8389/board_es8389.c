@@ -17,17 +17,22 @@ static const char *TAG = "board_es8389";
 
 static i2c_master_bus_handle_t s_i2c_bus;
 static i2s_chan_handle_t s_i2s_tx;
+static i2s_chan_handle_t s_i2s_rx;
 static const audio_codec_ctrl_if_t *s_ctrl_if;
 static const audio_codec_gpio_if_t *s_gpio_if;
 static const audio_codec_if_t *s_codec_if;
 static const audio_codec_data_if_t *s_data_if;
-static esp_codec_dev_handle_t s_codec_dev;
-/* Who owns the DAC right now. Only one of the two can be active: the music
- * stream (audio_manager) or the touch sound session. */
+static esp_codec_dev_handle_t s_codec_dev;    /* DAC (OUT) */
+static esp_codec_dev_handle_t s_codec_dev_in; /* ADC (IN), voice capture */
+static bool s_voice_in_open;                  /* ADC / I2S RX are running */
+static float s_mic_gain_db = 12.0f;           /* PGA gain of both microphones */
+/* Who owns the codec right now: the music stream, the touch sound session or
+ * the voice capture (Phase 4). Only one of them can be active. */
 typedef enum {
     OWNER_NONE = 0,
     OWNER_MUSIC,
     OWNER_TOUCH,
+    OWNER_VOICE,
 } dac_owner_t;
 
 /* Settling time between the codec configuration and the amplifier enable: the
@@ -114,7 +119,10 @@ static esp_err_t i2s_init(void)
 {
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(ES8389_I2S_PORT, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true; /* write zeros on underrun instead of repeating the last sample */
-    esp_err_t err = i2s_new_channel(&chan_cfg, &s_i2s_tx, NULL);
+    /* TX (DAC) and RX (ADC) of the one I2S port: the ES8389 shares MCLK/BCLK/
+     * LRCK between both directions, so capture (Phase 4 voice) runs full duplex
+     * at the same sample rate as playback. */
+    esp_err_t err = i2s_new_channel(&chan_cfg, &s_i2s_tx, &s_i2s_rx);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "i2s_new_channel failed: %s", esp_err_to_name(err));
         return err;
@@ -128,7 +136,7 @@ static esp_err_t i2s_init(void)
             .bclk = (gpio_num_t)CONFIG_BOARD_ES8389_SCLK_GPIO,
             .ws = (gpio_num_t)CONFIG_BOARD_ES8389_LRCK_GPIO,
             .dout = (gpio_num_t)CONFIG_BOARD_ES8389_DSDIN_GPIO,
-            .din = GPIO_NUM_NC, /* ASDOUT (ADC) is not used by the player */
+            .din = (gpio_num_t)CONFIG_BOARD_ES8389_ASDOUT_GPIO, /* ADC data (dual microphone) */
             .invert_flags = {
                 .mclk_inv = false,
                 .bclk_inv = false,
@@ -138,7 +146,16 @@ static esp_err_t i2s_init(void)
     };
     err = i2s_channel_init_std_mode(s_i2s_tx, &std_cfg);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "i2s_channel_init_std_mode failed: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "i2s_channel_init_std_mode(TX) failed: %s", esp_err_to_name(err));
+        i2s_del_channel(s_i2s_tx);
+        s_i2s_tx = NULL;
+        return err;
+    }
+    err = i2s_channel_init_std_mode(s_i2s_rx, &std_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "i2s_channel_init_std_mode(RX) failed: %s", esp_err_to_name(err));
+        i2s_del_channel(s_i2s_rx);
+        s_i2s_rx = NULL;
         i2s_del_channel(s_i2s_tx);
         s_i2s_tx = NULL;
         return err;
@@ -147,10 +164,14 @@ static esp_err_t i2s_init(void)
     err = i2s_channel_enable(s_i2s_tx);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "i2s_channel_enable failed: %s", esp_err_to_name(err));
+        i2s_del_channel(s_i2s_rx);
+        s_i2s_rx = NULL;
         i2s_del_channel(s_i2s_tx);
         s_i2s_tx = NULL;
         return err;
     }
+    /* RX stays disabled until board_es8389_voice_open(): since and the codec
+     * has both directions on one clock, capture only starts on demand. */
     return ESP_OK;
 }
 
@@ -231,6 +252,7 @@ esp_err_t board_es8389_init(void)
     audio_codec_i2s_cfg_t i2s_cfg = {
         .port = ES8389_I2S_PORT,
         .tx_handle = s_i2s_tx,
+        .rx_handle = s_i2s_rx,
     };
     s_data_if = audio_codec_new_i2s_data(&i2s_cfg);
     if (s_data_if == NULL) {
@@ -246,6 +268,16 @@ esp_err_t board_es8389_init(void)
     s_codec_dev = esp_codec_dev_new(&dev_cfg);
     if (s_codec_dev == NULL) {
         ESP_LOGE(TAG, "codec device creation failed");
+        goto fail;
+    }
+    esp_codec_dev_cfg_t dev_in_cfg = {
+        .dev_type = ESP_CODEC_DEV_TYPE_IN,
+        .codec_if = s_codec_if,
+        .data_if = s_data_if,
+    };
+    s_codec_dev_in = esp_codec_dev_new(&dev_in_cfg);
+    if (s_codec_dev_in == NULL) {
+        ESP_LOGE(TAG, "codec input device creation failed");
         goto fail;
     }
 
@@ -272,6 +304,10 @@ esp_err_t board_es8389_init(void)
     return ESP_OK;
 
 fail:
+    if (s_codec_dev_in != NULL) {
+        esp_codec_dev_delete(s_codec_dev_in);
+        s_codec_dev_in = NULL;
+    }
     if (s_data_if != NULL) {
         audio_codec_delete_data_if(s_data_if);
         s_data_if = NULL;
@@ -287,6 +323,11 @@ fail:
     if (s_gpio_if != NULL) {
         audio_codec_delete_gpio_if(s_gpio_if);
         s_gpio_if = NULL;
+    }
+    if (s_i2s_rx != NULL) {
+        i2s_channel_disable(s_i2s_rx);
+        i2s_del_channel(s_i2s_rx);
+        s_i2s_rx = NULL;
     }
     if (s_i2s_tx != NULL) {
         i2s_channel_disable(s_i2s_tx);
@@ -310,6 +351,10 @@ i2c_master_bus_handle_t board_es8389_i2c_bus(void)
 
 static void hw_close(void)
 {
+    if (s_voice_in_open) {
+        esp_codec_dev_close(s_codec_dev_in);
+        s_voice_in_open = false;
+    }
     esp_codec_dev_close(s_codec_dev);
     board_es8389_pa_set(false); /* amplifier off again */
     s_owner = OWNER_NONE;
@@ -355,6 +400,9 @@ esp_err_t board_es8389_open(uint32_t sample_rate)
     }
     if (sample_rate == 0) {
         return ESP_ERR_INVALID_ARG;
+    }
+    if (s_voice_in_open || s_owner == OWNER_VOICE) {
+        return ESP_ERR_INVALID_STATE; /* voice capture / reply owns the codec (16 kHz) */
     }
     if (s_owner == OWNER_MUSIC && s_sample_rate == sample_rate) {
         esp_codec_dev_set_out_vol(s_codec_dev, s_volume);
@@ -476,8 +524,8 @@ esp_err_t board_es8389_touch_open(uint32_t sample_rate, uint8_t volume_percent)
         volume_percent = 100;
     }
     s_touch_volume = volume_percent;
-    if (s_owner == OWNER_MUSIC) {
-        return ESP_ERR_INVALID_STATE; /* the stream owns the DAC: no touch sound */
+    if (s_owner == OWNER_MUSIC || s_owner == OWNER_VOICE || s_voice_in_open) {
+        return ESP_ERR_INVALID_STATE; /* the stream / voice owns the codec: no touch sound */
     }
     if (s_owner == OWNER_TOUCH && s_sample_rate == sample_rate) {
         esp_codec_dev_set_out_vol(s_codec_dev, s_touch_volume);
@@ -509,4 +557,123 @@ void board_es8389_touch_close(void)
 bool board_es8389_touch_is_open(void)
 {
     return s_owner == OWNER_TOUCH;
+}
+
+/* ---------------- microphone (ADC) path, Phase 4 voice ---------------- */
+
+float board_es8389_mic_gain(void)
+{
+    return s_mic_gain_db;
+}
+
+esp_err_t board_es8389_set_mic_gain(float db)
+{
+    if (db < 0.0f) {
+        db = 0.0f;
+    }
+    if (db > 36.0f) {
+        db = 36.0f;
+    }
+    s_mic_gain_db = db;
+    if (s_voice_in_open && s_codec_dev_in != NULL) {
+        esp_codec_dev_set_in_gain(s_codec_dev_in, db);
+    }
+    return ESP_OK;
+}
+
+/* ADC + I2S RX at `sample_rate` (16 kHz for ESP-SR). The DAC is left closed:
+ * the voice pipeline listens, then plays the reply through board_es8389_play_open(). */
+esp_err_t board_es8389_voice_open(uint32_t sample_rate)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (sample_rate == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_owner != OWNER_NONE || s_voice_in_open) {
+        hw_close();
+    }
+    esp_codec_dev_sample_info_t fs = {
+        .bits_per_sample = 16,
+        .channel = 2,          /* L = mic 1, R = mic 2 */
+        .channel_mask = 0x03,
+        .sample_rate = sample_rate,
+        .mclk_multiple = 256,
+    };
+    int ret = esp_codec_dev_open(s_codec_dev_in, &fs);
+    if (ret != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "esp_codec_dev_open(IN, %u Hz) failed: %d", (unsigned)sample_rate, ret);
+        return ESP_FAIL;
+    }
+    esp_codec_dev_set_in_gain(s_codec_dev_in, s_mic_gain_db);
+    s_voice_in_open = true;
+    s_sample_rate = sample_rate;
+    /* Keep the DAC path quiet but powered so the amplifier input is defined. */
+    if (s_amp_enabled) {
+        vTaskDelay(pdMS_TO_TICKS(ES8389_PA_SETTLE_MS));
+        board_es8389_pa_set(true);
+    }
+    ESP_LOGI(TAG, "ADC opened: %u Hz, 16 bit stereo (L/R microphones), PGA %d dB", (unsigned)sample_rate,
+             (int)s_mic_gain_db);
+    return ESP_OK;
+}
+
+esp_err_t board_es8389_voice_read(void *pcm, size_t len, size_t *out_len)
+{
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    if (!s_voice_in_open || s_codec_dev_in == NULL || pcm == NULL || len == 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    int ret = esp_codec_dev_read(s_codec_dev_in, pcm, (int)len);
+    if (ret == ESP_CODEC_DEV_OK) {
+        if (out_len != NULL) {
+            *out_len = len;
+        }
+        return ESP_OK;
+    }
+    return (ret == ESP_CODEC_DEV_TIMEOUT) ? ESP_ERR_TIMEOUT : ESP_FAIL;
+}
+
+void board_es8389_voice_close(void)
+{
+    if (s_voice_in_open) {
+        esp_codec_dev_close(s_codec_dev_in);
+        s_voice_in_open = false;
+    }
+    if (s_owner == OWNER_VOICE) {
+        hw_close(); /* DAC off, amplifier off */
+    }
+}
+
+bool board_es8389_voice_is_open(void)
+{
+    return s_voice_in_open;
+}
+
+/* DAC for the Voice reply (TTS): 16 kHz mono/stereo PCM from audio_manager. */
+esp_err_t board_es8389_play_open(uint32_t sample_rate)
+{
+    if (!s_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (sample_rate == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_voice_in_open) {
+        esp_codec_dev_close(s_codec_dev_in);
+        s_voice_in_open = false;
+    }
+    if (s_owner == OWNER_VOICE && s_sample_rate == sample_rate) {
+        return ESP_OK;
+    }
+    esp_err_t err = hw_open(sample_rate, s_volume);
+    if (err != ESP_OK) {
+        s_owner = OWNER_NONE;
+        return err;
+    }
+    s_owner = OWNER_VOICE;
+    return ESP_OK;
 }
