@@ -3,18 +3,22 @@ CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_HEX=y
 CONFIG_SPIRAM_SPEED_200M=y
-# L2 cache: 256 KB with 64 byte lines. LVGL renders into PSRAM draw buffers and
+# L2 cache: 256 KB with 128 byte lines. LVGL renders into PSRAM draw buffers and
 # the PPA/DSI read them back, so the external memory path of the cache is the
-# hot path of every frame; 256 KB instead of 128 KB cuts the refills and lifts
-# the full screen render rate. The LINE SIZE stays at the IDF default 64 B:
-# with 128 byte lines the panel panicked in ~44 % of the power-ons (8 of 18
-# boots, random sites: PPA/DMA2D/DSI ISR, shared_intr_isr, task delete hook,
-# always MCAUSE 5 load access fault), 64 byte lines brought that down to ~9 %
-# (2 of 22) - see README "开机随机 panic" for the whole test matrix. 128 KB
-# cache is worse still (bootloader panics on every boot with XIP from PSRAM).
-# Costs 128 KB of internal SRAM.
+# hot path of every frame; 256 KB instead of 128 KB and 128 B lines instead of
+# the 64 B IDF default halve the refills: full-screen frame 107.5 -> 74.3 ms
+# (9.3 -> 13.5 fps, see README "渲染性能").
+# 128 B lines were the trigger of the old random boot panic (44 % of the boots
+# against ~9 % with 64 B lines) and NOT this option's fault: that panic is the
+# ESP32-P4 L1 D-cache arbitration erratum (espressif/esp-idf#19369), where
+# l1_dcache_undef_op = 2 (random) can starve a core's L1 D-cache miss forever.
+# It is worked around in main/app_main.c (l1_dcache_round_robin_arbitration()
+# writes l1_dcache_undef_op = 0 back after cache_hal_init()). With that fix the
+# line size is free again, so 128 B lines are back. 128 KB L2 cache is still
+# worse with XIP from PSRAM (bootloader panics on every boot). Costs 128 KB of
+# internal SRAM.
 CONFIG_CACHE_L2_CACHE_256KB=y
-CONFIG_CACHE_L2_CACHE_LINE_64B=y
+CONFIG_CACHE_L2_CACHE_LINE_128B=y
 # Execution from PSRAM (CONFIG_SPIRAM_XIP_FROM_PSRAM): turned ON by the ESP-Claw
 # integration. ESP-Claw's Rust/Lua threads run with their stacks in PSRAM and
 # read/write LittleFS + NVS, and spi_flash asserts

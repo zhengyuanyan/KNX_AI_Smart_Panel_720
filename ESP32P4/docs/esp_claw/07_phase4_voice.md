@@ -40,7 +40,7 @@ ES8389 ADC（双麦克风, GPIO13 ASDOUT）
 | `components/voice_capability` | `voice_capability.h`（PDF §9 的 `init/start/submit_text/speak` + 项目扩展）、`voice_settings.c`（ETS + NVS）、`voice_afe.c`（ESP-SR 管线 + 采集任务）、`voice_net.c`（ASR/TTS 客户端）、`voice_capability.c`（一次语音轮次的状态机、离线固定命令、worker 任务） |
 | `components/claw_adapter` | 控制台 `/voice ...`；`claw_adapter_llm_field()` 给语音用 LLM 地址/Key 做兜底 |
 | `main/app_main.c` | `voice_capability_init()` + `set_adapter()`（在 `claw_adapter_create()` 之后）、事件回调里 `voice_capability_on_agent_event()`、`claw_selftest_task` 末尾按 ETS 开关 `voice_capability_start()` |
-| `partitions.csv` | 新增 `model, data, 0x82, 0x1820000, 0x400000`（3.5 MB 模型镜像，`idf.py flash` 会烧 `build/srmodels/srmodels.bin`） |
+| `partitions.csv` | 新增 `model, data, 0x82, 0x1820000, 0x400000`（3.5 MB 模型镜像，`idf.py flash` 会烧 `build/srmodels/srmodels.bin`）；**两个 OTA 槽同时在 16 MB 以下**（ota_0 0x20000 / ota_1 0x810000，各 0x7F0000 = 7.75 MB），**littlefs 整块在 16 MB 以上**（0x1000000 / 8 MB，不再跨 16 MB 边界）—— 见 §2.1 |
 
 ---
 
@@ -76,6 +76,30 @@ I (16482) voice_afe:   model[2] = wn10_nihaoxiaozhi
 > **不要开 `CONFIG_ESPDL_COMPILE_STRIP`**：esp-sr 自带的 `tool/esp-sr-req.yml` 只覆盖 WakeNet，strip 之后
 > MultiNet 每帧刷 `Mul: no Mul kernel for packed key 0x11`（实测 2926 条），推理结果是垃圾
 > （唤醒词在静音里每几秒误触发一次）。虽然能省 1.7 MB flash / 8 KB 内部 RAM，但功能不正确。
+
+### 2.1 分区布局：16 MB 是一道硬墙
+
+ESP32-P4 的 24-bit flash mmap 窗口只到 **16 MB（0x1000000）**，应用镜像本身也是靠这个窗口做 XIP 的
+（`esp_partition_mmap`）。所以布局受两条约束：
+
+* **app 分区必须整个在 16 MB 以下** —— 否则 `esp_image`/`esp_partition_mmap` 直接报
+  `out of range for 24bit flash mapping`，A/B 的第二个槽位跑到 16 MB 以上就等于 OTA 不可用；
+* **数据分区不要跨 16 MB 边界** —— 跨界的分区有一半块在窗口外，mmap/加密读写行为不一致。
+
+现在的 `partitions.csv`：
+
+| 分区 | 偏移 | 大小 | 说明 |
+| --- | --- | --- | --- |
+| `ota_0` | 0x20000 | 0x7F0000 (7.75 MB) | 结束于 0x810000，在 16 MB 以下 |
+| `ota_1` | 0x810000 | 0x7F0000 (7.75 MB) | 结束于 **0x1000000 = 16 MB**，正好贴着边界 |
+| `littlefs` | 0x1000000 | 0x800000 (8 MB) | 整块在 16 MB 以上，结束于 0x1800000 |
+| `model` | 0x1820000 | 0x400000 (4 MB) | ESP-SR 模型，读进 PSRAM 再用 `srmodel_load()` |
+
+两个 OTA 槽各 7.75 MB 是「两个槽等大、且都在 16 MB 以下」能取到的最大值（16 MB − 0x20000 再一半）。
+当前镜像 0x6916C0（6.88 MB），每槽剩 **0x15E940 = 1.44 MB（17 %）**，和原来 2 × 8 MB 的余量相同
+（`knx_smart_panel_720.bin binary size 0x6916c0 ... Smallest app partition is 0x7f0000, 17% free`）。
+旧布局（littlefs 0x820000、ota_1 0x1020000，且 littlefs 跨过 16 MB）的设备要**整片烧一次**：
+分区表 + `ota_data_initial.bin` + app + `0x1000000` 的 littlefs + `0x1820000` 的 srmodels。
 
 ---
 
@@ -271,6 +295,6 @@ components/voice_capability/
 1. **在线 ASR / TTS 需要服务商**：拿到支持 `/audio/transcriptions`、`/audio/speech` 的 Key 后，在 ETS
    「语音设置」或 `/voice set` 里填地址即可验收 PDF §14 的完整验收（真人说「你好小智」→ 中文控制 KNX）。
 2. **唤醒词与设备名**：目前固定命令只有 12 条通用说法；「打开客厅灯」这类带设备名的说法只能用在线语音。
-3. **`ota_1` 在 16 MB 以上**：和 `model` 分区一样，A/B 的第二个槽位也不在 24-bit mmap 窗口里，
-   OTA 落到 `ota_1` 时同样会 `esp_partition_mmap` 失败（既有问题，与 Phase 4 无关，但值得排期）。
+3. ~~`ota_1` 在 16 MB 以上~~ —— **已修**：两个 OTA 槽都挪到 16 MB 以下（ota_0 0x20000 / ota_1 0x810000，
+   各 7.75 MB），littlefs 整块挪到 16 MB 以上（0x1000000 / 8 MB），见 §2.1。
 4. **DeepSeek Key 已出现在会话里**：请轮换（NVS 里那份也要重新 `/key` 写入）。

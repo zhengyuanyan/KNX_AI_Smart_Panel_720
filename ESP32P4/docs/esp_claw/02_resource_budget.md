@@ -95,9 +95,10 @@
 | `heap after radios`（voice 关闭） | **100,771 B** | 对比 Phase 3 的 113,031 B：esp-sr 静态库（esp-dl/dl_lib/aecnet .bss）吃掉约 42 KB，`ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y` 又回收约 21 KB |
 | `heap after radios`（voice 打开） | **60,047 ~ 63,819 B** | 低于 ~40 KB 时 ESP-Hosted 拿不到缓冲：Wi-Fi 只有 `station started` 拿不到 IP、`BT_HCI: command_timed_out`、之后所有 TLS 报 `getaddrinfo() returns 202` —— 所以必须开 `CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y` |
 | PSRAM（voice 打开，radios 之后） | 14.6 MB 空闲 | 模型镜像 4 MB + AFE 1.2 MB + MultiNet 3.0 MB + 语音缓冲 |
-| flash / 分区 | app **0x6911C0 / 8 MB 槽（18% 余）**；`model` 分区 0x1820000 / 4 MB（镜像 3,526,718 B） | `model` 在 16 MB 以上，`esp_srmodel_init()` 的 mmap 失败 → 读进 PSRAM 再用 `srmodel_load()` |
+| flash / 分区 | app **0x6916C0 / 槽 0x7F0000（7.75 MB，17% 余 = 1.44 MB）**；`model` 分区 0x1820000 / 4 MB（镜像 3,526,718 B） | **两个 OTA 槽都在 16 MB 以下**（ota_0 0x20000 / ota_1 0x810000，结束于 0x1000000），**littlefs 整块在 16 MB 以上**（0x1000000 / 8 MB）；`model` 也在 16 MB 以上，`esp_srmodel_init()` 的 mmap 失败 → 读进 PSRAM 再用 `srmodel_load()`。理由见 `07_phase4_voice.md` §2.1 |
 | 任务 | `voice_afe` 10 KB PSRAM 栈，优先度 **2**；`voice` worker 10 KB PSRAM 栈，优先度 3；`voice_start` 6 KB PSRAM 栈（一次性） | 优先度 4 且不让出时「Agent 轮次 + AFE」把 IDLE1 饿死 → `task_wdt: - IDLE1 (CPU 1)`；现每轮 `vTaskDelay(1)` |
 | 回归（开机 45~110 s，含 `/voice cmd`、`/voice rec`、`/voice ask`） | 0 panic、0 WDT；`local commands registered: 12 of 12`、`knx.light.on ... ok`、Agent 中文回复「→ TTS（404 DeepSeek）」 | ✅（在线 ASR/TTS 待服务商，见 `07_phase4_voice.md` §5.1） |
+| 分区调整 + L2 128 B 行之后（2026-12-27 实测） | 5/5 次复位开机 0 panic / 0 WDT / 0 条 DBUS 超时；`boot: ota_0 00020000 007f0000` / `ota_1 00810000 007f0000` / `littlefs 01000000 00800000`；voice 正常起（`voice running`），Wi-Fi 拿到 IP，`heap after radios` 60,043 ~ 63,863 B | ✅ 128 B 行在仲裁修复（`l1_dcache_undef_op=0`）之后不再引发开机 panic |
 
 ## 2. 新增资源预算（初值 → 待实测校准）
 

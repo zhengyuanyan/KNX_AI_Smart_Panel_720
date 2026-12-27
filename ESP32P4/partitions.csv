@@ -2,14 +2,19 @@
 nvs,      data, nvs,      0x9000,   0x6000,
 phy_init, data, phy,      0xf000,   0x1000,
 otadata,  data, ota,      0x10000,  0x2000,
-# 8 MB OTA slots: the ESP-Claw firmware (Rust agent runtime + Lua + LVGL) does
-# not fit the old 4 MB slots (the plain panel image was already 3.22 MB of 4 MB).
-# ota_0 starts where it always did; ota_1 moved BEHIND littlefs so the internal
-# LittleFS partition (KNX EEPROM) keeps its offset and size - no data migration.
-ota_0,    app,  ota_0,    0x20000,  0x800000,
-littlefs, data, littlefs, 0x820000, 0x800000,
-ota_1,    app,  ota_1,    0x1020000, 0x800000,
+# Both OTA slots stay BELOW 16 MB (0x1000000): the app image is mapped through
+# the 24-bit flash mmap window (XIP), so an app partition above 16 MB cannot be
+# mapped at all (esp_partition_mmap -> "out of range for 24bit flash mapping").
+# 2 x 0x7F0000 (7.75 MB) is the largest equal split that ends exactly at 16 MB.
+# The image is ~6.6 MB, so each slot keeps ~1.4 MB (17 %) free - the same
+# headroom the old 2 x 8 MB layout had.
+ota_0,    app,  ota_0,    0x20000,  0x7F0000,
+ota_1,    app,  ota_1,    0x810000, 0x7F0000,
+# LittleFS starts exactly AT 16 MB and ends at 24 MB, so it never straddles the
+# 16 MB boundary (the old 0x820000..0x1020000 layout crossed it). 8 MB, as before.
+littlefs, data, littlefs, 0x1000000, 0x800000,
 # ESP-SR models (WakeNet wake word + MultiNet Chinese commands) for the voice
-# assistant (PDF section 9). Flashed from build/srmodels/srmodels.bin by the
-# esp-sr component (idf.py flash), read-only, mmapped by esp_srmodel_init().
+# assistant (PDF section 9). Above 16 MB, so the image is read into PSRAM and
+# parsed with srmodel_load() instead of being mmapped (docs/esp_claw/07_phase4_voice.md
+# section 2). Flashed from build/srmodels/srmodels.bin by the esp-sr component.
 model,    data, 0x82,     0x1820000, 0x400000,

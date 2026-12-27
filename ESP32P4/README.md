@@ -77,7 +77,7 @@
 | `resources/` | `fs/`（字库 + 提示音 + `weather/*.json` 天气动画，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
 | `tools/` | `build_littlefs.py`（资源镜像）、`gen_device_model.py`（XML → 设备模型）、`make_knxprod.py`（.h → knxprod.h）、`gen_fonts.ps1`（从 Noto Sans SC 生成 LVGL 字库） |
 | `gui/ui_pages/ui_clock_font.c` | 屏保数字时钟的 160 px 数字字体（只含 0–9 与冒号，压缩 4 bpp，编进固件而不是放 W25Q128；用 `lv_font_conv` 从 Noto Sans SC 生成，命令写在文件头注释里） |
-| `partitions.csv` | nvs 0x9000/24K、phy_init 0xf000/4K、otadata 0x10000/8K、ota_0 0x20000/**8M**、littlefs 0x820000/8M、ota_1 **0x1020000/8M**（A/B 双系统，见第 12 节）。ota_1 放在 littlefs 之后是为了把 OTA 槽扩到 8 MB（ESP-Claw 集成要，见 `docs/esp_claw/`）同时让 littlefs（KNX EEPROM）保持原偏移不动；旧 4 MB 布局的设备要整片烧一次（含分区表和 `ota_data_initial.bin`） |
+| `partitions.csv` | nvs 0x9000/24K、phy_init 0xf000/4K、otadata 0x10000/8K、**ota_0 0x20000/7.75M、ota_1 0x810000/7.75M**（两个 OTA 槽都 **在 16 MB 以下**）、**littlefs 0x1000000/8M**（整块在 16 MB 以上，不跨 16 MB 边界）、model 0x1820000/4M（ESP-SR 模型）。应用镜像靠 24-bit flash mmap 窗口做 XIP，所以 app 分区必须在 16 MB 以下；两个槽各剩 ~1.4 MB（17 %），和原来 2 × 8 MB 的余量相同。旧布局（littlefs 0x820000、ota_1 0x1020000）的设备要整片烧一次（含分区表、`ota_data_initial.bin`、`0x1000000` 的 littlefs 和 `0x1820000` 的 srmodels） |
 
 ## 3. 启动流程（`app_main`）
 
@@ -553,6 +553,8 @@ dma2d 自己那一半），门槛太低时它们落进 PSRAM，完成中断里�
 
 已做的缓解：`CONFIG_CACHE_L2_CACHE_LINE_128B` → **64 B**（IDF 默认值，见 `sdkconfig.defaults`）。
 代价是 `sdkconfig.defaults` 里记的「128 B 行提升整屏刷新率」那条优化要重新量（256 KB 大小保留）。
+（后来仲裁修复落地，128 B 行已改回，见 `sdkconfig.defaults` 的注释。）
+
 **仍未根治**：下一步要么让 `CONFIG_SPIRAM_XIP_FROM_PSRAM` 不需要（去掉 ESP-Claw 里真正碰 flash 的
 PSRAM 栈线程 / 把所有 claw 任务钉内部 RAM），要么给 Espressif 报 issue（附上面的矩阵和 6 个寄存器 dump）。
 
@@ -662,13 +664,14 @@ python -m esptool --chip esp32p4 -p COM6 -b 460800 --before default-reset --afte
   0x8000 build\partition_table\partition-table.bin `
   0x10000 build\ota_data_initial.bin `
   0x20000 build\knx_smart_panel_720.bin `
-  0x820000 resources\littlefs.bin
+  0x1000000 resources\littlefs.bin `
+  0x1820000 build\srmodels\srmodels.bin
 ```
 
 只改了应用代码时只烧 `0x20000` 即可；`0x10000` 的 `ota_data_initial.bin` 只是把启动槽重置成
 `ota_0`（用 `idf.py flash` 时因为 `--diff-with` 内容没变会被跳过，要手工写一次才生效）；换了字库/提示音
-要重烧 `0x820000`（W25Q128 上的副本会在下次开机按大小 + CRC32 自动更新）。**分区表改过以后
-littlefs 的偏移变了（0x410000 → 0x820000），旧的 KNX EEPROM 镜像（`/littlefs/knx_eeprom.bin`）不会
+要重烧 `0x1000000`（W25Q128 上的副本会在下次开机按大小 + CRC32 自动更新）。**分区表改过以后
+littlefs 的偏移变了（0x410000 → 0x820000 → 0x1000000），旧的 KNX EEPROM 镜像（`/littlefs/knx_eeprom.bin`）不会
 跟着搬，ETS 需要重新编程设备。**
 
 ETS 产品库：`.\build.ps1`（需要 OpenKNXproducer（`OPENKNXPRODUCER` 或 `%USERPROFILE%\bin\OpenKNXproducer.exe`）
