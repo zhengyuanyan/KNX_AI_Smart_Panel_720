@@ -77,6 +77,28 @@
 | 一次 `lua_exec` 调工具 | 无额外内部 RAM 峰值 | 工具表/注册表都是只读，cJSON 走 `malloc`（阈值 512 B → PSRAM） |
 | 回归（开机 + 对话 + `/knxcall`） | 0 panic；`KNX capability self-test PASSED`、`device model self-test PASSED`、`claw selftest PASSED`；DeepSeek 两轮工具调用正常 | ✅ |
 
+### 1.6 Phase 4 之后（语音：ESP-SR + 在线 ASR/TTS，实测）
+
+内部 SRAM 才是瓶颈（PSRAM 一直很宽松）。`voice_afe.c` 每个阶段都打 `voice_heap_log()`：
+
+| 阶段 | 内部 SRAM 空闲 | 增量 |
+| --- | --- | --- |
+| 开机 `heap: internal ...`（radios 之前） | 161,195 B | — |
+| 模型镜像读进 PSRAM 并解析（`srmodel_load`） | 153,679 B | −7.5 KB |
+| AFE 创建（NS + VAD + WakeNet10，Type FD / Low-Cost，`AFE_MEMORY_ALLOC_MORE_PSRAM`） | 135,355 B | −18.3 KB |
+| MultiNet7 `create(mn7_cn, 3000)` | 117,995 B | −17.4 KB |
+| 采集任务起来（`voice running`） | 117,631 B | −0.4 KB |
+
+| 资源 | 实测 | 说明 |
+|---|---|---|
+| 语音整体（内部 SRAM） | **~44 KB** | 上面三段之和；栈/队列/缓冲全部 PSRAM |
+| `heap after radios`（voice 关闭） | **100,771 B** | 对比 Phase 3 的 113,031 B：esp-sr 静态库（esp-dl/dl_lib/aecnet .bss）吃掉约 42 KB，`ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y` 又回收约 21 KB |
+| `heap after radios`（voice 打开） | **60,047 ~ 63,819 B** | 低于 ~40 KB 时 ESP-Hosted 拿不到缓冲：Wi-Fi 只有 `station started` 拿不到 IP、`BT_HCI: command_timed_out`、之后所有 TLS 报 `getaddrinfo() returns 202` —— 所以必须开 `CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y` |
+| PSRAM（voice 打开，radios 之后） | 14.6 MB 空闲 | 模型镜像 4 MB + AFE 1.2 MB + MultiNet 3.0 MB + 语音缓冲 |
+| flash / 分区 | app **0x6911C0 / 8 MB 槽（18% 余）**；`model` 分区 0x1820000 / 4 MB（镜像 3,526,718 B） | `model` 在 16 MB 以上，`esp_srmodel_init()` 的 mmap 失败 → 读进 PSRAM 再用 `srmodel_load()` |
+| 任务 | `voice_afe` 10 KB PSRAM 栈，优先度 **2**；`voice` worker 10 KB PSRAM 栈，优先度 3；`voice_start` 6 KB PSRAM 栈（一次性） | 优先度 4 且不让出时「Agent 轮次 + AFE」把 IDLE1 饿死 → `task_wdt: - IDLE1 (CPU 1)`；现每轮 `vTaskDelay(1)` |
+| 回归（开机 45~110 s，含 `/voice cmd`、`/voice rec`、`/voice ask`） | 0 panic、0 WDT；`local commands registered: 12 of 12`、`knx.light.on ... ok`、Agent 中文回复「→ TTS（404 DeepSeek）」 | ✅（在线 ASR/TTS 待服务商，见 `07_phase4_voice.md` §5.1） |
+
 ## 2. 新增资源预算（初值 → 待实测校准）
 
 ### 2.1 内部 SRAM
