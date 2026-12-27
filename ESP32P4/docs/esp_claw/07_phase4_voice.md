@@ -202,6 +202,61 @@ W (55016) voice_net: TTS endpoint https://api.deepseek.com/v1/audio/speech answe
 即：唤醒词/AFE/VAD/麦克风采集/离线固定命令/KNX 工具/Agent 中文对话/「回复 → TTS」这条链路
 全部跑通，只差真实的 ASR/TTS 服务商和真人对着面板说「你好小智」。
 
+### 5.2 codec 交接：语音监听 ↔ 音乐 ↔ 触摸音（一个 codec 的仲裁）
+
+ES8389 的 ADC 和 DAC 共用 MCLK/BCLK/LRCK，所以**同一时刻只能有一个采样率**：语音监听占着 16 kHz 时，
+44.1 kHz 的 MP3 和触摸音都起不来。`audio_manager` 是 codec 的唯一持有者（PDF §12），它用一个「临时让出」
+状态机把三方错开：
+
+```
+音乐/触摸音要用 codec
+  → s_codec_taken = true                    (先预约，再让出：防语音抢回)
+  → s_voice_yield_cb → voice_afe_codec_yield() → audio_manager_voice_close()   (16 kHz 会话关掉)
+  → board_es8389_open()/touch_open()  按 44.1 kHz 打开
+  → ……播完之后 audio_manager_close() / 点击播完 + AM_TOUCH_TAIL_US(120 ms) 让 DMA 排空
+  → s_codec_taken = false
+  → voice_afe 任务（每 100 ms 轮询 audio_manager_codec_busy()）重新 audio_manager_voice_open(16000)
+     → board_es8389_voice_open() → 语音恢复监听（AFE reset_buffer）
+```
+
+两个坑（都实测过）：
+
+* **抢回竞态**：最初的版本只在 `audio_manager_open()` 里先让出、再打开 codec，语音任务看到
+  `!audio_manager_is_open()` 就在这几十毫秒里把 codec 抢回去了 → 第一次播 MP3 直接
+  `audio_manager voice session holds the codec` / `mp3_player: audio output open failed`。
+  现在 `s_codec_taken` 在**让出之前**就置位，`audio_manager_voice_open()` 也会拒绝（返回
+  `ESP_ERR_INVALID_STATE`），语音任务只看 `audio_manager_codec_busy()`。
+* **触摸音被拒**：`touch_sound` 原来直接调 `board_es8389_touch_open()`，语音一开就永远
+  `ESP_ERR_INVALID_STATE`（点了没声音），因为 `board_es8389_touch_open()` 拒绝 `s_voice_in_open`。
+  现在 `touch_sound` 走 `audio_manager_touch_open()/touch_write()`，跟音乐一样拿 / 还 codec。
+
+实测日志（语音开着，串口 `/audio click` + `/audio play`）：
+
+```
+[HOST SENT] /audio                 →  stream=0(stopped) voice=1 codec_busy=0
+[HOST SENT] /audio click
+I audio_manager: touch sound takes the codec over from the voice assistant
+I voice_afe: codec handed over to the music player
+I board_es8389: DAC opened: 44100 Hz, 16 bit stereo, volume 88%, TC8002D on
+I voice_afe: voice assistant back on the codec (wake word active)        ← 120 ms 后自己回来
+[HOST SENT] /audio play
+I audio_manager: music takes the codec over from the voice assistant
+I board_es8389: DAC opened: 44100 Hz, 16 bit stereo, volume 44%, TC8002D on
+I audio_manager: stream open: 44100 Hz, 2 ch -> 本机扬声器
+I mp3_player: play: 西海情歌 (file:///sdcard/mp3/西海情歌-降央卓玛.mp3)
+[HOST SENT] /audio                 →  stream=1(playing) voice=0 codec_busy=1
+[HOST SENT] /audio stop
+I voice_afe: voice assistant back on the codec (wake word active)
+[HOST SENT] /audio                 →  stream=0(stopped) voice=1 codec_busy=0
+```
+
+音乐播放期间语音是「失聪」的（codec 不在手上）；TTS 播报时如果用户点了屏幕，触摸音会按同一路径
+把 codec 拿走、回复会被截断（日志 `music / touch sound owns the codec: the reply is not spoken`）。
+
+**唤醒词默认开启**：`voice_settings_load()` 里 `s_settings.enabled` 初值是 `true`（NVS 里没有
+`enable` 记录时就是开），ETS 的 `Voice_assistant_enable` 默认值也是 1；只有明确 `/voice off`
+（NVS enable=0）或 ETS 选 0 才关。开机 `voice settings loaded (enabled)` / `voice assistant started`。
+
 ---
 
 ## 6. 内存：内部 SRAM 才是瓶颈
@@ -233,11 +288,11 @@ PSRAM：模型镜像 4 MB + AFE 1.2 MB + MultiNet 3.0 MB + 语音缓冲 ≈ 8.5 
 
 ---
 
-## 7. ETS 参数（通用页「语音设置」，ApplicationVersion 8）
+## 7. ETS 参数（通用页「语音设置」，ApplicationVersion 9）
 
 | 参数 | 地址 | 长度 | 说明 |
 | --- | --- | --- | --- |
-| `Voice_assistant_enable` | 13736 | 1 B | 0 关闭（默认）/ 1 开机启用语音助手 |
+| `Voice_assistant_enable` | 13736 | 1 B | **1 开机启用语音助手（默认，值为 1）** / 0 关闭 |
 | `Voice_api_key` | 13744 | 128 B | ASR/TTS 的 Key（留空 = 用 AI 大模型的 Key） |
 | `Voice_asr_url` | 13872 | 128 B | ASR 接口地址（留空 = AI 模型地址 + `/audio/transcriptions`） |
 | `Voice_asr_model` | 14000 | 64 B | ASR 模型（留空 = `whisper-1`） |
@@ -247,12 +302,13 @@ PSRAM：模型镜像 4 MB + AFE 1.2 MB + MultiNet 3.0 MB + 语音缓冲 ≈ 8.5 
 
 XML 里新增 `PT-32byteTxT`、`PT-VoiceEnable`（0/1 枚举）两个类型、`P-4610..4616`、`R-4210..4216`、
 `PB-131`「Voice setting / 语音设置」、`PS-1701..1703`、zh-CN 翻译；`.\build.ps1` 自动把版本从 7 升到 8
-（`AD04-08-0000`，`ReplacesVersions="1 2 3 4 5 6 7"`），`knxprod.h` 生成
+（`AD04-08-0000`，`ReplacesVersions="1 2 3 4 5 6 7"`），`Voice_assistant_enable` 的默认值在
+v9（`AD04-09-0000`）改成 **1**；`knxprod.h` 生成
 `Voice_assistant_enable` / `Voice_api_key`(+`Length`) / `Voice_asr_url` / `Voice_asr_model` /
 `Voice_tts_url` / `Voice_tts_model` / `Voice_tts_voice`。
 
 设置存在 NVS 命名空间 `claw_voice`；`voice_settings_load()` 开机先读 NVS 再用 ETS 参数覆盖
-（ETS 留空的字段保留设备已有值）。Key 在日志里只显示 `sk-***abcd`。
+（ETS 留空的字段保留设备已有值；**NVS 里没有 `enable` 记录时默认开启**）。Key 在日志里只显示 `sk-***abcd`。
 
 ---
 
@@ -270,6 +326,14 @@ XML 里新增 `PT-32byteTxT`、`PT-VoiceEnable`（0/1 枚举）两个类型、`P
 | `/voice` 的 `rec` 里的 `RMS` | 麦克风链路自检（静音 ~70~200，说话/碰面板上到几千~1.3 万） |
 
 `/voice rec` 里的「录音电平」用的是采集任务算的左麦 RMS，语音助手被暂停（ASR 中）时读到的可能是旧值。
+
+音频通道的诊断命令（不属于 `/voice`，见 §5.2）：
+
+| 命令 | 作用 |
+| --- | --- |
+| `/audio` | 一行状态：`stream=<open>(<MP3 状态>) voice=<监听中> codec_busy=<被别人占用>` + 输出/音量/静音/触摸音音量/曲目 |
+| `/audio click` | 播一次触摸音（走 `audio_manager_touch_*`，会先从语音手里拿 codec） |
+| `/audio play` / `/audio stop` | 播 / 停 MP3（`mp3_player_play()` / `mp3_player_stop()`） |
 
 ---
 

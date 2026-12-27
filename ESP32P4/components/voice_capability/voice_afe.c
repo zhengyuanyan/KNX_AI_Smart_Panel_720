@@ -434,16 +434,23 @@ static void voice_task(void *arg)
     }
     while (s_run) {
         if (s_codec_released) {
-            /* Music took the codec over (the ES8389 has one clock for ADC and
-             * DAC): reopen the voice session as soon as the player is done. */
-            if (!audio_manager_is_open() && audio_manager_voice_open(VOICE_SAMPLE_RATE) == ESP_OK) {
+            /* Music or a touch click took the codec over (the ES8389 has one
+             * clock for ADC and DAC): reopen the voice session as soon as the
+             * codec is free again. audio_manager_codec_busy() also covers the
+             * moment between "the player decided to open" and "the player is
+             * open" - without it the reopen stole the codec from the player. */
+            if (audio_manager_codec_busy()) {
+                vTaskDelay(pdMS_TO_TICKS(100));
+                continue;
+            }
+            if (audio_manager_voice_open(VOICE_SAMPLE_RATE) == ESP_OK) {
                 s_codec_released = false;
                 if (s_afe_handle != NULL && s_afe != NULL) {
                     s_afe_handle->reset_buffer(s_afe);
                 }
                 s_awake = false;
                 s_utt_len = 0;
-                ESP_LOGI(TAG, "voice assistant back on the codec after the music");
+                ESP_LOGI(TAG, "voice assistant back on the codec (wake word active)");
             }
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;

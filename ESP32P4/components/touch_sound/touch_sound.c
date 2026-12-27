@@ -8,7 +8,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "nvs.h"
-#include "board_es8389.h"
+#include "audio_manager.h"
 #include "font_storage.h"
 #include "touch_sound.h"
 
@@ -285,9 +285,12 @@ static void sound_task(void *arg)
         uint32_t flags = 0;
         xTaskNotifyWait(0, NOTIFY_PLAY, &flags, portMAX_DELAY);
         if (flags & NOTIFY_PLAY) {
+            /* Through audio_manager: the codec is shared with the music stream
+             * and the voice assistant (ES8389 has one clock for ADC and DAC),
+             * and audio_manager hands it over / back for us. */
             if (s_sample.pcm != NULL && s_volume > 0 &&
-                board_es8389_touch_open(s_sample.rate, s_volume) == ESP_OK) {
-                board_es8389_touch_write(s_sample.pcm, s_sample.bytes);
+                audio_manager_touch_open(s_sample.rate, s_volume) == ESP_OK) {
+                audio_manager_touch_write(s_sample.pcm, s_sample.bytes);
             }
         }
     }

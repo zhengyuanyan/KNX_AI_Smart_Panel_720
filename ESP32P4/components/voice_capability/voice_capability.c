@@ -94,8 +94,8 @@ static esp_err_t speak_now(const char *text)
     if (text == NULL || text[0] == '\0') {
         return ESP_ERR_INVALID_ARG;
     }
-    if (voice_afe_codec_released()) {
-        ESP_LOGW(TAG, "music owns the codec: the reply is not spoken");
+    if (voice_afe_codec_released() || audio_manager_codec_busy()) {
+        ESP_LOGW(TAG, "music / touch sound owns the codec: the reply is not spoken");
         return ESP_ERR_INVALID_STATE;
     }
     int16_t *pcm = NULL;

@@ -7,6 +7,7 @@
 #include "freertos/idf_additions.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "nvs.h"
 #include "board_es8389.h"
 #include "bt_audio.h"
@@ -45,6 +46,9 @@ static const char *TAG = "audio_manager";
  * 8 kHz to 44.1 kHz expands that 5.5x, so 8192 stereo frames are plenty. */
 #define AM_CONV_FRAMES 8192
 #define AM_CH_MAX      2
+/* A touch click stays on the codec this long after it was written, so the last
+ * samples drain out of the I2S DMA before the voice listener reopens at 16 kHz. */
+#define AM_TOUCH_TAIL_US 120000
 
 /* Linear interpolation resampler (streaming, state kept between blocks). */
 typedef struct {
@@ -75,6 +79,12 @@ static bool s_voice_active; /* Phase 4 voice session holds the codec (16 kHz) */
 static uint32_t s_voice_rate; /* sample rate of the open voice session */
 static audio_manager_codec_yield_cb_t s_voice_yield_cb;
 static void *s_voice_yield_user;
+/* Someone else (the music stream or a touch click) owns / is taking the codec.
+ * Set BEFORE the voice assistant is asked to yield, so the voice task cannot
+ * grab the codec back in the window before the stream is open - that race made
+ * the first MP3 play fail with "audio output open failed". */
+static volatile bool s_codec_taken;
+static volatile int64_t s_codec_free_at_us; /* click drain deadline, 0 = none */
 static TaskHandle_t s_feed_task;
 static int16_t *s_feed_buf;     /* PSRAM: the feeder's I2S chunk */
 static volatile bool s_feed_on; /* feeder may write to the codec */
@@ -338,6 +348,35 @@ audio_output_t audio_manager_output(void)
     return s_output;
 }
 
+/* Hands the local codec to a non-voice user (the music stream or a touch click).
+ * The reservation is taken BEFORE the voice assistant is asked to yield: the
+ * voice task polls every 100 ms for a free codec, and without the reservation it
+ * could reopen its 16 kHz session between the yield and board_es8389_open() of
+ * this very caller (the first MP3 play then failed with "audio output open
+ * failed"). */
+static bool codec_take_over(const char *who)
+{
+    s_codec_taken = true;
+    s_codec_free_at_us = 0;
+    if (s_voice_active && s_voice_yield_cb != NULL) {
+        ESP_LOGI(TAG, "%s takes the codec over from the voice assistant", who);
+        s_voice_yield_cb(s_voice_yield_user);
+    }
+    if (s_voice_active) {
+        ESP_LOGW(TAG, "%s refused: the voice assistant still holds the codec", who);
+        s_codec_taken = false;
+        return false;
+    }
+    return true;
+}
+
+/* The non-voice user is done with the codec: the voice listener may come back. */
+static void codec_give_back(void)
+{
+    s_codec_taken = false;
+    s_codec_free_at_us = 0;
+}
+
 esp_err_t audio_manager_set_output(audio_output_t output)
 {
     if (!s_inited) {
@@ -370,14 +409,24 @@ esp_err_t audio_manager_set_output(audio_output_t output)
     if (s_open) {
         if (s_output == AUDIO_OUTPUT_LOCAL) {
             xStreamBufferReset(s_ring);
-            if (board_es8389_open(s_rate) == ESP_OK) {
+            /* Switching to the panel speaker needs the codec back from the
+             * voice listener (ES8389 has one clock for ADC and DAC). */
+            unlock();
+            bool took = codec_take_over("music");
+            lock();
+            if (took && board_es8389_open(s_rate) == ESP_OK) {
                 s_local_active = true;
                 s_feed_on = true;
+            } else {
+                codec_give_back();
+                s_local_active = false;
+                s_feed_on = false;
             }
         } else {
             xStreamBufferReset(s_ring);
             resampler_reset(s_rate, AM_BT_RATE, bt_audio_stream_channels());
             bt_audio_set_pcm_source(bt_pcm_pull);
+            codec_give_back(); /* the panel codec is free again */
         }
         s_abort_write = false;
     }
@@ -411,21 +460,12 @@ esp_err_t audio_manager_open(uint32_t sample_rate, uint8_t channels)
     if (sample_rate == 0 || (channels != 1 && channels != 2)) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (s_voice_active) {
-        /* The voice assistant owns the codec for its wake word listener; ask it
-         * to yield so music keeps working while the assistant is on. */
-        if (s_voice_yield_cb != NULL) {
-            ESP_LOGI(TAG, "music takes the codec over from the voice assistant");
-            s_voice_yield_cb(s_voice_yield_user);
-        }
-        if (s_voice_active) {
-            ESP_LOGW(TAG, "voice session holds the codec: music refused while 语音助手 is on");
-            return ESP_ERR_INVALID_STATE;
-        }
-    }
     if (s_output == AUDIO_OUTPUT_BT && !audio_manager_bt_available()) {
         ESP_LOGW(TAG, "Bluetooth speaker gone, falling back to the panel speaker");
         s_output = AUDIO_OUTPUT_LOCAL;
+    }
+    if (s_output == AUDIO_OUTPUT_LOCAL && !codec_take_over("music")) {
+        return ESP_ERR_INVALID_STATE;
     }
     lock();
     if (s_open) {
@@ -438,6 +478,8 @@ esp_err_t audio_manager_open(uint32_t sample_rate, uint8_t channels)
         xStreamBufferReset(s_ring);
         esp_err_t err = board_es8389_open(sample_rate);
         if (err != ESP_OK) {
+            ESP_LOGE(TAG, "codec open failed: %s", esp_err_to_name(err));
+            s_codec_taken = false;
             unlock();
             return err;
         }
@@ -476,6 +518,8 @@ void audio_manager_close(void)
         xStreamBufferReset(s_ring);
     }
     s_open = false;
+    /* The codec is free again: the voice listener reopens its session. */
+    codec_give_back();
     unlock();
 }
 
@@ -565,6 +609,11 @@ esp_err_t audio_manager_voice_open(uint32_t sample_rate)
     if (sample_rate == 0) {
         return ESP_ERR_INVALID_ARG;
     }
+    /* The music stream or a touch click owns the codec right now: do not take it
+     * back (the voice task retries until audio_manager_codec_busy() is false). */
+    if (s_codec_taken || (s_open && s_output == AUDIO_OUTPUT_LOCAL)) {
+        return ESP_ERR_INVALID_STATE;
+    }
     if (s_open) {
         audio_manager_close();
     }
@@ -600,6 +649,66 @@ void audio_manager_set_codec_yield_cb(audio_manager_codec_yield_cb_t cb, void *u
 {
     s_voice_yield_cb = cb;
     s_voice_yield_user = user_data;
+}
+
+bool audio_manager_codec_busy(void)
+{
+    if (s_open && s_output == AUDIO_OUTPUT_LOCAL) {
+        return true; /* the music stream holds the codec */
+    }
+    if (!s_codec_taken) {
+        return false;
+    }
+    /* A finished touch click keeps the codec for a moment so its last samples
+     * can drain out of the I2S DMA before the voice listener reopens at 16 kHz. */
+    int64_t until = s_codec_free_at_us;
+    if (until != 0 && esp_timer_get_time() >= until) {
+        s_codec_taken = false;
+        s_codec_free_at_us = 0;
+        return false;
+    }
+    return true;
+}
+
+esp_err_t audio_manager_touch_open(uint32_t sample_rate, uint8_t volume_percent)
+{
+    if (!s_inited) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (sample_rate == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_open && s_output == AUDIO_OUTPUT_LOCAL) {
+        return ESP_ERR_INVALID_STATE; /* the music stream owns the codec */
+    }
+    if (!codec_take_over("touch sound")) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    lock();
+    esp_err_t err = board_es8389_touch_open(sample_rate, volume_percent);
+    unlock();
+    if (err != ESP_OK) {
+        codec_give_back();
+    }
+    return err;
+}
+
+esp_err_t audio_manager_touch_write(const void *pcm, size_t len)
+{
+    if (pcm == NULL || len == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    lock();
+    esp_err_t err = board_es8389_touch_write(pcm, len);
+    unlock();
+    if (err == ESP_OK) {
+        /* The click is in the I2S DMA now: give it AM_TOUCH_TAIL_US to play out
+         * before the voice listener takes the codec back. */
+        s_codec_free_at_us = esp_timer_get_time() + AM_TOUCH_TAIL_US;
+    } else {
+        codec_give_back();
+    }
+    return err;
 }
 
 esp_err_t audio_manager_capture_read(void *pcm, size_t len, size_t *out_len)

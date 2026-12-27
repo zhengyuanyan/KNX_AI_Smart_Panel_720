@@ -75,12 +75,21 @@ void audio_manager_flush(void);
 esp_err_t audio_manager_voice_open(uint32_t sample_rate);
 void audio_manager_voice_close(void);
 bool audio_manager_voice_active(void);
-/* The voice assistant registers here so music can take the codec over: the
- * callback is called from audio_manager_open() before the player gets the
- * codec, and the voice side reopens it by itself once the player is closed
- * (audio_manager_is_open() == false). */
+/* The voice assistant registers here so music / a touch click can take the codec
+ * over: the callback is called before the codec is handed to the music stream
+ * (audio_manager_open / audio_manager_set_output) or to a touch click
+ * (audio_manager_touch_open), and the voice side reopens its own session as soon
+ * as audio_manager_codec_busy() turns false again. */
 typedef void (*audio_manager_codec_yield_cb_t)(void *user_data);
 void audio_manager_set_codec_yield_cb(audio_manager_codec_yield_cb_t cb, void *user_data);
+/* true while something else (the music stream, or a touch click that is still
+ * playing out) owns or is about to own the codec: the voice listener must wait
+ * until this is false before it reopens its 16 kHz session. */
+bool audio_manager_codec_busy(void);
+/* Touch sound session (the click): takes the codec over from the voice listener
+ * exactly like the music stream does. */
+esp_err_t audio_manager_touch_open(uint32_t sample_rate, uint8_t volume_percent);
+esp_err_t audio_manager_touch_write(const void *pcm, size_t len);
 /* Interleaved 16-bit stereo capture frames (L = mic 1, R = mic 2). */
 esp_err_t audio_manager_capture_read(void *pcm, size_t len, size_t *out_len);
 /* Reply (TTS) playback at the voice sample rate: opens the DAC, writes the

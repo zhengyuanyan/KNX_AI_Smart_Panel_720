@@ -31,4 +31,7 @@ idf_component_register(
         knx_capability
         device_registry
         voice_capability
+        audio_manager
+        mp3_player
+        touch_sound
 )

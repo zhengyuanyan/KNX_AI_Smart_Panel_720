@@ -29,9 +29,12 @@
 
 #include "claw_adapter.h"
 #include "claw_console.h"
+#include "audio_manager.h"
 #include "device_registry.h"
 #include "knx_capability.h"
 #include "knx_service.h"
+#include "mp3_player.h"
+#include "touch_sound.h"
 #include "voice_capability.h"
 #include "wifi_hosted.h"
 
@@ -170,6 +173,7 @@ static void console_help(void)
                   "/voice rec [毫秒]        录一段音：报麦克风电平并走一次在线 ASR\n"
                   "/voice cmd <文字>        试一次离线固定指令（例 /voice cmd 打开客厅灯）\n"
                   "/voice ask <文字>        走一次完整语音轮次：提问 + TTS 播报回答\n"
+                  "/audio [click|play|stop]  音频通道状态；播一次触摸音 / 播 MP3 / 停止（codec 交接自检）\n"
                   "/help                    本帮助\n");
 }
 
@@ -490,6 +494,43 @@ static void console_voice(char **save)
     console_write("未知的 /voice 子命令，直接 /voice 看状态和用法\n");
 }
 
+/* Audio diagnostics: the panel codec is shared by the music stream, the touch
+ * click and the voice assistant (ES8389 has one clock for ADC and DAC), so this
+ * shows who owns it and lets the hand-over be exercised without the UI. */
+static void console_audio(char **save)
+{
+    static const char *const s_states[] = { "stopped", "playing", "paused" };
+    char *arg = strtok_r(NULL, " ", save);
+    if (arg == NULL) {
+        int st = (int)mp3_player_state();
+        console_printf("音频：stream=%d(%s) voice=%d codec_busy=%d output=%s volume=%u%% muted=%d\n",
+                       audio_manager_is_open() ? 1 : 0, (st >= 0 && st < 3) ? s_states[st] : "?",
+                       audio_manager_voice_active() ? 1 : 0, audio_manager_codec_busy() ? 1 : 0,
+                       audio_manager_output_name(audio_manager_output()), (unsigned)audio_manager_volume(),
+                       audio_manager_muted() ? 1 : 0);
+        console_printf("      触摸音 %u%%  sd=%d 曲目 %d/%d\n", (unsigned)touch_sound_volume(),
+                       mp3_player_sd_ready() ? 1 : 0, mp3_player_track_index() + 1, mp3_player_track_count());
+        console_write("用法：/audio click（播一次触摸音）/audio play（播 MP3）/audio stop\n");
+        return;
+    }
+    if (strcmp(arg, "click") == 0) {
+        touch_sound_play();
+        console_write("已请求播放触摸音（看日志 touch sound / audio_manager）\n");
+        return;
+    }
+    if (strcmp(arg, "play") == 0) {
+        mp3_player_play();
+        console_write("已请求播放 MP3（看日志 mp3_player / audio_manager）\n");
+        return;
+    }
+    if (strcmp(arg, "stop") == 0) {
+        mp3_player_stop();
+        console_write("MP3 已停止\n");
+        return;
+    }
+    console_write("未知的 /audio 子命令，直接 /audio 看状态\n");
+}
+
 static void console_command(char *line)
 {
     char *save = NULL;
@@ -570,6 +611,10 @@ static void console_command(char *line)
     }
     if (strcmp(cmd, "voice") == 0) {
         console_voice(&save);
+        return;
+    }
+    if (strcmp(cmd, "audio") == 0) {
+        console_audio(&save);
         return;
     }
     if (strcmp(cmd, "skills") == 0) {

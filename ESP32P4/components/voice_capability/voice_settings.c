@@ -190,9 +190,13 @@ esp_err_t voice_settings_apply_ets(void)
 esp_err_t voice_settings_load(void)
 {
     memset(&s_settings, 0, sizeof(s_settings));
+    /* The wake word is ON by default (the panel is a voice assistant out of the
+     * box): only an explicit "/voice off" (NVS enable = 0) or ETS
+     * Voice_assistant_enable = 0 turns it off. */
+    s_settings.enabled = true;
     nvs_handle_t handle;
     if (nvs_open(VOICE_NVS_NS, NVS_READONLY, &handle) == ESP_OK) {
-        uint8_t enabled = 0;
+        uint8_t enabled = 1;
         if (nvs_get_u8(handle, "enable", &enabled) == ESP_OK) {
             s_settings.enabled = enabled != 0;
         }
