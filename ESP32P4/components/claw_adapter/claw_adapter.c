@@ -586,3 +586,21 @@ bool claw_adapter_ets_present(void)
 {
     return knx_app_param_is_ets();
 }
+
+claw_lua_runtime_handle_t claw_adapter_lua_runtime(const claw_adapter_t *adapter)
+{
+    return (adapter != NULL) ? adapter->lua : NULL;
+}
+
+const char *claw_adapter_system_skills_dir(void)
+{
+    return CLAW_ADAPTER_SYS_SKILLS;
+}
+
+esp_err_t claw_adapter_skills_catalog(char *buf, size_t size)
+{
+    if (buf == NULL || size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return claw_agent_skills_catalog(buf, size);
+}

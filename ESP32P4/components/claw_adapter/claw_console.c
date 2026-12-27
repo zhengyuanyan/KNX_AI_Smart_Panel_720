@@ -29,6 +29,9 @@
 
 #include "claw_adapter.h"
 #include "claw_console.h"
+#include "device_registry.h"
+#include "knx_capability.h"
+#include "knx_service.h"
 #include "wifi_hosted.h"
 
 static const char *TAG = "claw_console";
@@ -110,6 +113,35 @@ static void console_printf(const char *fmt, ...)
     console_write(buf);
 }
 
+static void console_knx(void)
+{
+    console_printf("KNX 设备注册表：%d 台设备 / %d 个组对象，AI 工具 %d 个（knx_programmed=%d online=%d）\n",
+                   device_registry_device_count(), device_registry_field_count(), knx_capability_tool_count(),
+                   knx_service_configured() ? 1 : 0, knx_service_online() ? 1 : 0);
+    for (int i = 0; i < device_registry_device_count(); i++) {
+        const dr_device_t *dev = device_registry_device_get(i);
+        if (dev == NULL) {
+            continue;
+        }
+        console_printf("  #%u %s [%s] %s 可写:", (unsigned)dev->device_id, dev->name, dev->room,
+                       device_registry_kind_name(dev->kind));
+        for (unsigned type = 0; type < DM_FIELD_COUNT; type++) {
+            if ((dev->writable_mask & (1u << type)) != 0) {
+                console_printf(" %s", device_registry_field_name((uint8_t)type));
+            }
+        }
+        console_write("\n");
+    }
+    for (int i = 0; i < device_registry_field_count(); i++) {
+        const knx_device_info_t *info = device_registry_field_get(i);
+        if (info == NULL) {
+            continue;
+        }
+        console_printf("    KO %u DPT %u -> dev#%u %s%s\n", (unsigned)info->group_address, (unsigned)info->dpt_type,
+                       (unsigned)info->device_id, info->name, info->writable ? " (可写)" : "");
+    }
+}
+
 static void console_help(void)
 {
     console_write("\n"
@@ -128,6 +160,9 @@ static void console_help(void)
                   "/netloop [host] [n]      连续解析 n 次（默认 5 次，每次间隔 1 s）统计 DNS 抖动\n"
                   "/dns [ip]                显示 DNS 服务器；带 ip 时改成该 DNS（只改主 DNS，重启失效）\n"
                   "/tls [host]              做一次完整的 TLS 握手（和 Agent 用同一个根证书）\n"
+                  "/knx                     KNX 设备注册表 + AI 工具列表（Phase 3）\n"
+                  "/knxcall <工具> [JSON]   直接调一个 KNX 工具（例 /knxcall knx.device.list {}）\n"
+                  "/skills                  看 Agent 能看到的技能目录（knx_control 等）\n"
                   "/help                    本帮助\n");
 }
 
@@ -405,6 +440,38 @@ static void console_command(char *line)
         } else {
             console_write("（/llmets apply 把 ETS 参数写进 NVS 并接到 agent）\n");
         }
+        return;
+    }
+    if (strcmp(cmd, "knx") == 0) {
+        console_knx();
+        return;
+    }
+    if (strcmp(cmd, "knxcall") == 0) {
+        char *tool = strtok_r(NULL, " ", &save);
+        if (tool == NULL) {
+            console_write("用法：/knxcall <工具名> [JSON 参数]，例 /knxcall knx.light.on {\"device\":\"客厅灯\"}\n");
+            return;
+        }
+        const char *args = (save != NULL && *save != '\0') ? save : "{}";
+        cJSON *result = knx_capability_call(tool, args);
+        char *text = (result != NULL) ? cJSON_PrintUnformatted(result) : NULL;
+        console_write(text != NULL ? text : "(无结果)");
+        console_write("\n");
+        if (text != NULL) {
+            cJSON_free(text);
+        }
+        cJSON_Delete(result);
+        return;
+    }
+    if (strcmp(cmd, "skills") == 0) {
+        char *buf = heap_caps_malloc(2048, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (buf != NULL && claw_adapter_skills_catalog(buf, 2048) == ESP_OK) {
+            console_write(buf);
+            console_write("\n");
+        } else {
+            console_write("Agent 还没启动，技能目录暂不可用\n");
+        }
+        heap_caps_free(buf);
         return;
     }
     if (strcmp(cmd, "preset") == 0) {

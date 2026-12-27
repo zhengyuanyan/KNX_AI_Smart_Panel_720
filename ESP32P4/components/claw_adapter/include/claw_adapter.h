@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "claw_lua_runtime.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -89,6 +90,16 @@ esp_err_t claw_adapter_llm_ets_summary(char *buf, size_t size);
 bool claw_adapter_llm_ets_selftest(void);
 /* True when the KNX parameters come from an ETS download. */
 bool claw_adapter_ets_present(void);
+
+/* --- capability modules (PDF section 7/8, used by knx_capability) ---
+ * The Lua runtime exists right after claw_adapter_create(); native Lua modules
+ * (claw_lua_runtime_register_module) have to be registered before the agent
+ * starts (claw_adapter_start), exactly like the official edge_agent app. */
+claw_lua_runtime_handle_t claw_adapter_lua_runtime(const claw_adapter_t *adapter);
+/* SYSTEM skill root of the Agent (model-facing skill packages live here). */
+const char *claw_adapter_system_skills_dir(void);
+/* Model-visible skill catalog, for the console and diagnostics. */
+esp_err_t claw_adapter_skills_catalog(char *buf, size_t size);
 
 #ifdef __cplusplus
 }

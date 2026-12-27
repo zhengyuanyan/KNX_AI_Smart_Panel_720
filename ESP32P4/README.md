@@ -68,7 +68,9 @@
 | `components/ota_service` | 固件升级（见第 12 节）：`ota_service_check_file()` 校验 SD 卡上的 `.bin`（镜像 magic、芯片 id、app 描述符的项目名：面板 `knx_smart_panel_720` / 协处理器 `eh_cp_wifi_bt_audio`，并回读文件内的版本号），`ota_service_start()` 起内部 RAM 栈的 `ota` 任务写固件（面板走 `esp_ota_begin/write/end` + `esp_ota_set_boot_partition`，协处理器走 ESP-Hosted 的 `esp_hosted_cp_ota_begin/write/end/activate` RPC，按最大分片 `EH_HOST_CP_OTA_CHUNK_MAX` 传输），`ota_service_confirm_boot()` 在开机 UI 起来后 `esp_ota_mark_app_valid_cancel_rollback()` |
 | `components/board_fl7702ni` / `board_w25q128` | 屏 + 触摸驱动 / 外部 SPI flash 驱动（引脚均来自 Kconfig） |
 | `managed_components/esp_claw` | 官方 `espressif/esp-claw` 子集（**第三方依赖，放 managed_components，不进版本库**；`master @ 1402b2f8`，用 `python tools/fetch_esp_claw.py` 恢复，见 `docs/esp_claw/04_vendored_subset.md`）：`agent-framework`（含 `crates/claw-cabi` 的 P4 预编译 `libclaw_cabi.a`）、`components/runtime/{agent_host,claw_lua_runtime}`、`components/foundation/{claw_utils,settings,claw_hw_registry}`。`agent-framework` 的 CMake 用 `zstd` 解压预编译库并 `WHOLE_ARCHIVE` 链接；`claw-sys` 的 ABI guard（Newlib、IDF≥6.1、errno/O_* 取值）不得关闭 |
-| `components/claw_adapter` | PDF §5 的 C 接口（`claw_adapter_create/start/stop/destroy/session_create/submit/interrupt/register_callback`）+ 事件队列（`claw_event.c`：16 项 × 512 B 文本，PSRAM；`claw_evt` 任务 6 KB PSRAM 栈；开了 `emit_output_deltas`，`OUTPUT_DELTA` → `CLAW_EVENT_TEXT_DELTA` 流式片段）、会话（`claw_session.c`，Ephemeral）、`claw_adapter.c`（目录 `/littlefs/claw/{agent,data,skills,results,tmp}`、host 限额、start/stop 可重入、`claw_agent_link_api` 排在 init 之后 start 之前、断流后 `claw_recover` 任务重建会话）。**Phase 2** 加了 `claw_llm.{c,h}`（官方 `llm_settings_t` + settings schema，NVS 命名空间 `claw_llm` / 记录 `cfg_llm`，Key 由 `SETTINGS_SECRET` 脱敏）和 `claw_console.{c,h}`（串口中文对话 + `/llm`、`/preset`、`/key`、`/set`、`/auth`、`/new`、`/stop`、`/status`、`/net`、`/netloop`、`/dns`、`/tls`、`/llmets`）和 `claw_llm_ets.{c,h}`（ETS 通用页「AI 大模型设置」→ LLM 配置），见 `docs/esp_claw/05_phase2_agent_chat.md` |
+| `components/claw_adapter` | PDF §5 的 C 接口（`claw_adapter_create/start/stop/destroy/session_create/submit/interrupt/register_callback`）+ 事件队列（`claw_event.c`：16 项 × 512 B 文本，PSRAM；`claw_evt` 任务 6 KB PSRAM 栈；开了 `emit_output_deltas`，`OUTPUT_DELTA` → `CLAW_EVENT_TEXT_DELTA` 流式片段）、会话（`claw_session.c`，Ephemeral）、`claw_adapter.c`（目录 `/littlefs/claw/{agent,data,skills,results,tmp}`、host 限额、start/stop 可重入、`claw_agent_link_api` 排在 init 之后 start 之前、断流后 `claw_recover` 任务重建会话）。**Phase 2** 加了 `claw_llm.{c,h}`（官方 `llm_settings_t` + settings schema，NVS 命名空间 `claw_llm` / 记录 `cfg_llm`，Key 由 `SETTINGS_SECRET` 脱敏）和 `claw_console.{c,h}`（串口中文对话 + `/llm`、`/preset`、`/key`、`/set`、`/auth`、`/new`、`/stop`、`/status`、`/net`、`/netloop`、`/dns`、`/tls`、`/llmets`）和 `claw_llm_ets.{c,h}`（ETS 通用页「AI 大模型设置」→ LLM 配置），见 `docs/esp_claw/05_phase2_agent_chat.md`；**Phase 3** 加了 `claw_adapter_lua_runtime()` / `claw_adapter_system_skills_dir()` / `claw_adapter_skills_catalog()` 给能力组件用，控制台加了 `/knx`、`/knxcall`、`/skills` |
+| `components/device_registry` | **Phase 3**（PDF §8）统一设备信息层：`knx_device_info_t`（PDF §8 原样，一条 = 一个组对象：设备名/房间/组对象号/DPT/读写权限）+ `dr_device_t`（设备级：类型 + 可写字段位图）。内容全部来自 `device_model`（ETS 配置，不硬编码设备）；表在 **PSRAM**（48 台设备 + 160 个组对象，内部 RAM 要 23 KB）；`device_registry_resolve()` 做「去空格 + 小写 + 精确/房间+名字/子串」的设备名解析 |
+| `components/knx_capability` | **Phase 3**（PDF §7/§13）KNX 工具：`knx_tool_registry.c`（17 个工具的 JSON Schema、白名单、类型/范围校验、权限、1.5 s 重复防护、超时、操作日志，以及 Lua 模块 `knx` 和 Skill 文档的注册）+ `knx_device/light/climate/curtain/scene_tools.c`（全部走 `device_model` → `knx_go_write()`，不碰 KNX 驱动；场景要 `confirm=true`）。工具面按官方做法做成 **Lua 模块 + Skill**（模型在 `lua_exec` 里 `require("knx")`），开机把 `SKILL.md` 写到 `/littlefs/claw/system/skills/knx_control/`，见 `docs/esp_claw/06_phase3_knx_capability.md` |
 | `KNX_Smart_Panel_720.xml` `.h` `.knxprod` | ETS 产品数据库（OpenKNXproducer 输入 / 生成物） |
 | `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
 | `resources/` | `fs/`（字库 + 提示音 + `weather/*.json` 天气动画，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
@@ -82,6 +84,7 @@
 2. `sys_storage_init()` 挂载内部 littlefs（`/littlefs`）→ `font_storage_init()` 同步/校验 W25Q128 字库
 3. `board_fl7702ni_init()`（MIPI-DSI + 背光）→ `board_touch_init()`（FT6336U）
 4. `knx_service_init()`（建 EEPROM 镜像、加载 `/littlefs/knx_eeprom.bin`）→ `device_model_load_xml()`
+   → `device_registry_init()`（Phase 3：把 ETS 配置整理成 Agent 用的设备注册表，表放 PSRAM）
 5. `ui_core_init()` → `ui_nav_init()` → `ui_pages_init()` → `ui_nav_goto("home")`
 6. `knx_service_start()` 创建 `knx_stack` 任务（PSRAM 栈），并跑 `knx_selftest_task`（KNX / 设备模型自检）
 7. `wifi_hosted_init()` 只把协处理器 EN 拉低（断电）；`radio_restore_task` 2 s 后按 NVS 里保存的开关状态启动 Wi-Fi / 蓝牙
@@ -92,7 +95,9 @@
 10. 等首帧渲染后打开背光（80%）→ `claw_adapter_create()`（建目录、Lua 运行时、hw registry、读 NVS 里的 LLM 配置）
     → `claw_adapter_register_callback()` → `claw_adapter_llm_apply_ets()`（把 ETS「通用」页的
     `AI model setting` 参数落到 LLM 配置并写 NVS；设备没被 ETS 编程时跳过）→ `claw_adapter_llm_ets_selftest()`
-    （用假的 ETS 参数镜像校一遍映射，不写 NVS）→ `claw_console_start()`（串口中文对话控制台，打印
+    （用假的 ETS 参数镜像校一遍映射，不写 NVS）→ `knx_capability_init()` + `knx_capability_register_lua()`
+    （注册 Lua 模块 `knx`、写 `knx_control` Skill，必须赶在 agent 启动前）+ `knx_capability_selftest()`
+    → `claw_console_start()`（串口中文对话控制台，打印
     `[claw] 串口对话已就绪`）→ `claw_selftest` 任务（start → 建会话 → 未配置 LLM 时 submit 探测、配置了就跳过
     → 销毁重建会话 → stop → 再 start，成功打 `claw selftest PASSED`；失败只打警告，KNX/UI/音频不受影响）
     → `ota_service_confirm_boot()`（确认 A/B 升级后的新镜像，普通启动是空操作，见第 12 节），
@@ -454,6 +459,12 @@ PSRAM 26.08 MB 空闲（XIP 用掉约 4 MB）；启动末尾 `heap: internal` �
 详见 `docs/esp_claw/05_phase2_agent_chat.md` §3.1）。
 每加一个 claw 任务/缓冲都要重新量一次，见 `docs/esp_claw/02_resource_budget.md` §1.3 / §1.4。）
 
+（**ESP-Claw Phase 3 之后**（+ 设备注册表 + 17 个 KNX 工具 + Lua 模块 `knx` + `knx_control` Skill）：
+`allocation threshold` 那行 **224,699 B**（Phase 2 是 225,851 B，差 1.1 KB = 工具表 576 B + 重复命令缓存 552 B）、
+`heap after radios` 内部 RAM **113,031 B 空闲（最大连续块 73,728 B）**、PSRAM 25.9 MB。
+设备注册表（48 台设备 + 160 个组对象，内部 RAM 要 23 KB）在 **PSRAM**，`SKILL.md`（5.6 KB）在 flash 的
+`.rodata`；每次开机只在内容变化时才写 LittleFS。工具调用不新起任务、不常驻缓冲，cJSON 用完即释放。）
+
 （启用 ThorVG/Lottie 后内部 RAM 比之前少了约 37 KB：ThorVG 的静态数据 + LVGL 的 SW 绘制线程栈
 `CONFIG_LV_DRAW_THREAD_STACK_SIZE=32768` —— ThorVG 打开时 LVGL 要求该栈至少 32 KB。HTTPS 的
 TLS 会话还会临时占用约 50 KB 内部 RAM，请求结束即释放。）
@@ -718,7 +729,21 @@ I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB fre
 /auth bearer            # DeepSeek 这类服务商要 Bearer 认证，留空则请求不带认证头
 你好，请用一句话介绍你自己
 /llmets [apply]         # 看 ETS 通用页「AI 大模型设置」的参数（apply = 立刻按它更新）
+/knx                    # Phase 3：设备注册表（房间/类型/可写字段）+ 组对象表 + 工具数
+/knxcall knx.light.on {"device":"客厅灯"}   # 不经过 LLM 直调一个 KNX 工具，打印结果 JSON
+/skills                 # Agent 能看到的技能目录（knx_control 等）
 /status  /new  /stop  /llm  /net [host]  /netloop [host] [n]  /dns [ip]  /tls [host]  /help
+```
+
+Phase 3 的 KNX 控制（PDF §7/§14）用一句话就能验证：
+
+```
+把灯打开                # Agent 激活 knx_control 技能 → lua_exec → require("knx") → knx.light.on{...}
+```
+
+设备名来自 ETS（`通用`/功能页里安装商填的通道描述）；设备没被 ETS 编程时工具照常执行，
+结果里 `sent:false` + `note` 说明只落了本地（`knx_service_configured()` 为假时 `knx_go_write()` 不会发总线），
+详见 `docs/esp_claw/06_phase3_knx_capability.md`。
 ```
 
 用 ETS 配 LLM 就不用敲上面三条命令：在 ETS 工程的「通用」页选 **AI 大模型服务商**、填 **AI 大模型 API Key**
@@ -753,6 +778,11 @@ I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB fre
 * 仓库总览与硬件架构：[../README.md](../README.md)
 * 协处理器固件、接线、烧录与联调记录：[../ESP32-PICO-D4/ESP-Hosted/README.md](../ESP32-PICO-D4/ESP-Hosted/README.md)
 * 字库与提示音资源说明：[resources/fs/README.txt](resources/fs/README.txt)
+* ESP-Claw 集成：Phase 0 审计 [docs/esp_claw/00_phase0_audit.md](docs/esp_claw/00_phase0_audit.md)、接口映射
+  [01_interface_map.md](docs/esp_claw/01_interface_map.md)、资源预算 [02_resource_budget.md](docs/esp_claw/02_resource_budget.md)、
+  官方仓库核查 [03_espclaw_official_check.md](docs/esp_claw/03_espclaw_official_check.md)、Phase 2 对话
+  [05_phase2_agent_chat.md](docs/esp_claw/05_phase2_agent_chat.md)、Phase 3 KNX 控制
+  [06_phase3_knx_capability.md](docs/esp_claw/06_phase3_knx_capability.md)
 
 ## 12. 固件升级（A/B 双系统 OTA）
 

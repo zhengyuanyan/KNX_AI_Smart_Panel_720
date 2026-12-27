@@ -64,6 +64,19 @@
 | 事件队列 | 16 项 × 512 B，PSRAM | 开了 `emit_output_deltas`（流式片段也走这个队列；满了丢片段不影响 OUTPUT_END 的完整文本） |
 | 6/6 次开机 | 0 panic，`claw selftest PASSED`；LVGL/PPA、ES8389、SD 8 MHz、MP3、KNX/device_model 自检、蓝牙 A2DP、天气（open-meteo 拿到数据）全部正常 | ✅ |
 
+### 1.5 Phase 3 之后（KNX Capability，2026-12-27 实测）
+
+| 资源 | 实测 | 说明 |
+|---|---|---|
+| 内部 SRAM 空闲（`allocation threshold` 那行，确定值） | **224,699 B** | Phase 2 同一行 225,851 B → 只少 **1,152 B**：工具表 `s_tools[24]` 576 B + 重复命令缓存 `s_last` 552 B（静态） |
+| 内部 SRAM 空闲（`heap after radios`） | **113,031 B**，最大连续块 73,728 B | 回到 Phase 2 的量级（同一行有 ±20 KB 的 Wi-Fi/hosted 波动） |
+| PSRAM 空闲 | 25.92 MB | 设备注册表 23 KB（见下）、Lua 模块表 |
+| 设备注册表（`device_registry.c`） | **~23 KB，PSRAM** | `dr_device_t[48]` 5,376 B + `knx_device_info_t[160]` 17,280 B + 字段类型表 160 B。**第一版放静态 .bss，实测把内部 RAM 打掉 22.8 KB（224,699→201,871 B），已改 `heap_caps_calloc(..., MALLOC_CAP_SPIRAM)`**；初始化后只读，控制台任务和 Lua job 任务并发读没问题 |
+| `knx_control` Skill 文档 | 5,644 B，flash `.rodata` | 写到 `/littlefs/claw/system/skills/knx_control/SKILL.md`，内容没变不重写（每次开机不额外写 flash） |
+| Python/Lua 侧 | 无新增任务、无常驻缓冲 | 工具调用在调用者任务里跑（console 或 Lua job），cJSON 结果用完即释放；`knx.device.list` 之类的结果约 0.4–1 KB |
+| 一次 `lua_exec` 调工具 | 无额外内部 RAM 峰值 | 工具表/注册表都是只读，cJSON 走 `malloc`（阈值 512 B → PSRAM） |
+| 回归（开机 + 对话 + `/knxcall`） | 0 panic；`KNX capability self-test PASSED`、`device model self-test PASSED`、`claw selftest PASSED`；DeepSeek 两轮工具调用正常 | ✅ |
+
 ## 2. 新增资源预算（初值 → 待实测校准）
 
 ### 2.1 内部 SRAM

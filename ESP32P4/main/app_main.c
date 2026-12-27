@@ -20,6 +20,8 @@
 #include "knx_service.h"
 #include "firmware_version.h"
 #include "device_model.h"
+#include "device_registry.h"
+#include "knx_capability.h"
 #include "wifi_hosted.h"
 #include "bt_audio.h"
 #include "weather_service.h"
@@ -265,6 +267,11 @@ void app_main(void)
             ESP_LOGE(TAG, "device model load failed: %s", esp_err_to_name(err));
         }
         apply_timezone(); /* the clock of the status bar follows the ETS parameter */
+        /* PDF section 8: the device registry is the Agent's view of the ETS
+         * configuration (device names, rooms, group objects, DPT, permissions). */
+        if (device_registry_init() != ESP_OK) {
+            ESP_LOGW(TAG, "device registry not built: the KNX tools will have no devices");
+        }
     }
 
     ESP_ERROR_CHECK(ui_core_init(&board));
@@ -370,6 +377,26 @@ void app_main(void)
             ESP_LOGI(TAG, "claw ETS LLM parameter self-test PASSED");
         } else {
             ESP_LOGW(TAG, "claw ETS LLM parameter self-test FAILED");
+        }
+        /* PDF sections 7/8/14 Phase 3: KNX capability. The tools are the Lua
+         * module "knx" (the Agent calls them from lua_exec) plus the
+         * knx_control Skill that documents them. Register before the agent
+         * starts (claw_selftest_task calls claw_adapter_start). */
+        if (knx_capability_init() == ESP_OK) {
+            esp_err_t cap_err = knx_capability_register_lua(claw_adapter_lua_runtime(s_claw),
+                                                            claw_adapter_system_skills_dir());
+            if (cap_err == ESP_OK) {
+                ESP_LOGI(TAG, "KNX capability ready: %d tool(s), skill knx_control", knx_capability_tool_count());
+                if (knx_capability_selftest()) {
+                    ESP_LOGI(TAG, "KNX capability self-test PASSED");
+                } else {
+                    ESP_LOGW(TAG, "KNX capability self-test FAILED");
+                }
+            } else {
+                ESP_LOGW(TAG, "KNX capability not registered: %s", esp_err_to_name(cap_err));
+            }
+        } else {
+            ESP_LOGW(TAG, "KNX capability not initialised (AI can chat, but not control KNX)");
         }
         if (claw_console_start(s_claw) != ESP_OK) {
             ESP_LOGW(TAG, "claw console not started");

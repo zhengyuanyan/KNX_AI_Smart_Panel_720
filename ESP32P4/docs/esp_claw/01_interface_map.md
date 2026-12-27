@@ -43,6 +43,10 @@
 
 ## 2. KNX Capability（PDF §7）
 
+> **Phase 3 已落地**（2026-12-27）：下面的落点就是当前实现，文件在 `components/knx_capability/`（工具 + Lua
+> 模块 + Skill）与 `components/device_registry/`（§3 的注册表），实测记录见
+> [`06_phase3_knx_capability.md`](06_phase3_knx_capability.md)。
+
 ESP-Claw 的工具面是 **Lua 模块 + Skill**（`components/lua_modules/lua_module_*`，`claw_agent_init()` 会 *registers capability tools*）。`claw_agent.h` 中**不存在**「C 工具 + JSON Schema」注册函数，因此工具按官方 Lua 模块方式注册，内部调下表里的 C API。参数校验/权限/超时/日志都在 C 侧完成后再返回给 Lua。
 
 | PDF 要求的工具 | 现有 C API（落点） | 参数校验点 |

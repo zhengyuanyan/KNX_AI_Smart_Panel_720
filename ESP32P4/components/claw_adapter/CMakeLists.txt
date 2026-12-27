@@ -28,4 +28,6 @@ idf_component_register(
         log
         knx_app
         knx_service
+        knx_capability
+        device_registry
 )
