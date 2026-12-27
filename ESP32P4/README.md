@@ -494,12 +494,48 @@ dma2d 自己那一半），门槛太低时它们落进 PSRAM，完成中断里�
 `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` 依旧**故意不开**：它会把 Wi-Fi TX 缓冲强制改成静态内部 RAM 版本
 （`ESP_WIFI_STATIC_TX_BUFFER_NUM=16`，约 25 KB），反而更费内部 RAM。
 
-**仍未修掉的既有问题（不是这次改的）**：约 1/6–2/6 次开机会在 `ui_core` 初始化完成后（约 12.2 s、首次
-PPA 刷屏）panic —— `shared_intr_isr` 读 `0x4ff78a38` 或 `_dma2d_default_tx_isr` 读 `0x4ff78918`
-（内部 RAM 堆地址，MCAUSE 5），签名与上面那串 `ppa_transaction_done_cb` 同族。用**去掉本次全部改动**
-的固件对照同样 2/6 次 panic（本次改动 1/6），所以与 DNS 修改无关，是 PPA 结构体落在 PSRAM 这条尾巴。
-下一步单独查（方向：让 PPA 的 `MALLOC_CAP_DEFAULT` 分配拿到内部 RAM，例如在 `ppa_register_client()`
-之前临时 `heap_caps_malloc_extmem_enable(...)`，或换掉 `docs/esp_claw/` 里记的用法）。
+### 开机随机 panic（2026-12-27 排查到一半，已缓解未根治）
+
+现象：**约 10 %（缓解后）～44 %（原来）的开机会在 `ui_core: UI core initialized` 之后约 20 ms 内 panic**，
+`MCAUSE 5 (Load access fault)`，崩溃点每次都不一样：
+
+| 崩溃点 | MEPC | 故障地址（MTVAL） |
+|---|---|---|
+| `ppa_transaction_done_cb`（PSRAM 里的代码，读 `client->done_cb`） | `0x48112a14` | `0x4832d000`（PSRAM 空档区） |
+| `_dma2d_default_tx_isr`（IRAM，读 `group->tx_chans[]`） | `0x4ff452dc` | `0x4ff78918`（内部堆） |
+| `shared_intr_isr`（IRAM，读共享中断处理项） | `0x4ff415de` | `0x4ff78a38` / `0x4ff79ebc`（内部堆） |
+| `mipi_dsi_dma_trans_done_cb`（IRAM） | `0x4ff4d944` | `0x4ff79488`（内部堆） |
+| `vPortTCBPreDeleteHook` → `vPortCleanUpCoprocArea`（PSRAM 里的代码） | `0x483212ae` | `0x4ff74c28`（TCB） |
+| `xPortEnterCriticalTimeout`（IRAM，取自旋锁） | `0x4ff51a44` | `0x4ff5d8bc`（ISR 栈里的地址） |
+
+排查矩阵（每次开机一条，脚本自动复位 + 抓 16 s 日志，只看「是否出现 Guru Meditation」）：
+
+| 配置 | 开机次数 | panic | 结论 |
+|---|---:|---:|---|
+| 现状：XIP 从 PSRAM 开、256 KB/128 B L2、阈值 4 KB、ISR 栈 1536 | 18 | **8** | 复现 |
+| `CONFIG_FREERTOS_ISR_STACKSIZE` 1536 → 4096 | 10 | 4 | 不是 ISR 栈深度（`xIsrStack` 只用到 200 B 左右） |
+| 开机阈值 4 KB → 16 KB | 8 | 1 | 不是堆布局（但样本小） |
+| **`CONFIG_SPIRAM_XIP_FROM_PSRAM=n`** | 8 | **0** | **只跟「代码/常量放在 PSRAM 执行」相关**；但 ESP-Claw 需要它 |
+| XIP 开 + L2 **128 B 行 → 64 B 行**（仍 256 KB） | 22 | **2** | 缓存行变短后从 ~44 % 降到 ~9 % |
+| L2 128 KB/64 B（IDF 默认大小） | 16 | 16 | 更糟：**bootloader 阶段**就 `Illegal instruction`，XIP 需要 256 KB |
+| 最终配置：XIP 开 + 256 KB/64 B | 8 | 1 | 与上一行一致 |
+
+已知事实：
+* PPA 的 `client` / `engine`（`PPA_MEM_ALLOC_CAPS` = `MALLOC_CAP_DEFAULT`）实测落在 **PSRAM**
+  （日志里 `DIAG ppa client 0x4832d0e4 (PSRAM)`，这次为定位加的，已删除）；`dma2d_group`、共享中断表、
+  TCB 等则在内部 RAM —— 但两类地址都出现过故障，所以「PPA 结构体在 PSRAM」**解释不了全部签名**。
+* 故障地址全是**合理**的地址（堆块、PSRAM 空档区、TCB、ISR 栈内），只是「这一刻读不动」了；
+  配合「关掉 XIP 就不复现」，最像 **PSRAM 里的代码/数据在缓存被挂起（flash 操作的窗口）或缓存行为异常时被访问**。
+  12.2 s 正是 LVGL 任务开始刷第一帧（PPA/DMA2D/DSI 中断最密集）而主任务同时在读 NVS 的时刻。
+* 与 5f28b74（Phase 1，当时 25/25 次开机干净）相比，中间变了：`ALWAYSINTERNAL` 16 KB→4 KB（Phase 2）、
+  `MBEDTLS_EXTERNAL_MEM_ALLOC=y`（Phase 2）、ESP-Claw 控制台/LLM 配置、以及本轮的 DNS 策略。
+  去掉本轮全部改动的对照固件同样 2/6 次 panic，所以**不是本轮改出来的**。
+
+已做的缓解：`CONFIG_CACHE_L2_CACHE_LINE_128B` → **64 B**（IDF 默认值，见 `sdkconfig.defaults`）。
+代价是 `sdkconfig.defaults` 里记的「128 B 行提升整屏刷新率」那条优化要重新量（256 KB 大小保留）。
+**仍未根治**：下一步要么让 `CONFIG_SPIRAM_XIP_FROM_PSRAM` 不需要（去掉 ESP-Claw 里真正碰 flash 的
+PSRAM 栈线程 / 把所有 claw 任务钉内部 RAM），要么给 Espressif 报 issue（附上面的矩阵和 6 个寄存器 dump）。
+
 另外 Phase 2 打开了 `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`（官方 edge_agent 同项）：天气 + Agent 两路 HTTPS
 同时跑时 mbedtls 的缓冲走 PSRAM，改之前内部 RAM 只剩 24 KB 直接 `PSA_ERROR_INSUFFICIENT_MEMORY`。
 

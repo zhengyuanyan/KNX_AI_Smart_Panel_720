@@ -3,13 +3,18 @@ CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_HEX=y
 CONFIG_SPIRAM_SPEED_200M=y
-# L2 cache: 256 KB with 128 byte lines. LVGL renders into PSRAM draw buffers
-# and the PPA/DSI read them back, so the external memory path of the cache is
-# the hot path of every frame; the bigger cache with longer lines cuts the
-# refills and lifts the full screen render rate (measured with the same test
-# screen: 128 KB/64 B -> 256 KB/128 B). Costs 128 KB of internal SRAM.
+# L2 cache: 256 KB with 64 byte lines. LVGL renders into PSRAM draw buffers and
+# the PPA/DSI read them back, so the external memory path of the cache is the
+# hot path of every frame; 256 KB instead of 128 KB cuts the refills and lifts
+# the full screen render rate. The LINE SIZE stays at the IDF default 64 B:
+# with 128 byte lines the panel panicked in ~44 % of the power-ons (8 of 18
+# boots, random sites: PPA/DMA2D/DSI ISR, shared_intr_isr, task delete hook,
+# always MCAUSE 5 load access fault), 64 byte lines brought that down to ~9 %
+# (2 of 22) - see README "开机随机 panic" for the whole test matrix. 128 KB
+# cache is worse still (bootloader panics on every boot with XIP from PSRAM).
+# Costs 128 KB of internal SRAM.
 CONFIG_CACHE_L2_CACHE_256KB=y
-CONFIG_CACHE_L2_CACHE_LINE_128B=y
+CONFIG_CACHE_L2_CACHE_LINE_64B=y
 # Execution from PSRAM (CONFIG_SPIRAM_XIP_FROM_PSRAM): turned ON by the ESP-Claw
 # integration. ESP-Claw's Rust/Lua threads run with their stacks in PSRAM and
 # read/write LittleFS + NVS, and spi_flash asserts
