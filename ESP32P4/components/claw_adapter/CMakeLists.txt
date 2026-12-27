@@ -4,6 +4,7 @@ idf_component_register(
         "claw_session.c"
         "claw_event.c"
         "claw_llm.c"
+        "claw_llm_ets.c"
         "claw_console.c"
     INCLUDE_DIRS
         "include"
@@ -25,4 +26,6 @@ idf_component_register(
         freertos
         heap
         log
+        knx_app
+        knx_service
 )

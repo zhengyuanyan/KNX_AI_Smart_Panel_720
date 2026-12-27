@@ -118,6 +118,7 @@ static void console_help(void)
                   "/llm <backend> <url> <model>  一次性设置后端 / 地址 / 模型\n"
                   "/preset deepseek|dashscope|openai|moonshot  填入服务商的地址和模型\n"
                   "/key <api-key>           设置 API Key（存 NVS，日志只显示脱敏形式）\n"
+                  "/llmets [apply]          查看 ETS 通用页「AI 大模型设置」下发的参数，apply 时写入 NVS\n"
                   "/auth <bearer|api-key|none>  认证方式（空 = 用后端默认）\n"
                   "/set <字段> <值>         设置任意 llm_settings 字段，如 /set timeout 60000\n"
                   "/new                     新建会话\n"
@@ -383,6 +384,27 @@ static void console_command(char *line)
         const char *names[3] = { "backend", "url", "model" };
         const char *values[3] = { a1, a2, a3 };
         console_set_fields(names, values);
+        return;
+    }
+    if (strcmp(cmd, "llmets") == 0) {
+        if (!claw_adapter_ets_present()) {
+            console_write("设备还没有 ETS 下载的参数，现在用 NVS 里的 LLM 配置（/llm 查看）\n");
+            return;
+        }
+        char *arg = strtok_r(NULL, " ", &save);
+        char summary[192];
+        claw_adapter_llm_ets_summary(summary, sizeof(summary));
+        console_printf("ETS 通用页「AI 大模型设置」：%s\n", summary);
+        if (arg != NULL && strcmp(arg, "apply") == 0) {
+            if (claw_adapter_llm_apply_ets(s_adapter) == ESP_OK) {
+                console_report_llm("已按 ETS 参数更新：");
+            } else {
+                console_write("按 ETS 参数更新失败（参数不完整）\n");
+                console_report_llm("当前：");
+            }
+        } else {
+            console_write("（/llmets apply 把 ETS 参数写进 NVS 并接到 agent）\n");
+        }
         return;
     }
     if (strcmp(cmd, "preset") == 0) {

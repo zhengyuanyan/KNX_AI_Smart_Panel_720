@@ -21,6 +21,8 @@
 
 #include "claw_adapter_internal.h"
 #include "claw_llm.h"
+#include "claw_llm_ets.h"
+#include "knx_app.h"
 
 static const char *TAG = "claw_adapter";
 
@@ -556,4 +558,31 @@ esp_err_t claw_adapter_llm_json(const claw_adapter_t *adapter, bool secrets, cha
         return ESP_ERR_INVALID_ARG;
     }
     return claw_llm_json(secrets, buf, size);
+}
+
+esp_err_t claw_adapter_llm_apply_ets(claw_adapter_t *adapter)
+{
+    if (adapter == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = claw_llm_ets_apply(true);
+    if (err == ESP_OK && adapter->started && adapter->agent_inited) {
+        return adapter_link_llm(adapter);
+    }
+    return err;
+}
+
+esp_err_t claw_adapter_llm_ets_summary(char *buf, size_t size)
+{
+    return claw_llm_ets_summary(buf, size);
+}
+
+bool claw_adapter_llm_ets_selftest(void)
+{
+    return claw_llm_ets_selftest();
+}
+
+bool claw_adapter_ets_present(void)
+{
+    return knx_app_param_is_ets();
 }

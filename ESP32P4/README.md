@@ -68,7 +68,7 @@
 | `components/ota_service` | 固件升级（见第 12 节）：`ota_service_check_file()` 校验 SD 卡上的 `.bin`（镜像 magic、芯片 id、app 描述符的项目名：面板 `knx_smart_panel_720` / 协处理器 `eh_cp_wifi_bt_audio`，并回读文件内的版本号），`ota_service_start()` 起内部 RAM 栈的 `ota` 任务写固件（面板走 `esp_ota_begin/write/end` + `esp_ota_set_boot_partition`，协处理器走 ESP-Hosted 的 `esp_hosted_cp_ota_begin/write/end/activate` RPC，按最大分片 `EH_HOST_CP_OTA_CHUNK_MAX` 传输），`ota_service_confirm_boot()` 在开机 UI 起来后 `esp_ota_mark_app_valid_cancel_rollback()` |
 | `components/board_fl7702ni` / `board_w25q128` | 屏 + 触摸驱动 / 外部 SPI flash 驱动（引脚均来自 Kconfig） |
 | `managed_components/esp_claw` | 官方 `espressif/esp-claw` 子集（**第三方依赖，放 managed_components，不进版本库**；`master @ 1402b2f8`，用 `python tools/fetch_esp_claw.py` 恢复，见 `docs/esp_claw/04_vendored_subset.md`）：`agent-framework`（含 `crates/claw-cabi` 的 P4 预编译 `libclaw_cabi.a`）、`components/runtime/{agent_host,claw_lua_runtime}`、`components/foundation/{claw_utils,settings,claw_hw_registry}`。`agent-framework` 的 CMake 用 `zstd` 解压预编译库并 `WHOLE_ARCHIVE` 链接；`claw-sys` 的 ABI guard（Newlib、IDF≥6.1、errno/O_* 取值）不得关闭 |
-| `components/claw_adapter` | PDF §5 的 C 接口（`claw_adapter_create/start/stop/destroy/session_create/submit/interrupt/register_callback`）+ 事件队列（`claw_event.c`：16 项 × 512 B 文本，PSRAM；`claw_evt` 任务 6 KB PSRAM 栈；开了 `emit_output_deltas`，`OUTPUT_DELTA` → `CLAW_EVENT_TEXT_DELTA` 流式片段）、会话（`claw_session.c`，Ephemeral）、`claw_adapter.c`（目录 `/littlefs/claw/{agent,data,skills,results,tmp}`、host 限额、start/stop 可重入、`claw_agent_link_api` 排在 init 之后 start 之前、断流后 `claw_recover` 任务重建会话）。**Phase 2** 加了 `claw_llm.{c,h}`（官方 `llm_settings_t` + settings schema，NVS 命名空间 `claw_llm` / 记录 `cfg_llm`，Key 由 `SETTINGS_SECRET` 脱敏）和 `claw_console.{c,h}`（串口中文对话 + `/llm`、`/preset`、`/key`、`/set`、`/auth`、`/new`、`/stop`、`/status`、`/net`、`/netloop`、`/dns`、`/tls`），见 `docs/esp_claw/05_phase2_agent_chat.md` |
+| `components/claw_adapter` | PDF §5 的 C 接口（`claw_adapter_create/start/stop/destroy/session_create/submit/interrupt/register_callback`）+ 事件队列（`claw_event.c`：16 项 × 512 B 文本，PSRAM；`claw_evt` 任务 6 KB PSRAM 栈；开了 `emit_output_deltas`，`OUTPUT_DELTA` → `CLAW_EVENT_TEXT_DELTA` 流式片段）、会话（`claw_session.c`，Ephemeral）、`claw_adapter.c`（目录 `/littlefs/claw/{agent,data,skills,results,tmp}`、host 限额、start/stop 可重入、`claw_agent_link_api` 排在 init 之后 start 之前、断流后 `claw_recover` 任务重建会话）。**Phase 2** 加了 `claw_llm.{c,h}`（官方 `llm_settings_t` + settings schema，NVS 命名空间 `claw_llm` / 记录 `cfg_llm`，Key 由 `SETTINGS_SECRET` 脱敏）和 `claw_console.{c,h}`（串口中文对话 + `/llm`、`/preset`、`/key`、`/set`、`/auth`、`/new`、`/stop`、`/status`、`/net`、`/netloop`、`/dns`、`/tls`、`/llmets`）和 `claw_llm_ets.{c,h}`（ETS 通用页「AI 大模型设置」→ LLM 配置），见 `docs/esp_claw/05_phase2_agent_chat.md` |
 | `KNX_Smart_Panel_720.xml` `.h` `.knxprod` | ETS 产品数据库（OpenKNXproducer 输入 / 生成物） |
 | `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
 | `resources/` | `fs/`（字库 + 提示音 + `weather/*.json` 天气动画，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
@@ -90,7 +90,9 @@
    → `haptic_init()`（读 NVS 的振动开关/强度/效果/电机，把 DRV2605 挂到编解码器的 I2C 总线并配置，起内部 RAM 的 2 KB `haptic_nvs` 任务）
    → `mp3_player_start()`（挂 SD 卡探测、起 `mp3_player` 任务，PSRAM 栈）
 10. 等首帧渲染后打开背光（80%）→ `claw_adapter_create()`（建目录、Lua 运行时、hw registry、读 NVS 里的 LLM 配置）
-    → `claw_adapter_register_callback()` → `claw_console_start()`（串口中文对话控制台，打印
+    → `claw_adapter_register_callback()` → `claw_adapter_llm_apply_ets()`（把 ETS「通用」页的
+    `AI model setting` 参数落到 LLM 配置并写 NVS；设备没被 ETS 编程时跳过）→ `claw_adapter_llm_ets_selftest()`
+    （用假的 ETS 参数镜像校一遍映射，不写 NVS）→ `claw_console_start()`（串口中文对话控制台，打印
     `[claw] 串口对话已就绪`）→ `claw_selftest` 任务（start → 建会话 → 未配置 LLM 时 submit 探测、配置了就跳过
     → 销毁重建会话 → stop → 再 start，成功打 `claw selftest PASSED`；失败只打警告，KNX/UI/音频不受影响）
     → `ota_service_confirm_boot()`（确认 A/B 升级后的新镜像，普通启动是空操作，见第 12 节），
@@ -254,7 +256,7 @@
 
 ## 5. KNX
 
-* 栈：OpenKNX/knx V2.4.0（`Bau07B0`，TP1）+ OpenKNX/tpuart 1.1.0，掩码版本 0x07B0（`MV-07B0`），应用号 44292（`M-00FA_A-AD04-05-0000`，`ApplicationVersion` 5，`ReplacesVersions="1 2 3 4"`）。
+* 栈：OpenKNX/knx V2.4.0（`Bau07B0`，TP1）+ OpenKNX/tpuart 1.1.0，掩码版本 0x07B0（`MV-07B0`），应用号 44292（`M-00FA_A-AD04-07-0000`，`ApplicationVersion` 7，`ReplacesVersions="1 2 3 4 5 6"`）。
 * EEPROM 仿真：`CONFIG_KNX_EEPROM_PATH="/littlefs/knx_eeprom.bin"`，32 KB，镜像常驻 PSRAM；
   读写由内部 RAM 栈的临时任务 `knx_flash` 按 4 KB 分块执行（原因见第 7 节）。
 * 编程模式：界面按钮或 GPIO49 按钮翻转 `progMode`；LED 由界面自绘。`SAVE`（GPIO52）拉低时
@@ -262,6 +264,12 @@
 * 参数访问：`knx_param_read()` / `knx_param_data()` 读 ETS 参数段；未编程时使用 `knx_app` 的 XML 默认参数镜像。
 * ETS 产品库：修改 `KNX_Smart_Panel_720.xml`（及 `Baggages/`）后运行 `.\build.ps1`，自动递增
   `ApplicationVersion`、更新 `ReplacesVersions`、重签名并重新生成 `.knxprod` / `.h` / 设备模型。
+* ETS「通用」页的 **AI 大模型设置**（`AI model setting`）：`LLM_service_provider`（在 13408，
+  0 DeepSeek、1 通义千问 DashScope、2 月之暗面 Kimi、3 智谱 GLM、4 硅基流动、5 百度文心千帆、
+  6 讯飞星火、7 腾讯混元、8 自定义）、`LLM_api_key`（13416，128 B）、`LLM_model_name`（13544，64 B）、
+  `LLM_base_url`（13608，128 B）。四个参数在参数段尾部空区，**不移动任何已有参数地址**。开机由
+  `claw_adapter_llm_apply_ets()` 落到 `claw_llm` 的 NVS 配置并 link 到 agent（空 Key 不覆盖已存的 Key），
+  串口 `/llmets` 可查看 ETS 下发的值，详见 `docs/esp_claw/05_phase2_agent_chat.md` §3.2。
 
 ## 6. Wi-Fi / 蓝牙（ESP32-PICO-D4 协处理器）
 
@@ -709,8 +717,13 @@ I (29150) sd_card: SD card mounted at /sdcard: "SD32G   " 29784 MB (29700 MB fre
 /key sk-xxxx...         # 存 NVS（命名空间 claw_llm / 记录 cfg_llm）并立刻生效，日志只显示 sk-***cdef
 /auth bearer            # DeepSeek 这类服务商要 Bearer 认证，留空则请求不带认证头
 你好，请用一句话介绍你自己
+/llmets [apply]         # 看 ETS 通用页「AI 大模型设置」的参数（apply = 立刻按它更新）
 /status  /new  /stop  /llm  /net [host]  /netloop [host] [n]  /dns [ip]  /tls [host]  /help
 ```
+
+用 ETS 配 LLM 就不用敲上面三条命令：在 ETS 工程的「通用」页选 **AI 大模型服务商**、填 **AI 大模型 API Key**
+（可选模型名 / 接口地址）→ 下载参数到设备，重启后开机日志会打
+`claw LLM from ETS parameters: provider=0 (DeepSeek) key=sk-***32ce model=deepseek-chat url=https://api.deepseek.com/v1`。
 
 * Key 用官方 `SETTINGS_SECRET` 脱敏：`/llm` 里是 `"********"`，日志里是 `sk-***cdef`，源码里没有 Key。
 * 网络要看的时候：开机日志里 `wifi_hosted: DNS: main 223.5.5.5, backup 114.114.114.114, fallback

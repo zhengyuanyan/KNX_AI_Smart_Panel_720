@@ -27,6 +27,9 @@ bool claw_llm_configured(void);
  * "llm_api_key"). The draft is not persisted until claw_llm_save(). */
 esp_err_t claw_llm_set_field(const char *field, const char *value);
 
+/* Reads one field of the draft configuration into `buf`. */
+esp_err_t claw_llm_get_field(const char *field, char *buf, size_t size);
+
 /* Validates and writes the draft to NVS. `message` receives the validator text
  * (borrowed, may be NULL). */
 esp_err_t claw_llm_save(const char **message);

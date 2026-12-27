@@ -17,7 +17,7 @@
 
 #define MAIN_FirmwareName "KNX_Smart_Panel_720"
 #define MAIN_ApplicationNumber 44292
-#define MAIN_ApplicationVersion 6
+#define MAIN_ApplicationVersion 7
 #define MAIN_ApplicationEncoding iso-8859-15
 #define MAIN_ParameterSize 14336
 #define MAIN_MaxKoNumber 1997
@@ -445,6 +445,13 @@
 #define Object_datatype_of_display_PM2_5_2  13368      // 4 Bits, Bit 7-4
 #define     Object_datatype_of_display_PM2_5_2Mask 0xF0
 #define     Object_datatype_of_display_PM2_5_2Shift 4
+#define LLM_service_provider                13408      // 8 Bits, Bit 7-0
+#define LLM_api_key                         13416      // char*, 128 Byte
+#define     LLM_api_keyLength 128
+#define LLM_model_name                      13544      // char*, 64 Byte
+#define     LLM_model_nameLength 64
+#define LLM_base_url                        13608      // char*, 128 Byte
+#define     LLM_base_urlLength 128
 
 // Send request delay between status objects
 
@@ -919,6 +926,17 @@
 #define ParamObject_datatype_of_display_wind_speed_2 ((knx.paramByte(Object_datatype_of_display_wind_speed_2) & Object_datatype_of_display_wind_speed_2Mask) >> Object_datatype_of_display_wind_speed_2Shift)
 // Object datatype of display PM2.5
 #define ParamObject_datatype_of_display_PM2_5_2  ((knx.paramByte(Object_datatype_of_display_PM2_5_2) & Object_datatype_of_display_PM2_5_2Mask) >> Object_datatype_of_display_PM2_5_2Shift)
+// AI model service provider
+#define ParamLLM_service_provider                (knx.paramByte(LLM_service_provider))
+// AI model API Key
+#define ParamLLM_api_key                         (knx.paramData(LLM_api_key))
+#define ParamLLM_api_keyStr                      (knx.paramString(LLM_api_key, LLM_api_keyLength))
+// AI model name (empty = provider default)
+#define ParamLLM_model_name                      (knx.paramData(LLM_model_name))
+#define ParamLLM_model_nameStr                   (knx.paramString(LLM_model_name, LLM_model_nameLength))
+// AI model API base URL (empty = provider default)
+#define ParamLLM_base_url                        (knx.paramData(LLM_base_url))
+#define ParamLLM_base_urlStr                     (knx.paramString(LLM_base_url, LLM_base_urlLength))
 
 // Communication objects with single occurrence
 

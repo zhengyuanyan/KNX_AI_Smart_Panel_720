@@ -11,7 +11,8 @@
 | 文件 | 内容 |
 |---|---|
 | `components/claw_adapter/claw_llm.{c,h}` | LLM 端点配置：官方 `llm_settings_t`（`agent_host/include/llm_settings.h`）+ 官方 settings schema（`settings_schema.h`，NVS 命名空间 `claw_llm`、记录键 `cfg_llm`）；字段校验、`SETTINGS_SECRET` 脱敏、`llm_settings_to_api_config()` 转 `claw_agent_api_config_t` |
-| `components/claw_adapter/claw_console.{c,h}` | 串口对话控制台（USB Serial/JTAG，UTF-8 透传）：中文输入 → `claw_adapter_submit()`；把 `claw_event_t` 渲染成 `AI> …`（含流式增量）、`[工具]`、`[错误]` 等；`/llm`、`/preset`、`/key`、`/set`、`/auth`、`/new`、`/stop`、`/status`、`/net`、`/tls`、`/help` |
+| `components/claw_adapter/claw_console.{c,h}` | 串口对话控制台（USB Serial/JTAG，UTF-8 透传）：中文输入 → `claw_adapter_submit()`；把 `claw_event_t` 渲染成 `AI> …`（含流式增量）、`[工具]`、`[错误]` 等；`/llm`、`/preset`、`/key`、`/set`、`/auth`、`/new`、`/stop`、`/status`、`/net`、`/tls`、`/llmets`、`/help` |
+| `components/claw_adapter/claw_llm_ets.{c,h}` | ETS 参数 → LLM 配置的映射（§3.2）：通用页「AI 大模型设置」的 4 个参数（服务商 / API Key / 模型 / 地址）→ `llm_settings_t` 字段，含 provider 表与开机自检 |
 | `components/claw_adapter/claw_adapter.c` | `claw_adapter_start()` 在 `claw_agent_init()` 之后、`claw_agent_start()` 之前调官方 `claw_agent_link_api(&api, CLAW_AGENT_API_PURPOSE_ROOT_AGENT, true)`（和官方 `edge_agent/app_runtime.c` 顺序一致）；`claw_adapter_llm_set/apply/ready/summary/json/missing`；`host_cfg.emit_output_deltas = true`（OUTPUT_DELTA 流式）；会话读写加互斥锁；断流恢复任务（内部 RAM 栈，`claw_recover`）；`claw_adapter_session_restart()` |
 | `components/claw_adapter/claw_event.c` | 新事件 `CLAW_EVENT_TEXT_DELTA`（OUTPUT_DELTA → `data.text_delta.text`）；`CLOSED` 除了上报 `CLAW_EVENT_DISCONNECTED` 还会唤醒恢复任务重建会话 |
 | `main/app_main.c` | 事件回调转发给 `claw_console_on_event()`（`TEXT_DELTA` 只渲染不写日志）；启动 `claw_console_start()`；自检里「配置了 LLM 就不再 `submit("你好")` 探测」（避免每次开机烧 token） |
@@ -25,6 +26,7 @@
 | `/llm <backend> <url> <model>` | 一次性设置后端 / 地址 / 模型 |
 | `/preset deepseek\|dashscope\|openai\|moonshot` | 填服务商的后端 / 地址 / 模型（不含 Key） |
 | `/key <api-key>` | 存 NVS 并立刻 link（日志/回显只显示 `sk-***cdef` 这种脱敏形式） |
+| `/llmets [apply]` | 看 ETS 通用页「AI 大模型设置」的参数（Key 脱敏）；带 `apply` 时立刻按 ETS 参数更新 NVS 并 link |
 | `/auth <bearer\|api-key\|none>`、`/set <字段> <值>` | 其它 `llm_settings` 字段（`timeout`、`max_tokens`、`reasoning` …） |
 | `/new` / `/stop` | 新建会话 / 打断当前回答（`agent_host_session_interrupt`） |
 | `/status` | agent / session / LLM / Wi-Fi / 丢弃事件 / 控制台栈剩余 / 内部 RAM & PSRAM |
@@ -116,21 +118,65 @@ NVS 里还是占位 Key `sk-test-…`），`weather updated … (ok)` 同时正�
 `heap_caps_malloc_extmem_enable` 关闭版固件对照，同样 2/6 次 panic，所以与本次 DNS 修改无关；
 现象和 Phase 1 修过的 `ppa_transaction_done_cb` panic 是同一族。下一步单独查。
 
-### 未完成的那一步：真实中文对话（卡在 Key）
+### 3.2 ETS 通用页「AI 大模型设置」（2026-12-28）
 
-- **网络**：已修（§3.1）。DNS 两条链路都通，请求能完整走到 DeepSeek 并对占位 Key 返回 401。
-- **API Key**：目前 NVS 里只有测试用的假 Key（`sk-test-…`，用来验证存储/脱敏/link），没有真实 Key。
-- 顺带：DeepSeek 需要 `Authorization: Bearer`，配置里 `auth` 留空时不带认证头（日志 `auth=-`），
-  所以除了 Key 还要 `/auth bearer`（或 `/set auth bearer`）。
+安装商不连串口也能配 LLM：`KNX_Smart_Panel_720.xml` 的「通用（General）」页最后一个参数块
+`AI model setting` / **AI 大模型设置**，跟着 ETS 下载写进设备的参数段。
 
-所以「完成一次完整中文对话」只差真 Key：
+| ETS 参数（`knxprod.h` 宏名） | 地址 | 长度 | 说明 |
+|---|---|---|---|
+| `LLM_service_provider` | 13408 | 1 B | 枚举 `G_LLMService`：0 DeepSeek、1 通义千问 (DashScope)、2 月之暗面 Kimi、3 智谱 GLM、4 硅基流动 SiliconFlow、5 百度文心 (千帆)、6 讯飞星火、7 腾讯混元、8 自定义 |
+| `LLM_api_key` | 13416 | 128 B | API Key（默认空 = 保留设备里已存的 Key） |
+| `LLM_model_name` | 13544 | 64 B | 模型名（空 = 该服务商的默认模型） |
+| `LLM_base_url` | 13608 | 128 B | 接口地址（空 = 该服务商的默认地址） |
+
+- 四个参数放在 14336 B 参数段的尾部空区（13406 之后），**已有参数的地址一个都没动**，老工程重新
+  导入后原有参数值不受影响；XML 版本 6 → 7（`AD04-07-0000`，`ReplacesVersions` 带上 6）。
+- 参数文本有 zh-CN 翻译（ETS 里显示中文），英文是默认语言。
+
+固件侧 `components/claw_adapter/claw_llm_ets.c`：
+
+- 读参数走 `knxprod.h` 的 `knx.paramByte()/knx.paramString()`（未编程时读 XML 默认镜像）。
+- 服务商 → `llm_backend_type=openai_compatible`、`llm_auth_type=bearer`、`llm_base_url`、`llm_model`
+  的默认值；文本参数非空时覆盖默认值；**API Key 非空时才写 `llm_api_key`**（空 Key 不会把设备里
+  已存的 Key 抹掉）。写进官方 `llm_settings_t` 记录 → `claw_llm_save()` → NVS `claw_llm/cfg_llm`，
+  日志只有 `key=sk-***32ce` 这种脱敏摘要；值没变时既不写 NVS 也不 link。
+- `app_main()` 在 `claw_adapter_create()` 之后调 `claw_adapter_llm_apply_ets()`；设备没被 ETS 编程
+  （`knx_app_param_is_ets() == false`）时直接跳过，继续用 NVS 里存的配置。
+- 开机自检 `claw_llm_ets_selftest()` 用 `knx_param_set_override()` 造一份假 ETS 参数镜像（服务商 1
+  + Key + `qwen-max`；再服务商 8 + 自定义地址 + 空 Key 保留旧 Key），校验映射结果后恢复，不写 NVS。
+
+实测（COM6，2026-12-28，当前设备未编程所以走跳过分支）：
+
+```
+I (13630) claw_llm: LLM config loaded (configured)
+I (13630) claw_llm_ets: no ETS parameters (device not programmed), LLM endpoint keeps the stored value
+I (13633) claw_llm_ets: ETS LLM parameter self-test PASSED (providers=9)
+I (13633) app_main: claw ETS LLM parameter self-test PASSED
+you> /llmets
+设备还没有 ETS 下载的参数，现在用 NVS 里的 LLM 配置（/llm 查看）
+```
+
+> API Key 在 ETS 工程文件和 KNX 参数段里是明文（KNX 没有密码型参数），面板侧只在日志里脱敏；
+> 公共工程里不要填真实 Key。
+
+### 3.3 真实中文对话（DeepSeek）
+
 ```
 /preset deepseek
-/key sk-<真实 key>
+/key sk-***                ← 用户提供的 DeepSeek Key，只写进设备 NVS，不进仓库
 /auth bearer
 你好，请用一句话介绍你自己
 ```
-（DashScope 用 `/preset dashscope`，OpenAI 用 `/preset openai`，Moonshot 用 `/preset moonshot`；其它服务商用 `/llm <backend> <url> <model>` + `/key`。）
+
+串口结果（`AI>` 是 `CLAW_EVENT_TEXT`，同一段文本也进了 `claw event type=1 …` 日志）：
+
+```
+you> I (19409) claw_core::agent::manager::create: Agent agent-25 (conversation) created
+AI> 你好！我是 ESP-Claw，一个运行在你的 ESP32 设备上的智能助手，可以帮你解答问题、操作设备和完成各种任务。
+```
+
+PDF §14 Phase 2 的验收项「通过串口或 UI 可以完成一次完整中文对话」达成。
 
 ## 4. 遗留 / 下一步
 

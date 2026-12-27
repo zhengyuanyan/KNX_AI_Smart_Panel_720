@@ -125,6 +125,23 @@ esp_err_t claw_llm_set_field(const char *field, const char *value)
     return ESP_OK;
 }
 
+esp_err_t claw_llm_get_field(const char *field, char *buf, size_t size)
+{
+    if (s_settings == NULL || field == NULL || buf == NULL || size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const settings_field_t *f = settings_schema_find(&llm_settings_schema, field);
+    if (f == NULL) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    const char *value = (const char *)s_settings + f->offset;
+    if (strlen(value) >= size) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    strcpy(buf, value);
+    return ESP_OK;
+}
+
 esp_err_t claw_llm_save(const char **message)
 {
     if (message != NULL) {

@@ -358,6 +358,19 @@ void app_main(void)
         s_claw = NULL;
     } else {
         claw_adapter_register_callback(s_claw, claw_event_log_cb, NULL);
+        /* LLM endpoint of the ETS parameters (General page, "AI model setting"):
+         * an installer can pick the provider and type the API key in ETS. The
+         * stored NVS record is used while the device has no ETS download. */
+        char ets_summary[192];
+        if (claw_adapter_llm_apply_ets(s_claw) == ESP_OK) {
+            claw_adapter_llm_ets_summary(ets_summary, sizeof(ets_summary));
+            ESP_LOGI(TAG, "claw LLM from ETS parameters: %s", ets_summary);
+        }
+        if (claw_adapter_llm_ets_selftest()) {
+            ESP_LOGI(TAG, "claw ETS LLM parameter self-test PASSED");
+        } else {
+            ESP_LOGW(TAG, "claw ETS LLM parameter self-test FAILED");
+        }
         if (claw_console_start(s_claw) != ESP_OK) {
             ESP_LOGW(TAG, "claw console not started");
         }

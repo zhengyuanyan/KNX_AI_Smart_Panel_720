@@ -78,6 +78,18 @@ esp_err_t claw_adapter_llm_summary(const claw_adapter_t *adapter, char *buf, siz
 /* JSON of every LLM field; with `secrets` false the API key is masked. */
 esp_err_t claw_adapter_llm_json(const claw_adapter_t *adapter, bool secrets, char *buf, size_t size);
 
+/* Applies the LLM endpoint configured in ETS (General page, "AI model
+ * setting") to the LLM record and links it to a running agent. Only the fields
+ * the ETS parameters fill are written; an empty API key keeps the stored key.
+ * Returns ESP_ERR_INVALID_STATE while the device has no ETS download. */
+esp_err_t claw_adapter_llm_apply_ets(claw_adapter_t *adapter);
+/* Masked description of what the ETS LLM parameters hold, safe for logs. */
+esp_err_t claw_adapter_llm_ets_summary(char *buf, size_t size);
+/* Boot self-test of the ETS parameter -> LLM field mapping (no NVS write). */
+bool claw_adapter_llm_ets_selftest(void);
+/* True when the KNX parameters come from an ETS download. */
+bool claw_adapter_ets_present(void);
+
 #ifdef __cplusplus
 }
 #endif
