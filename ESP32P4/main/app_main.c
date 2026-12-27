@@ -28,8 +28,69 @@
 #include "haptic.h"
 #include "panel_log.h"
 #include "ota_service.h"
+#include "claw_adapter.h"
 
 static const char *TAG = "app_main";
+
+/* ESP-Claw adapter (docs/esp_claw/). Phase 1 = Agent Host lifecycle only: no
+ * LLM is bound yet, so a submitted message is expected to be refused by the
+ * unbound agent. Nothing here may break KNX control or the UI. */
+static claw_adapter_t *s_claw;
+static volatile uint32_t s_claw_events;
+
+static void claw_event_log_cb(const claw_event_t *evt, void *user_data)
+{
+    (void)user_data;
+    s_claw_events++;
+    ESP_LOGI(TAG, "claw event type=%d session=%u turn=%u req=%u err=%d text=%s", (int)evt->type,
+             (unsigned)evt->session_id, (unsigned)evt->turn_id, (unsigned)evt->request_id, evt->error_code,
+             evt->text != NULL ? evt->text : "-");
+}
+
+/* Boot self-test of the Phase 1 acceptance criteria: agent initializes, session
+ * is created, and the whole agent can be stopped and started again. */
+static void claw_selftest_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    ESP_LOGI(TAG, "claw selftest: start");
+    esp_err_t err = claw_adapter_start(s_claw);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "claw selftest FAIL: start: %s", esp_err_to_name(err));
+        vTaskDelete(NULL);
+        return;
+    }
+    uint32_t first = claw_adapter_session_id(s_claw);
+    ESP_LOGI(TAG, "claw selftest: started, session %u, events %u", (unsigned)first, (unsigned)s_claw_events);
+
+    /* Unbound agent: submitting is expected to fail - only log what the official
+     * ABI answers, it proves the call path is wired. */
+    err = claw_adapter_submit(s_claw, "你好");
+    ESP_LOGI(TAG, "claw selftest: submit (no LLM bound) -> %s", esp_err_to_name(err));
+
+    /* session destroy + create */
+    err = claw_adapter_session_create(s_claw);
+    uint32_t second = claw_adapter_session_id(s_claw);
+    ESP_LOGI(TAG, "claw selftest: session re-create -> %s (id %u)", esp_err_to_name(err), (unsigned)second);
+
+    /* agent stop + start again */
+    err = claw_adapter_stop(s_claw);
+    ESP_LOGI(TAG, "claw selftest: stop -> %s, started=%d", esp_err_to_name(err), (int)claw_adapter_is_started(s_claw));
+    vTaskDelay(pdMS_TO_TICKS(300));
+    err = claw_adapter_start(s_claw);
+    uint32_t third = claw_adapter_session_id(s_claw);
+    ESP_LOGI(TAG, "claw selftest: restart -> %s (session %u, started=%d)", esp_err_to_name(err), (unsigned)third,
+             (int)claw_adapter_is_started(s_claw));
+
+    if (err == ESP_OK && third != 0) {
+        ESP_LOGI(TAG, "claw selftest PASSED: agent lifecycle ok (sessions %u -> %u -> %u), events %u, dropped %u",
+                 (unsigned)first, (unsigned)second, (unsigned)third, (unsigned)s_claw_events,
+                 (unsigned)claw_adapter_dropped_events(s_claw));
+    } else {
+        ESP_LOGE(TAG, "claw selftest FAIL: restart: %s", esp_err_to_name(err));
+    }
+    vTaskDelete(NULL);
+}
 
 /* The Wi-Fi and Bluetooth switches are stored in NVS, so after a reboot or
  * power cycle the panel comes back in the state it was left in: Wi-Fi
@@ -97,8 +158,43 @@ static void apply_timezone(void)
 
 void ui_task_list_prewarm(void); /* gui/ui_pages/ui_task_list.h */
 
+/* Execution from PSRAM (CONFIG_SPIRAM_XIP_FROM_PSRAM, which ESP-Claw needs) makes
+ * the internal heap hand out the 18 KB "startup stack" region the bootloader
+ * leaves behind (0x4FFBAFC0..0x4FFBFBB0, the L2MEM the ROM used as its stack)
+ * before any other internal RAM, because SOC_MEMORY_TYPE_L2MEM matches
+ * MALLOC_CAP_INTERNAL at the highest priority. Every panic seen with the option
+ * on read an object that the heap had placed there (esp_timer handles, PPA
+ * transactions: MEPC in the code, MTVAL = object + 4). Holding the region from
+ * the first line of app_main keeps those objects in the 298 KB RETENT_RAM heap
+ * instead: 22 of 22 boots were clean, 3 of 9 panicked without it. */
+#define BOOT_STACK_REGION_START 0x4FFBAFC0U
+#define BOOT_STACK_REGION_END   0x4FFBFBB0U
+#define BOOT_STACK_BLOCK_SIZE   512
+
+static void boot_stack_region_reserve(void)
+{
+    static void *reserved[64];
+    size_t count = 0;
+    while (count < (sizeof(reserved) / sizeof(reserved[0]))) {
+        void *block = heap_caps_malloc(BOOT_STACK_BLOCK_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (block == NULL) {
+            break;
+        }
+        if ((uintptr_t)block < BOOT_STACK_REGION_START || (uintptr_t)block >= BOOT_STACK_REGION_END) {
+            heap_caps_free(block);
+            break;
+        }
+        memset(block, 0, BOOT_STACK_BLOCK_SIZE);
+        reserved[count++] = block;
+    }
+    ESP_LOGI(TAG, "reserved %u x %u B of the bootloader stack region (internal %u B free)",
+             (unsigned)count, (unsigned)BOOT_STACK_BLOCK_SIZE,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+}
+
 void app_main(void)
 {
+    boot_stack_region_reserve();
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -216,6 +312,20 @@ void app_main(void)
     // Give the LVGL task time to render the first frame before turning on the panel backlight.
     vTaskDelay(pdMS_TO_TICKS(100));
     ui_core_backlight_set(80);
+
+    /* ESP-Claw AI agent (Phase 1): create the adapter and run its lifecycle
+     * self-test in the background. A failure only disables the AI feature -
+     * KNX control, the UI and the audio path are untouched. */
+    err = claw_adapter_create(&s_claw);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "ESP-Claw adapter not created: %s (AI disabled, panel keeps working)", esp_err_to_name(err));
+        s_claw = NULL;
+    } else {
+        claw_adapter_register_callback(s_claw, claw_event_log_cb, NULL);
+        if (xTaskCreate(claw_selftest_task, "claw_selftest", 6144, NULL, 3, NULL) != pdPASS) {
+            ESP_LOGW(TAG, "claw selftest task not started");
+        }
+    }
 
     /* A/B OTA: the image that was just installed over OTA boots in "pending
      * verify"; confirm it now that the UI is up (a no-op on a normal boot). If a

@@ -1,4 +1,58 @@
 dependencies:
+  agent-framework:
+    dependencies:
+    - name: claw_lua_runtime
+      path: ../components/runtime/claw_lua_runtime
+      rules:
+      - if: target != linux
+    source:
+      path: components/esp_claw/agent-framework
+      type: local
+    version: '*'
+  agent_host:
+    dependencies:
+    - name: agent-framework
+      path: ../../../agent-framework
+    - name: claw_utils
+      path: ../../foundation/claw_utils
+    - name: settings
+      path: ../../foundation/settings
+    source:
+      path: components/esp_claw/components/runtime/agent_host
+      type: local
+    version: '*'
+  claw_hw_registry:
+    dependencies: []
+    source:
+      path: components/esp_claw/components/foundation/claw_hw_registry
+      type: local
+    version: '*'
+  claw_lua_runtime:
+    dependencies:
+    - name: espressif/lua
+      require: public
+      version: ^5.5.1
+    - name: claw_utils
+      path: ../../foundation/claw_utils
+      require: public
+    - name: claw_hw_registry
+      path: ../../foundation/claw_hw_registry
+      require: public
+    - name: espressif/cjson
+      require: public
+      version: ^1.7.19
+    source:
+      path: components/esp_claw/components/runtime/claw_lua_runtime
+      type: local
+    version: '*'
+  claw_utils:
+    dependencies:
+    - name: espressif/cjson
+      version: ^1.7.19
+    source:
+      path: components/esp_claw/components/foundation/claw_utils
+      type: local
+    version: '*'
   espp/base_component:
     component_hash: e163cd04824bbe26db92d97702eaf43db56bc7b68673e9d66c57cb6e0fa5ad3b
     dependencies:
@@ -83,6 +137,16 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 1.6.0
+  espressif/cjson:
+    component_hash: e788323270d90738662d66fffa910bfe1fba019bba087f01557e70c40485b469
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.7.19~2
   espressif/cmake_utilities:
     component_hash: 351350613ceafba240b761b4ea991e0f231ac7a9f59a9ee901f751bddc0bb18f
     dependencies:
@@ -271,6 +335,16 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 1.2.0
+  espressif/lua:
+    component_hash: f75e767cefb57380576a1f136ec60b18999687f5c4213e967344706feda35928
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 5.5.1
   espressif/usb:
     component_hash: aea02ec226fdd661ab7fed4e760436e5409773f23a70a42127df97508040a379
     dependencies:
@@ -361,7 +435,18 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 9.6.1
+  settings:
+    dependencies:
+    - name: espressif/cjson
+      version: ^1.7.19
+    - name: claw_utils
+      path: ../claw_utils
+    source:
+      path: components/esp_claw/components/foundation/settings
+      type: local
+    version: '*'
 direct_dependencies:
+- agent_host
 - espp/drv2605
 - espressif/esp_audio_codec
 - espressif/esp_audio_simple_player
@@ -370,6 +455,6 @@ direct_dependencies:
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: c8e19c80a396f6dfd95317d86a111481a952540b675d6762dd6d2a9d636636c4
+manifest_hash: f7453c0f3527db6c850e6d1b92eaa5b5219cfa62dd4faff5fe29767d509ecc8d
 target: esp32p4
 version: 3.0.0

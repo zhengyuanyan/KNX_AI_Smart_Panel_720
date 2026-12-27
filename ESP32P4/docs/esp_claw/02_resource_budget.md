@@ -33,6 +33,22 @@
 | 音频环形缓冲 | 64 KB，PSRAM | `audio_manager.c` |
 | audio_feed | 3 KB，PSRAM，优先级 6 | 同上 |
 
+### 1.3 Phase 1 之后（ESP-Claw vendored + `claw_adapter` + `CONFIG_SPIRAM_XIP_FROM_PSRAM=y`，2026-12-27 实测）
+
+| 资源 | 实测 | 说明 |
+|---|---|---|
+| 内部 SRAM 空闲（`heap: internal`，启动末尾） | **202,763 B**，最大连续块 **159,744 B** | 比 §1.2 少约 33 KB（XIP 相关的 PMP/MPU 结构、claw 队列/任务、`boot_stack_region_reserve()` 的 18 KB） |
+| 内部 SRAM 空闲（`heap after radios`） | **99,679 B**，最大连续块 **60,416 B** | **Phase 2 之前最紧的一版**，后续每加缓冲都要重新量 |
+| PSRAM 空闲 | **26.08 MB**（启动 26.27 MB） | XIP 把 `.text`+`.rodata`（3.2 MB + 0.9 MB）拷进 PSRAM，比 §1.2 少约 4 MB |
+| app 镜像 | **~4.2 MB**（含 2.64 MB 的 `libclaw_cabi.a`、Lua 5.5、cJSON） | ota_0 = 8 MB，余量 ~3.8 MB |
+| `claw_evt` 任务 | 6 KB，**PSRAM**，优先级 4 | `claw_event.c`，只做事件出队 + 回调 |
+| 事件队列 | 16 项 × 512 B 文本，**PSRAM** | 满时丢最旧一条并计数（`claw_adapter_dropped_events()`） |
+| `claw_selftest` 任务 | 6 KB，内部 RAM，优先级 3，只开机跑一次 | `main/app_main.c`（Phase 1 验收用，Phase 2 之后可去掉） |
+| Agent Host 限额 | sessions 2 / streams 2 / pending 4 / output 8 KB / `emit_output_deltas=false` | `claw_adapter.c`，为 PDF §12 的内存上限保守取值 |
+| 目录 | `/littlefs/claw/{agent,data,skills,results,tmp}` | 内部 8 MB littlefs 分区上，启动时 `mkdir -p` |
+| XIP 的代价与坑 | `CONFIG_SPIRAM_XIP_FROM_PSRAM=y` **必须开** | ESP-Claw 的 Rust/Lua 线程栈在 PSRAM 里又要读写 littlefs/NVS，PSRAM 栈任务碰主 flash 就会 `assert(esp_task_stack_is_sane_cache_disabled())`（XIP=n 时实测在 `claw_adapter_start` 里直接断言）；**开 XIP 后内部堆会优先分 `0x4FFBAFC0..0x4FFBFBB0`（bootloader 栈区），所有开机 panic 的 `MTVAL` 都在这个区间**，因此 `app_main` 第一句 `boot_stack_region_reserve()` 把它占住（-18 KB 内部 RAM）：占住后 22/22 次开机 0 panic，不占时 9 次开机 3 次 panic |
+| 回归（22 次开机 + 单次 75 s 抓串口） | `claw selftest PASSED`（每次）、PPA 刷屏、ES8389、MP3、SD 8 MHz、KNX/DPT/device_model 自检、天气 HTTPS、Wi-Fi 全部正常，无 panic/assert | ✅（屏是否闪蓝需肉眼确认，见 README 第 7 节） |
+
 ## 2. 新增资源预算（初值 → 待实测校准）
 
 ### 2.1 内部 SRAM

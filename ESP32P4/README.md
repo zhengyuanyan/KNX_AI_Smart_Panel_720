@@ -67,6 +67,8 @@
 | `components/system_service` | `sys_storage.c`：挂载内部 `littlefs` 分区到 `/littlefs` |
 | `components/ota_service` | 固件升级（见第 12 节）：`ota_service_check_file()` 校验 SD 卡上的 `.bin`（镜像 magic、芯片 id、app 描述符的项目名：面板 `knx_smart_panel_720` / 协处理器 `eh_cp_wifi_bt_audio`，并回读文件内的版本号），`ota_service_start()` 起内部 RAM 栈的 `ota` 任务写固件（面板走 `esp_ota_begin/write/end` + `esp_ota_set_boot_partition`，协处理器走 ESP-Hosted 的 `esp_hosted_cp_ota_begin/write/end/activate` RPC，按最大分片 `EH_HOST_CP_OTA_CHUNK_MAX` 传输），`ota_service_confirm_boot()` 在开机 UI 起来后 `esp_ota_mark_app_valid_cancel_rollback()` |
 | `components/board_fl7702ni` / `board_w25q128` | 屏 + 触摸驱动 / 外部 SPI flash 驱动（引脚均来自 Kconfig） |
+| `components/esp_claw` | 官方 `espressif/esp-claw` 的最小依赖集（vendored，`master @ 1402b2f8`，见 `components/esp_claw/VENDORED.md`）：`agent-framework`（含 `crates/claw-cabi` 的 P4 预编译 `libclaw_cabi.a`）、`components/runtime/{agent_host,claw_lua_runtime}`、`components/foundation/{claw_utils,settings,claw_hw_registry}`。`agent-framework` 的 CMake 用 `zstd` 解压预编译库并 `WHOLE_ARCHIVE` 链接；`claw-sys` 的 ABI guard（Newlib、IDF≥6.1、errno/O_* 取值）不得关闭 |
+| `components/claw_adapter` | PDF §5 的 C 接口（`claw_adapter_create/start/stop/destroy/session_create/submit/interrupt/register_callback`）+ 事件队列（`claw_event.c`：16 项 × 512 B 文本，PSRAM；`claw_evt` 任务 6 KB PSRAM 栈）、会话（`claw_session.c`，Ephemeral 持久化）、`claw_adapter.c`（目录 `/littlefs/claw/{agent,data,skills,results,tmp}`、host 限额、start/stop 可重入）。Phase 1 = 只有 Agent Host 生命周期与事件通道，LLM 还没绑（没有 API Key）
 | `KNX_Smart_Panel_720.xml` `.h` `.knxprod` | ETS 产品数据库（OpenKNXproducer 输入 / 生成物） |
 | `Baggages/`、`build.ps1`、`pack_baggages.ps1` | ETS 图标/预览图资源，以及 XML → `.knxprod`/`.h`/设备模型的构建脚本 |
 | `resources/` | `fs/`（字库 + 提示音 + `weather/*.json` 天气动画，见 `resources/fs/README.txt`）与生成的 `littlefs.bin` |
@@ -76,7 +78,7 @@
 
 ## 3. 启动流程（`app_main`）
 
-1. `nvs_flash_init()` → `panel_log_init()`（装 `esp_log_set_vprintf` 钩子：串口日志开、本地日志关，见第 10 节）→ 打印 PSRAM 容量
+1. `boot_stack_region_reserve()`（先占住 bootloader 留下的 18 KB 栈区，见第 7 节 XIP 说明）→ `nvs_flash_init()` → `panel_log_init()`（装 `esp_log_set_vprintf` 钩子：串口日志开、本地日志关，见第 10 节）→ 打印 PSRAM 容量
 2. `sys_storage_init()` 挂载内部 littlefs（`/littlefs`）→ `font_storage_init()` 同步/校验 W25Q128 字库
 3. `board_fl7702ni_init()`（MIPI-DSI + 背光）→ `board_touch_init()`（FT6336U）
 4. `knx_service_init()`（建 EEPROM 镜像、加载 `/littlefs/knx_eeprom.bin`）→ `device_model_load_xml()`
@@ -87,7 +89,9 @@
 9. `audio_manager_init()`（读 NVS 的静音 / 音乐音量 → ES8389 + PSRAM 缓冲，起内部 RAM 的 `audio_nvs` 任务）→ `touch_sound_init()`（读 NVS 开关/音量，起 `touch_sound` 任务）
    → `haptic_init()`（读 NVS 的振动开关/强度/效果/电机，把 DRV2605 挂到编解码器的 I2C 总线并配置，起内部 RAM 的 2 KB `haptic_nvs` 任务）
    → `mp3_player_start()`（挂 SD 卡探测、起 `mp3_player` 任务，PSRAM 栈）
-10. 等首帧渲染后打开背光（80%）→ `ota_service_confirm_boot()`（确认 A/B 升级后的新镜像，普通启动是空操作，见第 12 节），
+10. 等首帧渲染后打开背光（80%）→ `claw_adapter_create()` + `claw_adapter_register_callback()` + `claw_selftest`
+    任务（ESP-Claw Phase 1 自检：start → 建会话 → submit（未绑 LLM，预期被拒绝）→ 销毁重建会话 → stop → 再 start，
+    成功打 `claw selftest PASSED`；失败只打警告，KNX/UI/音频不受影响）→ `ota_service_confirm_boot()`（确认 A/B 升级后的新镜像，普通启动是空操作，见第 12 节），
     打印 `Phase 3 boot complete, fw=..., heap: internal ... / PSRAM ...`
 
 ## 4. 界面
@@ -427,6 +431,11 @@ PPA/2D-DMA 的结构体顶进 PSRAM 引起刷屏 panic，见下面「试过但�
 （加入 ES8389 + 蓝牙 A2DP PCM 缓冲 + MP3 解码器后，内部 RAM 比上一版少约 10 KB：
 MP3 解码器实例在内部 RAM，其余音频缓冲（转换、环形、PCM、曲目表）都在 PSRAM。）
 
+（**ESP-Claw Phase 1 之后**（`CONFIG_SPIRAM_XIP_FROM_PSRAM=y` + Newlib + `boot_stack_region_reserve()` 占掉
+18 KB bootloader 栈区）：`heap after radios` 内部 RAM **99,679 B 空闲（最大连续块 60,416 B）**、
+PSRAM 26.08 MB 空闲（XIP 用掉约 4 MB）；启动末尾 `heap: internal` 约 202 KB。这已经是 Phase 2（绑 LLM）之前
+最紧的一版，后续每加一个 claw 任务/缓冲都要重新量一次，见 `docs/esp_claw/02_resource_budget.md`。）
+
 （启用 ThorVG/Lottie 后内部 RAM 比之前少了约 37 KB：ThorVG 的静态数据 + LVGL 的 SW 绘制线程栈
 `CONFIG_LV_DRAW_THREAD_STACK_SIZE=32768` —— ThorVG 打开时 LVGL 要求该栈至少 32 KB。HTTPS 的
 TLS 会话还会临时占用约 50 KB 内部 RAM，请求结束即释放。）
@@ -511,10 +520,16 @@ flash cache 被关闭的窗口里跑，一读 PSRAM 就挂。所以 `CONFIG_SPIR
 | + draw buffer 48 行 | 57–68 ms（多次开机平均 ≈ 63） | 15.8 fps |
 | （对照）再开 `CONFIG_SPIRAM_XIP_FROM_PSRAM` | 55.9 ms | 17.9 fps |
 
-`CONFIG_SPIRAM_XIP_FROM_PSRAM`（把 .text/.rodata 拷到 PSRAM 里取指）**默认不开**：只多约 10 %
-（在 57–68 ms 的抖动范围内），却要多占 3.2 MB PSRAM，并把取指压到给 DSI 扫描供数的那条 PSRAM
-总线上（那条总线不够用就是屏闪蓝的成因）；另外开着它的 10 次开机里有 3 次 panic（`dma2d` 中断里读
-PSRAM 结构体 / tick hook 读内部 RAM 都报 Load access fault），关掉后 6 次开机全正常。
+`CONFIG_SPIRAM_XIP_FROM_PSRAM`（把 .text/.rodata 拷到 PSRAM 里取指）**现在是开的**：ESP-Claw 的
+Rust/Lua 线程栈在 PSRAM 里，又要读写 LittleFS / NVS，而 `spi_flash` 一旦由 PSRAM 栈的任务操作主 flash 就会
+断言（`spi_flash_disable_interrupts_caches_and_other_cpu` → `esp_task_stack_is_sane_cache_disabled()`），
+官方 `application/edge_agent` 同样打开它。只多约 10%（在 57–68 ms 的抖动范围内），代价是多占 3.2 MB PSRAM，
+并把取指压到给 DSI 扫描供数的那条 PSRAM 总线上（那条总线不够用就是屏闪蓝的成因，需肉眼确认）。
+**开着它时的开机 panic（`dma2d` 中断读 PPA 事务 / esp_timer 读定时器句柄，都报 Load access fault）已定位**：
+`CONFIG_SPIRAM_XIP_FROM_PSRAM` 下内部堆会优先分配 bootloader 留下的 18 KB 栈区
+（`0x4FFBAFC0..0x4FFBFBB0`，`SOC_MEMORY_TYPE_L2MEM` 在最高优先级匹配 `MALLOC_CAP_INTERNAL`），而崩溃时的
+`MTVAL` 全部落在这个区间内；`main/app_main.c` 的 `boot_stack_region_reserve()` 在 `app_main` 第一条语句就把
+这块区域占住（代价 18 KB 内部 RAM），之后 22/22 次开机 0 panic（对照：不占时 9 次开机 3 次 panic）。
 
 `UI_DRAW_BUF_LINES` 的取舍：每多 8 行 = 2 × 720 × 8 × 2 = 23 KB 内存，帧率约 +5 fps
 （24 行 35 fps / 288 KB 空闲；32 行 40 fps / 264 KB 空闲 —— 那条曲线是在 draw buffer 还放内部 SRAM 时测的）。

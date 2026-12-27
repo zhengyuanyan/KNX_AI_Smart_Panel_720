@@ -1,0 +1,20 @@
+idf_component_register(
+    SRCS
+        "claw_adapter.c"
+        "claw_session.c"
+        "claw_event.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "."
+    REQUIRES
+        agent_host
+        claw_lua_runtime
+        claw_utils
+        claw_hw_registry
+        esp_timer
+    PRIV_REQUIRES
+        freertos
+        heap
+        log
+)

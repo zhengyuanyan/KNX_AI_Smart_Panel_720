@@ -10,13 +10,20 @@ CONFIG_SPIRAM_SPEED_200M=y
 # screen: 128 KB/64 B -> 256 KB/128 B). Costs 128 KB of internal SRAM.
 CONFIG_CACHE_L2_CACHE_256KB=y
 CONFIG_CACHE_L2_CACHE_LINE_128B=y
-# Execution from PSRAM (CONFIG_SPIRAM_XIP_FROM_PSRAM) is deliberately left OFF:
-# it copies .text/.rodata (~3.2 MB) into PSRAM at boot and fetches the code
-# from there, which measured only ~10 % on the full screen frame (within the
-# run to run noise) while it puts the instruction fetch on the same PSRAM bus
-# that feeds the DSI scanout (that bus running dry is what made the panel
-# flash blue) - and 3 of 10 test boots panicked with it enabled, 0 of 6 without.
-CONFIG_SPIRAM_XIP_FROM_PSRAM=n
+# Execution from PSRAM (CONFIG_SPIRAM_XIP_FROM_PSRAM): turned ON by the ESP-Claw
+# integration. ESP-Claw's Rust/Lua threads run with their stacks in PSRAM and
+# read/write LittleFS + NVS, and spi_flash asserts
+# (spi_flash_disable_interrupts_caches_and_other_cpu -> esp_task_stack_is_sane_
+# cache_disabled()) as soon as a PSRAM-stack task touches the main flash - which
+# is why the official application/edge_agent also sets this. Cost: .text/.rodata
+# (3.2 MB) is copied to PSRAM at boot, ~4 MB less PSRAM heap and ~10 % slower
+# full screen repaint (see README "渲染性能").
+# With it on, the internal heap hands out the 18 KB bootloader-stack region
+# (0x4FFBAFC0..0x4FFBFBB0) first, and every panic seen with the option enabled
+# read an object that had landed there; app_main reserves that region at boot
+# (boot_stack_region_reserve() in main/app_main.c). 22 of 22 boots were clean
+# with the reservation, 3 of 9 panicked without it.
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 # A/B OTA (partitions.csv: ota_0 / ota_1 + otadata): an image written by the
 # OTA card of the settings sheet boots in "pending verify"; app_main calls
 # esp_ota_mark_app_valid_cancel_rollback() once the UI is up, otherwise the next
