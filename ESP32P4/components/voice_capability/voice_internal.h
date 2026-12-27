@@ -52,6 +52,9 @@ esp_err_t voice_afe_stop(void);
 bool voice_afe_running(void);
 /* Diagnostics / console hooks of the AFE layer. */
 esp_err_t voice_afe_capture_level(uint32_t ms, int32_t *rms_out);
+/* One-liner of the microphone level: current, decaying peak, noise floor and
+ * the wake word gate threshold (all dBFS). */
+void voice_afe_level_summary(char *buf, size_t size);
 esp_err_t voice_afe_record_utterance(uint32_t ms, int16_t **pcm_out, size_t *samples_out);
 /* Pauses the wake word / utterance capture (ASR, agent turn, TTS playback). */
 void voice_afe_set_paused(bool paused);

@@ -25,7 +25,13 @@ static const audio_codec_data_if_t *s_data_if;
 static esp_codec_dev_handle_t s_codec_dev;    /* DAC (OUT) */
 static esp_codec_dev_handle_t s_codec_dev_in; /* ADC (IN), voice capture */
 static bool s_voice_in_open;                  /* ADC / I2S RX are running */
-static float s_mic_gain_db = 12.0f;           /* PGA gain of both microphones */
+/* PGA gain of both microphones. 12 dB left "你好小智" at -59 dBFS (the ES8389
+ * ADC is quiet: room noise -69 dBFS, speech -59 dBFS), which is also right at
+ * the AFE VAD energy threshold (-60 dBFS) - the wake word was detected by
+ * WakeNet but the VAD never saw speech. 24 dB puts speech around -47 dBFS.
+ * The wake word gate is relative to the noise floor (voice_afe.c), so the
+ * higher gain does not turn room noise into wake words. */
+static float s_mic_gain_db = 24.0f;           /* PGA gain of both microphones */
 /* Who owns the codec right now: the music stream, the touch sound session or
  * the voice capture (Phase 4). Only one of them can be active. */
 typedef enum {

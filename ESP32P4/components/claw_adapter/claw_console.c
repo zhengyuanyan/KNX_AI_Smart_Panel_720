@@ -406,7 +406,7 @@ static void console_voice(char **save)
 {
     char *arg = strtok_r(NULL, " ", save);
     if (arg == NULL) {
-        char status[256];
+        char status[384];
         voice_capability_status(status, sizeof(status));
         console_printf("语音助手：%s\n", status);
         console_write("用法：/voice on|off，/voice set <字段> <值>（asr_url/asr_model/tts_url/tts_model/tts_voice/key），"

@@ -9,6 +9,7 @@
  * inside ESP-SR and the KNX tools. Only the free-form utterance needs the cloud
  * ASR. The audio peripherals stay with audio_manager; this file only reads the
  * 16 kHz stereo capture frames. */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,7 +46,15 @@ static const char *TAG = "voice_afe";
 #define VOICE_VAD_SILENCE_MS  800 /* silence that ends an utterance */
 #define VOICE_AWAKE_MAX_MS    9000 /* give up when nothing is said */
 #define VOICE_MIN_UTT_MS      300 /* shorter noise blips are dropped */
-#define VOICE_WAKE_MIN_DBFS   (-45.0f) /* quieter "wake word" hits are noise */
+/* Wake word energy gate. WakeNet also fires on the noise floor (the log has
+ * detections at -69 dBFS = pure room noise), so a detection is only accepted
+ * when the microphone peak of the last ~0.5 s is clearly above the noise floor.
+ * The first version used an absolute -45 dBFS threshold on the AFE
+ * data_volume: that rejected real "你好小智" utterances too (measured -58.9 dBFS
+ * at 12 dB PGA gain - the ES8389 ADC is just quiet), so the gate is relative to
+ * the tracked noise floor now. */
+#define VOICE_WAKE_SNR_FACTOR 4.0f /* peak must exceed the noise floor by 6 dB */
+#define VOICE_WAKE_MIN_MS     120.0f /* absolute floor: rms 11 counts (-63 dBFS) */
 
 /* Local fixed commands: recognised by MultiNet without any network (PDF 9:
  * "本地唤醒和固定命令不依赖云端"). A command is mapped to a KNX tool call on
@@ -98,7 +107,13 @@ static volatile bool s_paused;
 static volatile bool s_codec_released; /* music owns the codec right now */
 static volatile bool s_in_read;        /* the task is inside a capture read */
 static volatile bool s_awake; /* woken: capture the utterance / local command */
-static volatile int32_t s_mic_rms;
+static volatile int32_t s_mic_rms; /* rms of the left mic of the last chunk (counts) */
+/* Microphone level tracking for the wake word gate: mean square of the left
+ * mic of the last chunk (counts^2), a decaying peak and a slowly rising noise
+ * floor. Updated once per feed chunk (64 ms). */
+static volatile float s_mic_ms;
+static float s_mic_peak_ms;
+static float s_noise_ms;
 
 /* Utterance captured between the wake word and the VAD silence. */
 static int16_t *s_utt;
@@ -114,6 +129,53 @@ static int16_t *s_feed_buf;
 static int64_t now_ms(void)
 {
     return esp_timer_get_time() / 1000;
+}
+
+/* Mean square of 16-bit samples -> dBFS (0 dBFS = full scale 32768). */
+static double ms_to_dbfs(double ms)
+{
+    if (ms <= 0.0) {
+        return -120.0;
+    }
+    return 10.0 * log10(ms / (32768.0 * 32768.0));
+}
+
+/* Feeds one capture chunk (64 ms) into the level tracker:
+ *  - peak: follows a loud chunk at once, decays 1/8 per chunk (~0.9 s to -20 dB)
+ *  - noise floor: follows a quieter chunk quickly, rises ~1.5 %/s otherwise,
+ *    so a short utterance does not raise the reference it is compared with. */
+static void mic_level_track(int32_t ms)
+{
+    float v = (float)ms;
+    s_mic_ms = v;
+    if (v > s_mic_peak_ms) {
+        s_mic_peak_ms = v;
+    } else {
+        s_mic_peak_ms -= s_mic_peak_ms / 8.0f;
+    }
+    if (s_noise_ms <= 0.0f || v < s_noise_ms) {
+        s_noise_ms = s_noise_ms <= 0.0f ? v : (s_noise_ms * 0.7f + v * 0.3f);
+    } else {
+        s_noise_ms += (v - s_noise_ms) * 0.0002f;
+    }
+}
+
+/* The gate of the wake word: the recent peak must stand VOICE_WAKE_SNR_FACTOR
+ * above the room noise floor (and above an absolute minimum). */
+static bool wake_level_ok(double *peak_dbfs, double *noise_dbfs)
+{
+    double peak = s_mic_peak_ms > 0.0f ? (double)s_mic_peak_ms : 1.0;
+    double noise = s_noise_ms > 0.0f ? (double)s_noise_ms : 1.0;
+    if (peak_dbfs != NULL) {
+        *peak_dbfs = ms_to_dbfs(peak);
+    }
+    if (noise_dbfs != NULL) {
+        *noise_dbfs = ms_to_dbfs(noise);
+    }
+    if (peak < (double)VOICE_WAKE_MIN_MS) {
+        return false;
+    }
+    return peak >= noise * (double)VOICE_WAKE_SNR_FACTOR;
 }
 
 /* The internal SRAM is the scarce resource of the panel (ESP-Hosted, LVGL and
@@ -310,6 +372,8 @@ esp_err_t voice_afe_start(void)
     s_paused = false;
     s_codec_released = false;
     s_awake = false;
+    s_mic_peak_ms = 0.0f; /* the noise floor is re-learned on the first chunk */
+    s_noise_ms = 0.0f;
     if (xTaskCreateWithCaps(voice_task, "voice_afe", VOICE_TASK_STACK, NULL, VOICE_TASK_PRIO, &s_task,
                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         s_task = NULL;
@@ -332,18 +396,19 @@ static void voice_handle_fetch(afe_fetch_result_t *res, int64_t *last_ms)
     }
 
     if (res->wakeup_state == WAKENET_DETECTED) {
-        /* Energy gate: WakeNet can fire on quiet broadband noise (ventilation,
-         * the panel's own fan). A real "你好小智" is far above the noise floor,
-         * so a detection without enough energy is dropped. -45 dBFS is a
-         * normal speech level of the ES8389 ADC at 12 dB PGA gain. */
-        if (res->data_volume < VOICE_WAKE_MIN_DBFS) {
-            ESP_LOGI(TAG, "wake word ignored: too quiet (%.1f dBFS < %.1f dBFS)", res->data_volume,
-                     (double)VOICE_WAKE_MIN_DBFS);
+        /* Energy gate: WakeNet also fires on the room noise floor. Accept the
+         * detection only when the microphone peak of the last ~0.5 s stands
+         * clearly above the tracked noise floor (see VOICE_WAKE_SNR_FACTOR). */
+        double peak_dbfs = 0.0, noise_dbfs = 0.0;
+        bool level_ok = wake_level_ok(&peak_dbfs, &noise_dbfs);
+        if (!level_ok) {
+            ESP_LOGI(TAG, "wake word ignored: no speech (mic peak %.1f dBFS, noise %.1f dBFS, afe %.1f dBFS)",
+                     peak_dbfs, noise_dbfs, (double)res->data_volume);
             *last_ms = now;
             return;
         }
-        ESP_LOGI(TAG, "wake word detected (%.1f dBFS, wakenet state %d)", res->data_volume,
-                 (int)res->wakeup_state);
+        ESP_LOGI(TAG, "wake word detected (mic peak %.1f dBFS, noise %.1f dBFS, afe %.1f dBFS, state %d)",
+                 peak_dbfs, noise_dbfs, (double)res->data_volume, (int)res->wakeup_state);
         voice_on_wake_word();
         s_awake = true;
         s_utt_len = 0;
@@ -468,7 +533,8 @@ static void voice_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
-        /* Diagnostics: RMS of the left microphone of this chunk. */
+        /* Level of the left microphone of this chunk: mean square feeds the wake
+         * word gate, rms is what /voice rec reports. */
         int16_t *mic = s_mic_buf;
         size_t frames = got / (2 * sizeof(int16_t));
         int64_t sum = 0;
@@ -476,7 +542,9 @@ static void voice_task(void *arg)
             int32_t s = mic[i * 2];
             sum += (int64_t)s * s;
         }
-        s_mic_rms = frames > 0 ? (int32_t)(sum / (int64_t)frames) : 0;
+        int32_t ms = frames > 0 ? (int32_t)(sum / (int64_t)frames) : 0;
+        s_mic_rms = (int32_t)sqrt((double)ms);
+        mic_level_track(ms);
 
         /* The AFE feed takes the interleaved microphone channels (MM). */
         memcpy(s_feed_buf, s_mic_buf, frames * 2 * sizeof(int16_t));
@@ -568,6 +636,18 @@ bool voice_afe_awake(void)
 }
 
 /* ---------------- diagnostics / console hooks ---------------- */
+
+/* Current microphone level (dBFS): last chunk, the decaying peak the wake word
+ * gate compares, and the tracked room noise floor. Shown by "/voice". */
+void voice_afe_level_summary(char *buf, size_t size)
+{
+    if (buf == NULL || size == 0) {
+        return;
+    }
+    snprintf(buf, size, "mic %.1f dBFS (peak %.1f, noise %.1f, gate %.1f)", ms_to_dbfs((double)s_mic_ms),
+             ms_to_dbfs((double)s_mic_peak_ms), ms_to_dbfs((double)s_noise_ms),
+             ms_to_dbfs((double)s_noise_ms * (double)VOICE_WAKE_SNR_FACTOR));
+}
 
 esp_err_t voice_afe_capture_level(uint32_t ms, int32_t *rms_out)
 {

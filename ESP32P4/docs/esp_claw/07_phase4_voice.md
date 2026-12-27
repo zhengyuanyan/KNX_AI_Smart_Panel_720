@@ -140,10 +140,22 @@ ESP32-P4 的 24-bit flash mmap 窗口只到 **16 MB（0x1000000）**，应用镜
   实测触发 `task_wdt: - IDLE1 (CPU 1)` 刷屏。
 * `fetch_with_delay(afe, 300 ms)`，每次 feed 取 `feed_chunk/fetch_chunk = 2` 帧；用 `fetch(0)` 轮询会刷
   `AFE: Ringbuffer of AFE is empty, Please use feed() to write data`。
-* WakeNet 用 **`DET_MODE_95`**（aggressive，模型在 PSRAM 里），并加**能量门**：`data_volume < -45 dBFS`
-  的唤醒判定丢弃（日志 `wake word ignored: too quiet (-69.2 dBFS < -45.0 dBFS)`）。
-  实测 `DET_MODE_90` 在静音里每 2~3 秒误触发（`prob_max≈1.9`），门限之后 45 s 内 0 次误触发。
-* 麦克风 PGA 增益默认 **12 dB**（原来 24 dB 太热，静音底噪告警）。`board_es8389_set_mic_gain()` 可调。
+* WakeNet 用 **`DET_MODE_95`**（aggressive，模型在 PSRAM 里）。`DET_MODE_90` 在静音里每 2~3 秒
+  误触发（`prob_max≈1.9`），`DET_MODE_95` + 下面的能量门之后基本没有误触发。
+* **唤醒能量门是相对的**（`voice_afe.c` 的 `mic_level_track()` / `wake_level_ok()`）：
+  每 64 ms 的采集块算左麦**均方值**，维护一个「衰减峰值」（每块 ×7/8，约 0.9 s 掉 20 dB）和一个
+  「缓慢上升的底噪」；唤醒帧只有在
+  `peak >= 4 × noise`（比底噪高 6 dB）且 `peak >= 120`（rms ≈ 11 counts）时才被接受，否则打
+  `wake word ignored: no speech (mic peak … dBFS, noise … dBFS, afe … dBFS)`。
+  **第一版用的是绝对门限 `AFE data_volume < -45 dBFS 丢弃`，把真实的「你好小智」也丢掉了**
+  （实测 ES8389 ADC 很安静：12 dB PGA 下底噪 −69 dBFS、说话 −59 dBFS，日志里两次唤醒都被丢：
+  `wake word ignored: too quiet (-69.2 dBFS < -45.0 dBFS)` / `(-58.9 dBFS < -45.0 dBFS)`）——
+  现在改成相对底噪判定，并且底噪跟着增益一起换算，换增益不用再调阈值。
+* 麦克风 PGA 增益 **24 dB**（`board_es8389.c` 的 `s_mic_gain_db`，`board_es8389_set_mic_gain()` 可调）。
+  曾经降到 12 dB「减少底噪」，结果把语音也压到了 −59 dBFS —— 正好贴着 AFE 的 VAD 能量门限
+  （`vad_energy_threshold` 默认 −60 dBFS），于是 WakeNet 检测到了但 VAD 不认为在说话。回到 24 dB 后
+  语音约 −47 dBFS，`/voice rec` 报告的静音 RMS ≈ 21 counts（−64 dBFS）。
+  `/voice rec` 的「左麦电平 RMS」现在是**真 RMS**（counts，满量程 32768），之前打的是均方值。
 * 结束判定：VAD 静音 800 ms 或唤醒后 9 s 超时；短于 300 ms 的片段丢弃。
 
 ---
@@ -200,8 +212,7 @@ W (55016) voice_net: TTS endpoint https://api.deepseek.com/v1/audio/speech answe
 ```
 
 即：唤醒词/AFE/VAD/麦克风采集/离线固定命令/KNX 工具/Agent 中文对话/「回复 → TTS」这条链路
-全部跑通，只差真实的 ASR/TTS 服务商和真人对着面板说「你好小智」。
-
+全部跑通，只差真实的 ASR/TTS 服务商和真人对着面板说「你好
 ### 5.2 codec 交接：语音监听 ↔ 音乐 ↔ 触摸音（一个 codec 的仲裁）
 
 ES8389 的 ADC 和 DAC 共用 MCLK/BCLK/LRCK，所以**同一时刻只能有一个采样率**：语音监听占着 16 kHz 时，
@@ -316,7 +327,7 @@ v9（`AD04-09-0000`）改成 **1**；`knxprod.h` 生成
 
 | 命令 | 作用 |
 | --- | --- |
-| `/voice` | 状态一行：running / afe wake-word / paused / enabled / 各设置（Key 脱敏） |
+| `/voice` | 状态一行：running / afe wake-word / paused / enabled / 各设置（Key 脱敏）+ 麦克风电平 `mic -65.4 dBFS (peak -46.9, noise -71.8, gate -65.7)`：当前块电平、衰减峰值、底噪、唤醒门限（峰值超过 gate 才会被接受） |
 | `/voice on` / `/voice off` | 开关语音助手（存 NVS；off 会停采集并释放 codec） |
 | `/voice set <字段> <值>` | 改 `asr_url` / `asr_model` / `tts_url` / `tts_model` / `tts_voice` / `key`（空值 = 清空） |
 | `/voice say <文字>` | 直接跑一次在线 TTS 并播放 |

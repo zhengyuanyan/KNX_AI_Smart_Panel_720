@@ -485,9 +485,13 @@ esp_err_t voice_capability_status(char *buf, size_t size)
         return ESP_ERR_INVALID_ARG;
     }
     char summary[192];
+    char level[96] = "";
     voice_settings_summary(summary, sizeof(summary));
-    snprintf(buf, size, "voice %s, afe %s%s, %s", voice_afe_running() ? "running" : "stopped",
-             voice_afe_awake() ? "awake" : "wake-word", voice_afe_paused() ? " (paused)" : "", summary);
+    if (voice_afe_running()) {
+        voice_afe_level_summary(level, sizeof(level));
+    }
+    snprintf(buf, size, "voice %s, afe %s%s, %s; %s", voice_afe_running() ? "running" : "stopped",
+             voice_afe_awake() ? "awake" : "wake-word", voice_afe_paused() ? " (paused)" : "", summary, level);
     return ESP_OK;
 }
 
